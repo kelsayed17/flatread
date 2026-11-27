@@ -1,13 +1,18 @@
-"""The native core held to its oracles: ``flatread._native.split_csv`` against Python's ``csv`` module.
+"""The native core held to its oracles: each kernel against what flatread read with before it, on generated input.
 
-``_reference`` is how flatread split delimited text before the native core: ``csv.reader`` over the body's lines split
-at LF, a lone CR read as a cell's text through a stand-in character. Hypothesis generates bodies dense in what a
-tokenizer can get wrong (separators, quotes, CR, LF, a multi-byte separator) and the two must agree on every cell,
+``split_csv`` against ``_reference``, how flatread split delimited text before the native core: ``csv.reader`` over
+the body's lines split at LF, a lone CR read as a cell's text through a stand-in character. The bodies are dense in what
+a tokenizer can get wrong (separators, quotes, CR, LF, a multi-byte separator), and the two must agree on every cell,
 width, raw line and line number, or refuse the same body with the same words at the same row.
+
+``type_plain`` against ``_polars_typed``, the engine's polars expressions before it: each column of text cells typed
+as a plain field, the same values, or refused alike.
 """
 
 import csv
+import math
 import re
+import typing
 
 import polars as pl
 import pytest
@@ -87,3 +92,83 @@ def test_split_csv_refuses_a_separator_of_two_characters() -> None:
 def test_split_csv_refuses_a_body_not_utf8() -> None:
     with pytest.raises(ValueError, match="not UTF-8"):
         _native.split_csv(b"\xff", ",", '"', True)  # noqa: FBT003
+
+
+def _polars_typed(
+    cells: list[str | None], scalar: type, null_values: list[str], *, exact: bool, as_written: bool
+) -> list[typing.Any] | None:
+    """Type *cells* as flatread 0.5.0's ``Engine._fused`` did, in polars; ``None`` where it refused the column."""
+    text = pl.col("cell")
+    stripped = text.str.strip_chars()
+    blanked = (
+        text
+        if as_written
+        else text.replace(["", *null_values], None)
+        if exact and scalar is str
+        else pl.when(stripped != "").then(text).replace(["", *null_values], None)
+    )
+    if scalar is str:
+        value = blanked
+    elif scalar is bool:
+        value = blanked.replace_strict({"true": True, "false": False}, default=None, return_dtype=pl.Boolean)
+    else:
+        dtype = pl.Int64 if scalar is int else pl.Float64
+        value = pl.when(blanked.is_not_null()).then((blanked if exact else stripped).cast(dtype, strict=False))
+    typed = pl.DataFrame({"cell": cells}, schema={"cell": pl.String}).select(blanked.alias("b"), value.alias("v"))
+    underflowed = scalar is float and typed.filter(pl.col("v") == 0)["b"].str.contains(r"^[^eE]*[1-9]").any()
+    if (typed["b"].is_not_null() & typed["v"].is_null()).any() or underflowed:
+        return None
+    return typed["v"].to_list()
+
+
+def _native_typed(
+    cells: list[str | None], scalar: type, null_values: list[str], *, exact: bool, as_written: bool
+) -> list[typing.Any] | None:
+    frame = pl.DataFrame({"0": cells}, schema={"0": pl.String})
+    stream, refused = _native.type_plain(frame, [("f", scalar.__name__, as_written)], null_values, exact)
+    return None if refused else pl.DataFrame(stream)["f"].to_list()
+
+
+def _same(left: list[typing.Any] | None, right: list[typing.Any] | None) -> bool:
+    """Whether two typed columns agree, a NaN equal to a NaN and 0.0 told from -0.0."""
+    if left is None or right is None:
+        return left is right
+    return len(left) == len(right) and all(
+        (a == b and (not isinstance(a, float) or math.copysign(1, a) == math.copysign(1, b)))
+        or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b))
+        for a, b in zip(left, right, strict=True)
+    )
+
+
+_PIECES = ["0", "1", "7", "9", "-", "+", ".", "e", "E", "_", " ", "\t", "\u00a0", "\u200b", "\u3000", "inf", "nan",
+           "Infinity", "NaN", "true", "false", "True", "x", "ND", "٣", "\uff15", "9223372036854775807",
+           "400"]  # fmt: skip
+_CELL = st.one_of(st.none(), st.just(""), st.lists(st.sampled_from(_PIECES), min_size=1, max_size=6).map("".join))
+
+
+@_SETTINGS
+@given(
+    st.lists(_CELL, max_size=8),
+    st.sampled_from([str, int, float, bool]),
+    st.sampled_from([[], ["ND"], [".", " "], ["nan"]]),
+    st.booleans(),
+    st.booleans(),
+)
+@example(cells=["1e-400"], scalar=float, null_values=[], exact=True, as_written=False)
+@example(cells=[" 5", "-0", "+7"], scalar=int, null_values=[], exact=False, as_written=False)
+@example(cells=["9223372036854775808"], scalar=int, null_values=[], exact=True, as_written=False)
+def test_type_plain_types_as_polars_typed(
+    cells: list[str | None],
+    scalar: type,
+    null_values: list[str],
+    exact: bool,  # noqa: FBT001
+    as_written: bool,  # noqa: FBT001
+) -> None:
+    rules = {"exact": exact, "as_written": as_written}
+    assert _same(_native_typed(cells, scalar, null_values, **rules), _polars_typed(cells, scalar, null_values, **rules))
+
+
+def test_type_plain_keeps_a_column_split_into_chunks_and_types_each_chunk() -> None:
+    frame = pl.concat([pl.DataFrame({"0": ["1", None]}), pl.DataFrame({"0": ["3"]})], rechunk=False)
+    stream, refused = _native.type_plain(frame, [("n", "int", False)], [], True)  # noqa: FBT003
+    assert (pl.DataFrame(stream)["n"].to_list(), refused) == ([1, None, 3], [])

@@ -3,7 +3,6 @@
 import codecs
 import concurrent.futures
 import contextlib
-import csv
 import dataclasses
 import io
 import re
@@ -16,7 +15,7 @@ import polars as pl
 from flatread import _native
 from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _unzipped
 from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _stacked
-from flatread.delimited import _BOM, _underflows
+from flatread.delimited import _BOM
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -103,21 +102,6 @@ def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> L
 def records_of(text: pl.DataFrame) -> Cells:
     """Return the cells grid of a format that knows its labels: *text*'s columns, every row a row, all of it text."""
     return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height), header=text.columns)
-
-
-#: The line breaks ``str.splitlines`` breaks at but a CSV row does not end at, and a NUL: a body holding one, or a
-#: lone CR, is not split fast.
-_OTHER_BREAKS = "\x00\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
-#: A CR that ends no CRLF: polars reads it as a cell's text.
-_LONE_CR = re.compile(r"\r(?!\n)")
-
-
-def _breaks_as_polars(text: str) -> bool:
-    """Return whether *text* breaks its lines only where polars' parser does, at LF and CRLF, and holds no NUL.
-
-    ``str.splitlines`` breaks at a CR alone and at the other breaks too (``_OTHER_BREAKS``), where polars reads on.
-    """
-    return not any(c in text for c in _OTHER_BREAKS) and ("\r" not in text or text.count("\r") == text.count("\r\n"))
 
 
 #: The text fastexcel gives a moment cell (a date, a time, both): what makes a cell's column loaded as times too.
@@ -303,135 +287,6 @@ class Csv:
             msg = "the body opens with two byte order marks: the second, U+FEFF, is the first cell's text"
             raise EncodingError(msg)
         return text
-
-    def typed(  # noqa: PLR0911 (a None for each doubt)
-        self, body: bytes, dtypes: Mapping[str, type[pl.DataType]], null_values: Sequence[str]
-    ) -> Table | None:
-        """Return the table of a file that is its header of *dtypes*' labels and rows as wide, read typed in one pass.
-
-        polars' parser reads each column as its dtype in *dtypes* (``Int64``, ``Float64``, else ``String``), each of
-        *null_values* no value, so the engine has the text columns alone to type; where a cell may open with a space
-        or a tab (:meth:`_may_pad`), which the parser would take before a number, every cell is read as text and the
-        numbers cast, as the grid's are. ``None`` where the body
-        may be anything else: another header, a row of another width (counted from its separators outside quoted
-        cells), a quote out of place (as :meth:`_spanning` finds one), a line break polars does not break at, a cell
-        the cast refuses (a number padded with whitespace) or a float that underflows (``1e-400`` as 0.0);
-        :meth:`grid`'s reading then reads it, and names what is wrong. A body that is empty, cut, not UTF-8 or opening
-        blank raises as :meth:`grid` raises. The cast is the grid's, so the table types as the grid's would; its rows
-        are numbered by place, which only a refusal names, and the engine's refusal of it reads the body again by
-        :meth:`grid`.
-        """
-        body = self._closed(body)
-        text = self._text(body)
-        if len(self.separator.encode()) != 1 or not _breaks_as_polars(text):
-            return None
-        quote = self.quote if self.quote is not None and self.quote in text else None
-        labels = list(dtypes)
-        try:
-            header = next(
-                csv.reader([text.partition("\n")[0]], delimiter=self.separator, quotechar=quote or '"', strict=True)
-            )
-        except csv.Error:  # a header cell running on past its line
-            return None
-        if _unique(header) != labels:
-            return None
-        # polars' parser takes a number after spaces or a tab (`` 5``), which its cast refuses, as the grid's reading
-        # does: a body where a cell may open so has every cell read as text, its numbers then cast.
-        # A quoted body's row check refuses a cell opening so (:meth:`_rows_of`); an unquoted one is searched for one.
-        padded = quote is None and self._may_pad(body)
-        schema = {
-            label: dtype if dtype in (pl.Int64, pl.Float64) and not padded else pl.String
-            for label, dtype in dtypes.items()
-        }
-
-        def parsed() -> pl.DataFrame | None:
-            try:
-                return pl.read_csv(
-                    body.removeprefix(_BOM),
-                    separator=self.separator,
-                    quote_char=quote,
-                    schema=schema,
-                    null_values=list(null_values),
-                )
-            except pl.exceptions.PolarsError:  # a cell its parser refuses as its dtype: the grid's reading names it
-                return None
-
-        if quote is None:
-            data = body.removeprefix(_BOM)
-            rows = pl.read_csv(data, has_header=False, separator="\x00", quote_char=None, schema={"raw": pl.String})
-            lines = rows["raw"].fill_null("")
-            if (lines.str.count_matches(self.separator, literal=True) != len(labels) - 1).any():
-                return None
-            frame, breaks = parsed(), lines.len()
-        else:
-            # The rows checked while polars reads them, each in a thread of its own: neither holds Python's lock.
-            with concurrent.futures.ThreadPoolExecutor(1) as pool:
-                checking = pool.submit(self._rows_of, text, quote, len(labels))
-                frame = parsed()
-                breaks = checking.result()
-            if breaks is None or frame is None:
-                return None
-            # Each row ends at a line break outside its quoted cells: the body's breaks less those inside a cell read.
-            breaks -= (
-                frame.select(pl.col(pl.String).str.count_matches("\n", literal=True).sum()).sum_horizontal().item()
-            )
-        if frame is None or frame.height != breaks - 1:
-            return None
-        # A cell its cast refuses (padded, empty but quoted) or a float that underflows (``1e-400`` as 0.0): the
-        # grid's reading names it.
-        numbers = {label: dtype for label, dtype in dtypes.items() if dtype in (pl.Int64, pl.Float64)}
-        if numbers and padded:
-            cast = frame.with_columns(pl.col(label).cast(dtype, strict=False) for label, dtype in numbers.items())
-            if any(cast[label].null_count() != frame[label].null_count() for label in numbers):
-                return None
-            frame = cast
-        if numbers and _underflows(body, frame, numbers):
-            return None
-        frame = frame.with_columns(pl.col(pl.String).replace("", None))
-        return Table(frame, pl.int_range(2, frame.height + 2, eager=True).alias("number"))
-
-    def _may_pad(self, body: bytes) -> bool:
-        """Return whether a cell of unquoted *body* may open with a space or a tab: after a separator or a line break.
-
-        A few substring searches in polars, over the body's bytes.
-        """
-        if body.removeprefix(_BOM).startswith((b" ", b"\t")):
-            return True
-        blanks = (b" ", b"\t") if b"\t" in body else (b" ",)  # a byte's search is memchr's: a tab is seldom there
-        found = pl.lit(pl.Series([body], dtype=pl.Binary))
-        pairs = [found.bin.contains(start + blank) for start in (self.separator.encode(), b"\n") for blank in blanks]
-        return bool(pl.select(pl.any_horizontal(pairs)).item())
-
-    def _rows_of(self, text: str, quote: str, width: int) -> int | None:
-        """Return how many rows *text* holds, where each is *width* cells quoted whole or holding no quote, or ``None``.
-
-        A quoted cell opens and closes with *quote*, each it holds doubled, and may hold the separator and line breaks;
-        any other cell holds none of them. One fullmatch of polars' regex engine, so a quote out of place, a row of
-        another width or a quoted cell that does not close is ``None``, as :meth:`_spanning` finds each; so is a width
-        whose pattern is past the engine's size, which the grid's reading reads. The rows are counted as the text's
-        line breaks, those inside its quoted cells too, and one more where its last line has none. A cell opening with
-        a space or a tab, quoted or not, is ``None`` too: polars' parser would take a number after one, which the
-        grid's reading refuses.
-        """
-        q, sep = re.escape(quote), re.escape(self.separator)
-        cell = f"(?:{q}(?:[^{q} \t][^{q}]*)?(?:{q}{q}[^{q}]*)*{q}|(?:[^{sep}\r\n{q} \t][^{sep}\r\n{q}]*)?)"
-        row = f"{cell}(?:{sep}{cell}){{{width - 1}}}"
-        whole = pl.col("text")
-        try:
-            rows, breaks = (
-                pl.DataFrame({"text": [text]})
-                .select(
-                    whole.str.contains(f"^(?:{row}\r?\n)*{row}(?:\r?\n)?$"),
-                    whole.str.count_matches("\n", literal=True).alias("n"),
-                )
-                .row(0)
-            )
-        except pl.exceptions.ComputeError:  # a pattern past the regex engine's size
-            return None
-        if not rows:
-            return None
-        assert isinstance(breaks, int)  # noqa: S101 (a count)
-        return breaks + (not text.endswith("\n"))
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

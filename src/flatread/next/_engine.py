@@ -20,6 +20,7 @@ from collections.abc import Collection, Sequence
 import msgspec
 import polars as pl
 
+from flatread import _native
 from flatread.core import (
     _BOOLEANS,
     _DTYPES,
@@ -54,6 +55,8 @@ class AsWritten:
     """
 
 
+#: The plain fields ``_native.type_plain`` types, by the name it knows each by.
+_SCALARS: typing.Final[dict[object, str]] = {str: "str", int: "int", float: "float", bool: "bool"}
 #: A bare date field's format: ISO 8601's, exactly.
 _ISO_DATE: typing.Final = Format("%Y-%m-%d")
 #: A number written as text, as a sheet of ``text_numbers`` writes one: an int's, and a float's (7.x's patterns).
@@ -162,11 +165,11 @@ class Engine[RowT: msgspec.Struct]:
     # --- typing ---
 
     def _fused(self, table: Table, done: Collection[str] = ()) -> dict[str, pl.Series]:
-        """Return the text table's plain columns (text, numbers, booleans) typed in one select, by field.
+        """Return the text table's plain columns (text, numbers, booleans) typed natively, by field.
 
-        The same rules as :meth:`_typed`, as expressions polars runs together: a column a cell of which is not its
-        type is left out, for :meth:`_typed` to raise on, naming the cell, as it reads a column alone. A column of
-        *done*'s fields a format has typed already.
+        ``_native.type_plain`` types each in one pass by the rules :meth:`_typed` reads a column by
+        (``rust/typing.rs``); a column a cell of which is not its type is left out, for :meth:`_typed` to raise on,
+        naming the cell. A column of *done*'s fields a format has typed already.
         """
         plain = [
             column
@@ -174,54 +177,20 @@ class Engine[RowT: msgspec.Struct]:
             if column.label in table.cells.columns
             and column.written is None
             and column.flag is None
+            and column.scalar in _SCALARS
             and column.field not in done
         ]
         if not plain:
             return {}
-        # Three steps, each column's intermediate a column of its own, so polars computes it once: its text stripped,
-        # then its text blanked, then its value and whether a cell is not of its type.
-        stripped = [pl.col(column.label).str.strip_chars().alias(f"{column.field}\0s") for column in plain]
-        blanked = [
-            (
-                pl.col(column.label)
-                if column.field in self._as_written
-                else pl.col(column.label).replace(["", *self._null_values], None)
-                if self._exact and column.scalar is str
-                else pl.when(pl.col(f"{column.field}\0s") != "")
-                .then(pl.col(column.label))
-                .replace(["", *self._null_values], None)
-            ).alias(f"{column.field}\0b")
-            for column in plain
-        ]
-        typed = (
-            table.cells.lazy()
-            .with_columns(stripped)
-            .with_columns(blanked)
-            .select(expr for column in plain for expr in self._plain(column, exact=self._exact))
-            .collect()
+        # By place: Arrow's C schema names a column by a C string, which a repeated heading's NUL would end.
+        stream, refused = _native.type_plain(
+            table.cells.select(pl.col(column.label).alias(str(at)) for at, column in enumerate(plain)),
+            [(column.field, _SCALARS[column.scalar], column.field in self._as_written) for column in plain],
+            self._null_values,
+            self._exact,
         )
-        refused = typed.select(
-            (pl.col(f"{column.field}\0b").is_not_null() & pl.col(column.field).is_null()).any()
-            | _any_underflowed(column, pl.col(f"{column.field}\0b"), pl.col(column.field))
-            for column in plain
-        ).row(0)
-        return {column.field: typed[column.field] for column, bad in zip(plain, refused, strict=True) if not bad}
-
-    @staticmethod
-    def _plain(column: Column, *, exact: bool) -> list[pl.Expr]:
-        """Return the expressions of a plain column's value, from its blanked text, and that text, kept to check it.
-
-        A number is cast from its text stripped, but in an *exact* format, where padding leaves it no number.
-        """
-        text = pl.col(f"{column.field}\0b")
-        if column.scalar is str:
-            value = text
-        elif column.scalar is bool:
-            value = text.replace_strict(_BOOLEANS, default=None, return_dtype=pl.Boolean)
-        else:
-            number = text if exact else pl.col(f"{column.field}\0s")
-            value = pl.when(text.is_not_null()).then(number.cast(_DTYPES[column.scalar], strict=False))
-        return [value.alias(column.field), text]
+        typed = pl.DataFrame(stream)
+        return {column.field: typed[column.field] for column in plain if column.field not in refused}
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
         """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value."""
@@ -267,11 +236,7 @@ class Engine[RowT: msgspec.Struct]:
         if number and self._exact:
             _refuse(text.is_not_null() & (text != text.str.strip_chars()), text, column, what, numbers)
         values = _typed(column._replace(label=_shown(column.label)), text, f"{_shown(column.label)!r} cell", numbers)
-        if (
-            number
-            and column.scalar is float
-            and pl.select(_any_underflowed(column, pl.lit(text), pl.lit(values))).item()
-        ):
+        if number and column.scalar is float and pl.select(_any_underflowed(pl.lit(text), pl.lit(values))).item():
             under = (values == 0) & text.str.contains(_DIGIT)
             _refuse(under, text, column, "number a float holds: it underflows to 0.0", numbers)
         return values
@@ -472,14 +437,12 @@ _EXACT_INT: typing.Final = 2.0**53
 _DIGIT: typing.Final = r"^[^eE]*[1-9]"
 
 
-def _any_underflowed(column: Column, text: pl.Expr, value: pl.Expr) -> pl.Expr:
-    """Return whether a float *column*'s *value* is 0.0 where its *text*'s digits before any exponent are not all zero.
+def _any_underflowed(text: pl.Expr, value: pl.Expr) -> pl.Expr:
+    """Return whether a plain float's *value* is 0.0 where its *text*'s digits before any exponent are not all zero.
 
     polars reads ``1e-400``, past a float's least, as ``0.0``: a value the file did not write. Only the zeros' text is
     looked at.
     """
-    if column.scalar is not float or column.written is not None or column.flag is not None:
-        return pl.lit(value=False)
     return text.filter(value == 0).str.contains(_DIGIT).any()
 
 

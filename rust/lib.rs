@@ -4,14 +4,20 @@
 
 mod csv;
 mod stream;
+mod typing;
 
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::sync::Arc;
+
+use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_schema::{DataType, Field, Schema};
 use pyo3::types::PyBytes;
 
 use crate::csv::Refusal;
 use crate::stream::Stream;
+use crate::typing::{Rules, Scalar};
 
 create_exception!(
     _native,
@@ -40,7 +46,10 @@ fn split_csv(
     let text = std::str::from_utf8(body.as_bytes())
         .map_err(|e| PyValueError::new_err(format!("the body is not UTF-8: {e}")))?;
     match py.detach(|| csv::split(text, separator, quote, strict)) {
-        Ok(batch) => Ok(Stream::new(batch)),
+        Ok(batch) => {
+            let schema = batch.schema();
+            Ok(Stream::new(vec![batch], schema))
+        }
         Err(Refusal::Expected { row }) => {
             let quote = quote.unwrap_or("\"");
             Err(SplitError::new_err((format!("'{separator}' expected after '{quote}'"), row, false)))
@@ -49,9 +58,95 @@ fn split_csv(
     }
 }
 
+/// The cells a table holds at which its columns are typed each on a thread of its own: a thread costs some 20 us.
+const PARALLEL: usize = 50_000;
+
+/// Type each text column of *frame* (a polars `DataFrame`) as its field in *fields*, by position: the field's name,
+/// its scalar (`str`, `int`, `float` or `bool`) and whether it keeps its cells as written; `null_values` are the
+/// file's words for no value, and *exact* whether its format writes each cell exactly (`rust/typing.rs`).
+///
+/// Returns the typed columns, each named by its field, as an Arrow stream, and the names of the fields refused: a
+/// column holding a cell its field does not read, which the engine reads again to name the cell.
+#[pyfunction]
+fn type_plain(
+    py: Python<'_>,
+    frame: &Bound<'_, PyAny>,
+    fields: Vec<(String, String, bool)>,
+    null_values: Vec<String>,
+    exact: bool,
+) -> PyResult<(Stream, Vec<String>)> {
+    let (batches, schema) = stream::import(frame)?;
+    if schema.fields().len() != fields.len() {
+        return Err(PyValueError::new_err("one field for each of the frame's columns"));
+    }
+    let rules = fields
+        .iter()
+        .map(|(name, scalar, as_written)| {
+            let scalar = match scalar.as_str() {
+                "str" => Scalar::Text,
+                "int" => Scalar::Whole,
+                "float" => Scalar::Number,
+                "bool" => Scalar::Boolean,
+                other => {
+                    return Err(PyValueError::new_err(format!("the field {name}'s scalar {other} is no plain one")));
+                }
+            };
+            Ok(Rules { scalar, nulls: &null_values, exact, as_written: *as_written })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let column = |at: usize| {
+        batches.iter().map(|batch| typing::type_column(batch.column(at), &rules[at])).collect::<Option<Vec<_>>>()
+    };
+    let cells: usize = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * rules.len();
+    let typed = py.detach(|| {
+        if rules.len() > 1 && cells >= PARALLEL {
+            // Each column on a thread of its own: none reads another's.
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..rules.len()).map(|at| scope.spawn(move || column(at))).collect();
+                threads.into_iter().map(|thread| thread.join().expect("a typing thread does not panic")).collect()
+            })
+        } else {
+            (0..rules.len()).map(column).collect::<Vec<_>>()
+        }
+    });
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for ((name, _, _), (chunks, rules)) in fields.iter().zip(typed.into_iter().zip(&rules)) {
+        match chunks {
+            Some(chunks) => kept.push((name, rules.scalar, chunks)),
+            None => refused.push(name.clone()),
+        }
+    }
+    let schema = Arc::new(Schema::new(
+        kept.iter()
+            .map(|(name, scalar, _)| {
+                let dtype = match scalar {
+                    Scalar::Text => DataType::Utf8View,
+                    Scalar::Whole => DataType::Int64,
+                    Scalar::Number => DataType::Float64,
+                    Scalar::Boolean => DataType::Boolean,
+                };
+                Field::new(name.as_str(), dtype, true)
+            })
+            .collect::<Vec<_>>(),
+    ));
+    let out = batches
+        .iter()
+        .enumerate()
+        .map(|(at, batch)| {
+            let columns = kept.iter().map(|(_, _, chunks)| Arc::clone(&chunks[at])).collect();
+            let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+            RecordBatch::try_new_with_options(Arc::clone(&schema), columns, &options)
+                .map_err(|e| PyValueError::new_err(e.to_string()))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((Stream::new(out, schema), refused))
+}
+
 #[pymodule(name = "_native", gil_used = false)]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
+    m.add_function(wrap_pyfunction!(type_plain, m)?)?;
     m.add_class::<Stream>()?;
     m.add("SplitError", m.py().get_type::<SplitError>())?;
     Ok(())

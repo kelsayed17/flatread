@@ -10,7 +10,10 @@ flatread has a native core, `flatread._native`, built from Rust (`Cargo.toml`, `
 now needs a Rust toolchain (1.88 or later). `flatread.next`'s `Csv` splits every body there, as `csv.reader` reads the
 body's lines, where it tried four readings in polars and Python in turn. Cell for cell, it reads what it read
 before (`tests/test_native.py` holds it to `csv` on generated bodies), and faster: a `Csv(misquoted=True)` read of
-3 MB takes 16 ms, where it took 137 ms. Two bodies read otherwise:
+3 MB takes 11 ms, where it took 137 ms. The engine types a text table's plain fields (text, whole numbers, numbers,
+booleans) there too, a column a thread, by the rules it typed them by in polars (`tests/test_native.py` holds them to
+those expressions), so the CSV fast path that read through polars' parser is gone: the benchmark's 3 MB CSV reads in
+8.4 ms, where it read in 13.7 (7.x's `CsvFile` takes 9.9). Two bodies read otherwise:
 
 - A body that is a byte order mark alone raises `EmptyBodyError`, where `Csv(misquoted=True)` let a plain
   `ValueError` escape.

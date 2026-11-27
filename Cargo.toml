@@ -29,6 +29,8 @@ pedantic = { level = "warn", priority = -1 }
 cast_possible_wrap = "allow"
 # A view's offset is 32 bits: split asserts the body is under 4 GiB.
 cast_possible_truncation = "allow"
+# A #[pyfunction] takes its arguments by value, as pyo3 extracts them.
+needless_pass_by_value = "allow"
 
 [profile.release]
 opt-level = 3

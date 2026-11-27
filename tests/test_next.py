@@ -978,32 +978,20 @@ _MIXED_BODIES = [
 
 @pytest.mark.parametrize("body", _MIXED_BODIES)
 @pytest.mark.parametrize("null_values", [(), ("NA",)])
-def test_a_csv_s_typed_read_is_its_grid_s_reading(body: bytes, null_values: tuple[str, ...]) -> None:
-    """A header and its rows read typed in one pass give the grid's frame, or its error, whichever path reads them."""
-    direct = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
-    by_grid = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
-    by_grid._typed = None
+def test_a_csv_s_plain_columns_typed_natively_are_its_columns_typed_one_by_one(
+    body: bytes, null_values: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The native typer's frame, or its error, is the engine's typing a column at a time, in polars, by its rules."""
+    native = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
+    by_column = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
+    monkeypatch.setattr(by_column.engine, "_fused", lambda *_: {})
     try:
-        expected = by_grid.frame(body)
+        expected = by_column.frame(body)
     except ReadError as e:
         with pytest.raises(type(e), match=re.escape(str(e))):
-            direct.frame(body)
+            native.frame(body)
         return
-    assert direct.frame(body).equals(expected)
-
-
-def test_a_csv_s_typed_read_its_parser_reads_otherwise_is_left_to_the_grid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Where polars' typed read holds other rows than the lines (never yet seen), the grid reads the body."""
-    read_csv = pl.read_csv
-
-    def short(*args: typing.Any, **kwargs: typing.Any) -> pl.DataFrame:  # noqa: ANN401
-        frame = read_csv(*args, **kwargs)
-        return frame if "has_header" in kwargs else frame.head(-1)
-
-    monkeypatch.setattr(pl, "read_csv", short)
-    reader = fr.Reader(_Mixed, fr.Csv())
-    assert reader._typed is not None
-    assert fr.Csv().typed(_MIXED_BODIES[0], reader._typed, []) is None
+    assert native.frame(body).equals(expected)
 
 
 class _Plain(msgspec.Struct, frozen=True):
@@ -1054,6 +1042,18 @@ def test_a_sheet_s_typed_read_is_its_grid_s_reading(
             direct.frame(body)
         return
     assert direct.frame(body).equals(expected)
+
+
+def test_a_sheet_s_typed_read_the_engine_refuses_is_read_again_by_its_grid_to_name_the_row() -> None:
+    class Count(msgspec.Struct, frozen=True):
+        n: Annotated[int, msgspec.Meta(ge=0)]
+
+    body = workbook({"S": [["n"], [1], [-1]]})
+    reader = fr.Reader(Count, fr.Sheet(sheet="S"))
+    assert reader._typed is not None
+    assert fr.Sheet(sheet="S").typed(body, reader._typed, []) is not None
+    with pytest.raises(ReadError, match="cell -1 is not at least 0: row 3"):
+        reader.frame(body)
 
 
 def test_a_sheet_s_typed_read_of_text_alone_leaves_a_row_of_spaces_to_the_grid() -> None:
@@ -1107,12 +1107,6 @@ def test_an_xls_sheet_is_read_by_its_grid_where_its_one_load_finds_another_heade
     assert fr.Sheet(sheet="ngsstats 2026 (2021-2025)").typed(body, reader._typed, []) is None
     with pytest.raises(RaggedRowError, match="row 2 holds a cell right of the header's last"):
         reader.frame(body)
-
-
-def test_a_csv_s_rows_too_wide_for_one_pattern_are_left_to_the_grid() -> None:
-    """A width whose row pattern is past the regex engine's size is the grid's to read: no count, and no error."""
-    for width, rows in ((700, 1), (1_000, None)):
-        assert fr.Csv()._rows_of('"x"' + ",x" * (width - 1) + "\n", '"', width) == rows
 
 
 class TestWhereAReadWentWrong:
