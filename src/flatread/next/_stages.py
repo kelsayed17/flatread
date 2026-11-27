@@ -13,6 +13,7 @@ from collections.abc import Callable, Collection, Generator, Iterator, Mapping, 
 
 import polars as pl
 
+from flatread import _native
 from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _unzipped
 from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _stacked
 from flatread.delimited import _BOM, _underflows
@@ -79,19 +80,23 @@ def _unraw(height: int) -> pl.Series:
     return pl.repeat("", height, dtype=pl.String, eager=True).alias("raw")
 
 
-def lines_of(rows: Sequence[Sequence[str | None]], raw: Sequence[str], numbers: Sequence[int]) -> Lines:
-    """Return the lines grid of *rows* of cells, each row's *raw* text and its *numbers* in the file."""
-    width = max((len(row) for row in rows), default=0)
-    cells = pl.DataFrame(
-        [[*row, *[None] * (width - len(row))] for row in rows],
-        schema={str(at): pl.String for at in range(width)},
-        orient="row",
-    )
+def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> Lines:
+    """Return the lines grid of *body*, UTF-8 delimited text, as ``csv.reader`` reads its lines (``_native.split_csv``).
+
+    A quoted cell open at the body's end was cut (``TruncatedFileError``, where *strict*); any other quote out of place
+    is a malformed row.
+    """
+    try:
+        table = pl.DataFrame(_native.split_csv(body, separator, quote, strict))
+    except _native.SplitError as e:
+        message, row, cut = e.args
+        msg = f"row {row}: {message}"
+        raise (TruncatedFileError if cut else ReadError)(msg) from e
     return Lines(
-        cells=cells,
-        widths=pl.Series("width", [len(row) for row in rows], pl.Int64),
-        raw=pl.Series("raw", list(raw), pl.String),
-        numbers=pl.Series("number", list(numbers), pl.Int64),
+        cells=table.drop("width", "raw", "number"),
+        widths=table["width"],
+        raw=table["raw"],
+        numbers=table["number"],
     )
 
 
@@ -255,17 +260,14 @@ class Csv:
             raise LayoutError(msg)
 
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
-        """Return the file's rows of cells: each line's (a quoted cell may span lines), its raw text and line number."""
+        """Return the file's rows of cells: each line's (a quoted cell may span lines), its raw text and line number.
+
+        The rows are ``csv.reader``'s, of the body's lines split at LF (a lone CR is a cell's text), split natively.
+        """
         del read
         body = self._closed(stream.read())
-        text = self._text(body)
-        if self.misquoted:
-            return self._whole(text, body, parse=False)
-        parsed = self._parsed(body, text)
-        if isinstance(parsed, Lines):
-            return parsed
-        split = self._spanning(body, text) if parsed == "spans" else self._split(text)
-        return self._whole(text, body) if split is None else split
+        self._text(body)
+        return _split(body.removeprefix(_BOM), self.separator, self.quote, strict=not self.misquoted)
 
     def _closed(self, body: bytes) -> bytes:
         """Return *body* without the separator closing its lines (*closing*), refusing a line without one (always)."""
@@ -430,191 +432,6 @@ class Csv:
             return None
         assert isinstance(breaks, int)  # noqa: S101 (a count)
         return breaks + (not text.endswith("\n"))
-
-    def _parsed(self, body: bytes, text: str) -> Lines | typing.Literal["spans"] | None:
-        """Return *text*'s rows where each is one line, none wider than the first, read by polars' parser.
-
-        ``None`` where a line breaks other than at LF or CRLF, a quote is out of place on its line (a cell running on
-        past it, or a quote inside a cell not quoted), or a row is wider than the first. Each line is read twice by
-        ``read_csv``: whole (its separator a NUL, which no such body holds), then split into the first row's width, a
-        short row padded with nulls and a long one cut. A row's width is its separators outside its quoted cells, plus
-        one; where nothing is quoted, its line's bytes less its cells', so a row cut shows as wider than the first.
-        ``"spans"`` where a line holds an odd number of quotes, so a quoted cell seems to run on past it: the
-        readings of the body whole are tried at once, as the line-by-line one would leave it to them (every reading
-        reads as ``csv`` does, so any may).
-        """
-        if len(self.separator.encode()) != 1 or not _breaks_as_polars(text):
-            return None
-        body = body.removeprefix(_BOM)
-        lines = pl.read_csv(body, has_header=False, separator="\x00", quote_char=None, schema={"raw": pl.String})
-        lines = lines["raw"].fill_null("")
-        quote = self.quote if self.quote is not None and self.quote in text else None
-        bare, widths = lines, None
-        if quote is not None:
-            # A line of odd quotes leaves a quoted cell open (or holds a quote out of place, which a reading of the
-            # body whole finds).
-            if (lines.str.count_matches(quote, literal=True) % 2 == 1).any():
-                return "spans"
-            # Each quoted cell one NUL: a quote left is out of place, as is a cell that opens or closes mid-cell.
-            q, sep = re.escape(quote), re.escape(self.separator)
-            bare = lines.str.replace_all(f"{q}(?:[^{q}]|{q}{q})*{q}", "\x00")
-            if (bare.str.contains(quote, literal=True) | bare.str.contains(f"[^{sep}]\x00|\x00[^{sep}]")).any():
-                return None
-            widths = bare.str.count_matches(self.separator, literal=True) + 1
-        width = bare[0].count(self.separator) + 1
-        cells = pl.read_csv(
-            body,
-            has_header=False,
-            separator=self.separator,
-            quote_char=quote,
-            schema={str(at): pl.String for at in range(width)},
-            truncate_ragged_lines=True,
-        )
-        if lines.len() != cells.height:  # the parsers disagree on the lines: split them as the line splitter does
-            return None
-        if widths is None:
-            held = cells.select(pl.sum_horizontal(pl.all().str.len_bytes().fill_null(0)))[:, 0]
-            widths = lines.str.len_bytes() - held + 1
-        if quote is not None:  # a quoted empty cell is read as text, and holds no value as an unquoted one does
-            cells = cells.select(pl.all().replace("", None))
-        if widths.max() != width:  # a row wider than the first, its surplus cut by the parser: split a line at a time
-            return None
-        numbers = pl.int_range(1, lines.len() + 1, eager=True).alias("number")
-        return Lines(cells=cells, widths=widths.cast(pl.UInt32).alias("width"), raw=lines, numbers=numbers)
-
-    def _spanning(self, body: bytes, text: str) -> Lines | None:
-        """Return *text*'s rows where a quoted cell runs on over lines, read by polars, every quote in place.
-
-        ``None`` where a quote is out of place: one left once each quoted cell (its doubled quotes too) is a NUL, or a
-        cell that opens or closes mid-cell. With every quote a quoted cell's, a line break is inside one where the
-        quotes before it are odd in number, so a row's lines are those up to one ending outside, and its width its
-        separators outside them, plus one. :meth:`_parsed` has checked the line breaks are polars'.
-        """
-        assert self.quote is not None  # noqa: S101 (a body with a quote, which a format quoting nothing leaves alone)
-        q, sep = re.escape(self.quote), re.escape(self.separator)
-        bare = pl.Series([text]).str.replace_all(f"{q}(?:[^{q}]|{q}{q})*{q}", "\x00")
-        if bare.str.contains(f"{q}|[^{sep}\n]\x00|\x00[^{sep}\r\n]").any():
-            return None
-        rows = bare.str.strip_suffix("\n").str.split("\n").explode().str.strip_suffix("\r")
-        lines = pl.Series([text.removesuffix("\n")]).str.split("\n").explode()
-        inside = lines.str.count_matches(self.quote, literal=True).cum_sum() % 2 == 1
-        starts = (~inside).shift(1, fill_value=True)
-        # Each row's text is the body's from its first line's start to the line break ending it.
-        offsets = (lines.str.len_chars() + 1).cum_sum().shift(1, fill_value=0).filter(starts).to_list()
-        ends = [*(at - 1 for at in offsets[1:]), len(text.removesuffix("\n"))]
-        raw = pl.Series("raw", [text[at:end] for at, end in zip(offsets, ends, strict=True)], pl.String)
-        raw = raw.str.strip_chars_end("\r\n")
-        widths = rows.str.count_matches(self.separator, literal=True) + 1
-        cells = pl.read_csv(
-            body.removeprefix(_BOM),
-            has_header=False,
-            separator=self.separator,
-            quote_char=self.quote,
-            schema={str(at): pl.String for at in range(widths[0])},
-            truncate_ragged_lines=True,
-        ).select(pl.all().replace("", None))
-        if not rows.len() == raw.len() == cells.height or widths.max() != widths[0]:
-            return None  # a row wider than the first, or rows the parser reads otherwise: csv reads them
-        numbers = starts.arg_true().cast(pl.Int64) + 1
-        return Lines(
-            cells=cells,
-            widths=widths.cast(pl.Int64).alias("width"),
-            raw=raw.alias("raw"),
-            numbers=numbers.alias("number"),
-        )
-
-    def _whole(self, text: str, body: bytes, *, parse: bool = True) -> Lines:
-        """Return *text*'s rows read by ``csv`` from its lines, a quoted cell running on over as many as it spans.
-
-        ``csv`` reads every row, to check it and to count its cells and the lines it spans, each row's raw text its
-        lines joined. Where the body breaks its lines only at LF or CRLF, as polars' parser does, the parser reads the
-        cells; elsewhere (a line break ``str.splitlines`` alone breaks at, or a first row narrower
-        than the widest, which the parser refuses) ``csv``'s rows are the cells.
-        """
-        # Lines end at LF alone (a CRLF's CR stays, which csv reads as the row's end): str.splitlines also breaks at a
-        # lone CR, a form feed, a vertical tab and the rest of _OTHER_BREAKS, which a CSV row runs on past.
-        # A lone CR is a cell's text, as polars reads it, which csv refuses in an unquoted cell: it reads a stand-in.
-        lone = _LONE_CR.search(text) is not None
-        stand_in = next(chr(c) for c in range(0xE000, 0xF900) if chr(c) not in text) if lone else ""
-        split = (_LONE_CR.sub(stand_in, text) if lone else text).split("\n")
-        lines = [line + "\n" for line in split[:-1]] + ([split[-1]] if split[-1] else [])
-        quoting = csv.QUOTE_NONE if self.quote is None else csv.QUOTE_MINIMAL
-        reader = csv.reader(
-            lines, delimiter=self.separator, quotechar=self.quote or '"', quoting=quoting, strict=not self.misquoted
-        )
-        parsed = parse and _breaks_as_polars(text) and len(self.separator.encode()) == 1
-        rows: list[list[str | None]] = []
-        widths: list[int] = []
-        ends: list[int] = []
-        try:
-            for cells in reader:
-                # A blank line is a row of one empty cell, which a table as wide as its header refuses.
-                widths.append(len(cells) or 1)
-                ends.append(reader.line_num)
-                if not parsed:
-                    rows.append([(cell.replace(stand_in, "\r") if lone else cell) or None for cell in cells] or [None])
-        except csv.Error as e:
-            # A quoted cell open at the body's end was cut; any other quote out of place is a malformed row.
-            msg = f"row {len(widths) + 1}: {e}"
-            raise (TruncatedFileError if "unexpected end of data" in str(e) else ReadError)(msg) from e
-        starts = [1, *(end + 1 for end in ends[:-1])]
-        raw = ["".join(lines[start - 1 : end]).rstrip("\r\n") for start, end in zip(starts, ends, strict=True)]
-        if lone:
-            raw = [line.replace(stand_in, "\r") for line in raw]
-        if not parsed:
-            return lines_of(rows, raw, starts)
-        try:
-            cells = pl.read_csv(
-                body.removeprefix(_BOM),
-                has_header=False,
-                separator=self.separator,
-                quote_char=self.quote,
-                schema={str(at): pl.String for at in range(max(widths))},
-            ).select(pl.all().replace("", None))
-        except pl.exceptions.PolarsError:  # a first row narrower than the widest, which the parser refuses
-            return self._whole(text, body, parse=False)
-        if cells.height != len(widths):  # the two read the rows otherwise: csv's rows are the cells
-            return self._whole(text, body, parse=False)
-        return Lines(
-            cells=cells,
-            widths=pl.Series("width", widths, pl.Int64),
-            raw=pl.Series("raw", raw, pl.String),
-            numbers=pl.Series("number", starts, pl.Int64),
-        )
-
-    def _split(self, text: str) -> Lines | None:
-        """Return *text*'s rows where every row is one line, split in polars; ``None`` where a cell may span lines.
-
-        A line holding no quote is split at the separator alone; one holding quotes is read by ``csv`` on its own, and
-        a quote it leaves open (a cell running on past the line) leaves the body to :meth:`grid`'s reading of it whole.
-        So does a line break other than LF or CRLF, which ``str.splitlines`` breaks at too, and a NUL.
-        """
-        if not _breaks_as_polars(text):
-            return None
-        lines = pl.Series("raw", [text.removesuffix("\n")], pl.String).str.split("\n").explode().str.strip_suffix("\r")
-        parts = lines.str.split(self.separator)
-        has_quote = lines.str.contains(self.quote, literal=True) if self.quote is not None else None
-        if has_quote is not None and (quoted := has_quote.arg_true()).len():
-            read: list[list[str]] = []
-            for at in quoted:
-                try:
-                    read.append(
-                        next(csv.reader([lines[at]], delimiter=self.separator, quotechar=self.quote, strict=True))
-                    )
-                except csv.Error:  # a quote left open, or one out of place: read the body whole, as it reads it
-                    return None
-            unquoted = pl.DataFrame({"at": pl.int_range(lines.len(), eager=True), "parts": parts}).filter(~has_quote)
-            parsed = pl.DataFrame({"at": quoted.cast(pl.Int64), "parts": pl.Series(read, dtype=pl.List(pl.String))})
-            parts = pl.concat([unquoted, parsed]).sort("at")["parts"]
-        widths = parts.list.len().alias("width")
-        width = widths.max()
-        assert isinstance(width, int)  # noqa: S101 (a body of one line or more)
-        cells = pl.DataFrame({str(at): parts.list.get(at, null_on_oob=True) for at in range(width)}).select(
-            pl.all().replace("", None)
-        )
-        return Lines(
-            cells=cells, widths=widths, raw=lines, numbers=pl.int_range(1, lines.len() + 1, eager=True).alias("number")
-        )
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

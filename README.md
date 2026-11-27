@@ -199,7 +199,8 @@ uv add "flatread[excel,xml,html,pdf] @ git+https://github.com/kelsayed17/flatrea
 ```
 
 Python 3.14; polars and msgspec, plus each extra's parsers: `excel` fastexcel and xlrd, `xml` lxml, `html` lxml and
-Scrapling, `pdf` pdfminer.six.
+Scrapling, `pdf` pdfminer.six. flatread's native core is Rust, built on install: a git install needs a Rust toolchain
+(1.88 or later; `rustup` installs one).
 
 ## Versions
 

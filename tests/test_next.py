@@ -31,12 +31,12 @@ from flatread.errors import (
 from flatread.fields import Cell as At
 from flatread.fields import Flag, Format, Joined, Label, Link, Span
 from flatread.fields import Shape as Shaped
-from flatread.next._stages import _breaks_as_polars
 from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
 from tests.test_hardening_archives import _HOSTILE
+from tests.test_native import _reference as _by_csv
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -883,50 +883,26 @@ def test_titled_states_its_titles_groups_and_a_long_sheet_s_keys_are_text() -> N
     ],
 )
 @pytest.mark.parametrize("fmt", [fr.Csv(), fr.Csv(separator="|", quote=None), fr.Csv(separator=";")])
-def test_a_csv_s_every_reading_is_its_reading_by_csv(text: str, fmt: fr.Csv) -> None:
-    """Each faster reading, where it reads a body, reads it as ``csv`` does; where ``csv`` refuses it, none reads it."""
+def test_a_csv_s_grid_is_its_reading_by_csv(text: str, fmt: fr.Csv) -> None:
+    """A CSV's rows are ``csv``'s, of its lines split at LF; where ``csv`` refuses it, so does the reader."""
     body = text.encode()
-    try:
-        by_csv = fmt._whole(text, body, parse=False)
-    except ReadError:
-        assert not isinstance(fmt._parsed(body, text), fr.Lines)
-        assert fmt._split(text) is None
-        assert fmt.quote is None or fmt.quote not in text or fmt._spanning(body, text) is None
-        with pytest.raises(ReadError):
-            fmt._whole(text, body)
+    by_csv = _by_csv(text, fmt.separator, fmt.quote, strict=True)
+    if isinstance(by_csv[0], str):
+        with pytest.raises(ReadError, match=re.escape(f"row {by_csv[1]}: {by_csv[0]}")):
+            fmt.grid(io.BytesIO(body), fr.ReadContext(body))
         return
-    spanning = fmt.quote is not None and fmt.quote in text and _breaks_as_polars(text)
-    for grid in (
-        fmt._parsed(body, text),
-        fmt._split(text),
-        fmt._spanning(body, text) if spanning else None,
-        fmt._whole(text, body),
-    ):
-        if not isinstance(grid, fr.Lines):
-            continue
-        assert grid.cells.rows() == by_csv.cells.rows()
-        for name in ("widths", "raw", "numbers"):
-            assert getattr(grid, name).to_list() == getattr(by_csv, name).to_list(), name
+    grid = fmt.grid(io.BytesIO(body), fr.ReadContext(body))
+    rows = [list(row[:width]) for row, width in zip(grid.cells.rows(), grid.widths, strict=True)]
+    assert (rows, grid.widths.to_list(), grid.raw.to_list(), grid.numbers.to_list()) == by_csv
 
 
-def test_a_csv_the_parser_reads_otherwise_than_its_lines_is_read_by_csv(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Where polars' parser reads other rows than the lines (never yet seen), the body is read as ``csv`` reads it."""
-    read_csv = pl.read_csv
+def test_a_csv_opening_with_a_space_reads_its_numbers_as_its_grid_does() -> None:
+    class Spaced(msgspec.Struct, frozen=True):
+        count: Annotated[int, Label(" count")]
 
-    def short(*args: typing.Any, **kwargs: typing.Any) -> pl.DataFrame:  # noqa: ANN401
-        frame = read_csv(*args, **kwargs)
-        return frame if kwargs.get("separator") == "\x00" else frame.head(-1)
-
-    monkeypatch.setattr(pl, "read_csv", short)
-    for text in ("a,b\n1,2\n", 'a,b\n"x\ny",z\n'):
-        body = text.encode()
-        by_csv = fr.Csv()._whole(text, body, parse=False)
-        assert fr.Csv().grid(io.BytesIO(body), fr.ReadContext(body, row=_Price)).cells.rows() == by_csv.cells.rows()
-
-
-@pytest.mark.parametrize("text", ['a,b\n"x\ny",z\n', "a,b\n1\x0c2\n", "a,b\n1\r2\n", 'a,b\n"x"y,z\n'])
-def test_a_csv_a_cell_may_span_lines_in_is_read_whole(text: str) -> None:
-    assert fr.Csv()._split(text) is None
+    assert fr.Reader(Spaced, fr.Csv()).rows(b" count\n5\n") == [Spaced(5)]
+    with pytest.raises(ReadError, match="' 5' is not a whole number: row 2"):
+        fr.Reader(Spaced, fr.Csv()).rows(b" count\n 5\n")
 
 
 def test_a_csv_s_dates_alone_booleans_and_as_written_text_under_a_cleaner() -> None:

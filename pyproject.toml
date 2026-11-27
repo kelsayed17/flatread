@@ -41,14 +41,16 @@ pdf = ["pdfminer.six>=20260107"]
 Repository = "https://github.com/kelsayed17/flatread"
 
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-flatread = ["py.typed"]
+[tool.maturin]
+# The Python package is src/flatread; the Rust crate (Cargo.toml, rust/) builds flatread._native beside it.
+python-source = "src"
+module-name = "flatread._native"
+strip = true
+# Tests run against what ships: the release build, the wheels' profile.
+profile = "release"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -77,6 +79,8 @@ dev = [
 [tool.uv]
 # uv ignores any distribution uploaded less than 3 days before a resolve; `uv sync --locked` installs the lock as written.
 exclude-newer = "3 days"
+# uv rebuilds the extension when its Rust changes, not only when pyproject.toml does.
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "rust/**/*.rs" }]
 
 [tool.coverage.run]
 source = ["flatread"]

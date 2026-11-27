@@ -9,3 +9,7 @@ build/
 .coverage
 .coverage.*
 htmlcov/
+# The native core's build: cargo's output, and the extension maturin builds into src/ for an editable install.
+/target/
+src/flatread/_native.*.so
+src/flatread/_native.*.pyd

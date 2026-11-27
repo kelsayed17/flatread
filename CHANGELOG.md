@@ -6,6 +6,17 @@ in the README, under "Versions".
 
 ## Unreleased
 
+flatread has a native core, `flatread._native`, built from Rust (`Cargo.toml`, `rust/`) by maturin. Installing from git
+now needs a Rust toolchain (1.88 or later). `flatread.next`'s `Csv` splits every body there, as `csv.reader` reads the
+body's lines, where it tried four readings in polars and Python in turn. Cell for cell, it reads what it read
+before (`tests/test_native.py` holds it to `csv` on generated bodies), and faster: a `Csv(misquoted=True)` read of
+3 MB takes 16 ms, where it took 137 ms. Two bodies read otherwise:
+
+- A body that is a byte order mark alone raises `EmptyBodyError`, where `Csv(misquoted=True)` let a plain
+  `ValueError` escape.
+- A cell longer than `csv`'s field limit (131,072 characters) is read under `Csv(misquoted=True)` too, as the other
+  readings always read it, where that one refused it.
+
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
 - A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;

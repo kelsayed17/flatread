@@ -35,6 +35,9 @@ jobs:
       # The module layers ([tool.importlinter] in pyproject.toml).
       - run: uv run lint-imports
       - run: uv run typos
+      # The native core (Cargo.toml, rust/): formatted, and no clippy warning in the release build that ships.
+      - run: cargo fmt --check
+      - run: cargo clippy --release --locked -- -D warnings
 
   test:
     name: Tests and coverage (${{ matrix.os }})
