@@ -87,8 +87,8 @@ class Report:
     last_line: re.Pattern[str] | None = None
     blank_lines: typing.Literal["drop", "read"] = "drop"
     preamble: bool = False
-    stated: frozenset[str] = frozenset()
-    vouches: bool = False
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         patterns = [self.line, *self.header_lines, *self.framing, *([] if self.last_line is None else [self.last_line])]

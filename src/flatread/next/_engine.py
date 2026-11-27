@@ -10,7 +10,6 @@ taken as that value, and a cell of another kind than its field reads is refused,
 text without a word.
 """
 
-import dataclasses
 import datetime as dt
 import inspect
 import types
@@ -40,19 +39,10 @@ from flatread.core import (
     _typed,
 )
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import Cell, Flag, Format, Joined, Label, Shape, Span
+from flatread.fields import AsWritten, Cell, Flag, Format, Joined, Label, Shape, Span
 from flatread.next._model import Cleaner, ReadContext, Table
 
-__all__ = ["AsWritten", "Engine"]
-
-
-@dataclasses.dataclass(frozen=True)
-class AsWritten:
-    """A text field's marker: a cell its format stored as a number, a boolean or a moment is read as its text.
-
-    Without it, such a cell in a text field is refused, so a sheet's ``7`` is never ``"7"`` without a word, and a
-    CUSIP or ZIP code stored as a number does not lose its leading zeros unnoticed.
-    """
+__all__ = ["Engine"]
 
 
 #: The plain fields ``_native.type_plain`` types, by the name it knows each by.
@@ -67,8 +57,9 @@ _DECIMAL_TEXT: typing.Final = r"^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$"
 class Engine[RowT: msgspec.Struct]:
     """Types and checks a table as rows of *row*: built once, it serves every read and every thread.
 
-    *null_values* are the file's words for no value; a field of *as_written* keeps its text exactly as the file
-    writes it, empty text and whitespace included; *rows_required* is whether a table of no rows is refused.
+    *null_values* are the file's words for no value; a field marked ``AsWritten()`` keeps its text exactly as the
+    file writes it, whitespace included, and a cell its format stored as a number, a boolean or a moment as its
+    text; *rows_required* is whether a table of no rows is refused.
     *exact* is whether the format writes each cell exactly as its value (a CSV's, as 7.x's ``CsvFile`` reads it): a
     number cell padded with whitespace (`` 5``) is refused, not trimmed, and a text cell of spaces is that text, not
     no value; a :class:`~flatread.next.Padded` cleaner strips them first. In every format a float cell whose digits
@@ -80,7 +71,6 @@ class Engine[RowT: msgspec.Struct]:
         row: type[RowT],
         *,
         null_values: Collection[str] = (),
-        as_written: Collection[str] = (),
         rows_required: bool = True,
         exact: bool = False,
         moments: bool = False,
@@ -99,19 +89,16 @@ class Engine[RowT: msgspec.Struct]:
             column = _column(row, field, moments=moments)
             seen[column.label] = count = seen.get(column.label, -1) + 1
             self.columns.append(column._replace(label=f"{column.label}{_NUL}{count}") if count else column)
-        if stray := set(as_written) - {column.field for column in self.columns}:
-            msg = f"as_written names {sorted(stray)}, which are no fields of {row.__name__}"
-            raise LayoutError(msg)
         self.fields = [field.name for field in fields]
         self.labels = [column.label for column in self.columns]
         self._null_values = list(null_values)
-        self._as_written = frozenset(as_written)
+        #: The fields marked ``AsWritten()``: each cell its text, exactly as the file writes it.
+        self.as_written = frozenset(
+            field.name for field in fields if any(isinstance(meta, AsWritten) for meta in _metadata(field.type))
+        )
         self._rows_required = rows_required
         self._exact = exact
         self._text_numbers = text_numbers
-        self._numbers_as_text = frozenset(
-            field.name for field in fields if any(isinstance(meta, AsWritten) for meta in _metadata(field.type))
-        )
         self._defaults = {
             field.name: field.default
             for field in fields
@@ -185,7 +172,7 @@ class Engine[RowT: msgspec.Struct]:
         # By place: Arrow's C schema names a column by a C string, which a repeated heading's NUL would end.
         stream, refused = _native.type_plain(
             table.cells.select(pl.col(column.label).alias(str(at)) for at, column in enumerate(plain)),
-            [(column.field, _SCALARS[column.scalar], column.field in self._as_written) for column in plain],
+            [(column.field, _SCALARS[column.scalar], column.field in self.as_written) for column in plain],
             self._null_values,
             self._exact,
         )
@@ -194,7 +181,7 @@ class Engine[RowT: msgspec.Struct]:
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
         """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value."""
-        if column.field in self._as_written:
+        if column.field in self.as_written:
             return text
         if not (self._exact and column.scalar is str):  # a CSV's text cell of spaces is that text
             text = text.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
@@ -251,7 +238,7 @@ class Engine[RowT: msgspec.Struct]:
         floats, moments = table.floats[column.label], table.moments[column.label]
         is_text = kinds.is_null() | (kinds == "text")
         if column.scalar is str:
-            if column.field in self._numbers_as_text:
+            if column.field in self.as_written:
                 return text.alias(column.field)
             _refuse(text.is_not_null() & ~is_text, text, column, "text cell: mark the field AsWritten()", numbers)
             return text.alias(column.field)

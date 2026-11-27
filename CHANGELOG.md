@@ -6,6 +6,21 @@ in the README, under "Versions".
 
 ## Unreleased
 
+`flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
+
+- A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
+  the reader's parts (`row`, `format`, `table`, `shape`, `cells`, `source`, `empty`, `engine`) are private: keep a
+  stage that two readers share as a value of its own. A reader shows itself as it was built (`repr`).
+- `Reader(as_written=[...])` is gone; mark the field `AsWritten()` instead, now in `flatread.fields`, beside the other
+  markers (it was `flatread.next.AsWritten`). The marker means both what each meant: a cell is its text exactly as the
+  file writes it, none blanked or trimmed, and a sheet's number, boolean or moment cell is read as its text.
+- The protocols and grids a stage of a format's own implements (`Source`, `Format`, `TableFinder`, `HeaderRule`,
+  `Shape`, `Cleaner`, `Records`, `ReadContext`, `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `HtmlRows`) are in
+  `flatread.next.extend`, not `flatread.next`; `Engine` is no longer exported.
+- A table finder takes no `stated` or `vouches` argument (`Header`, `Headerless`, `Noted`, `Preamble`, `Titled`,
+  `Trailer`, `Cut`, `Found`, `Report`): each is the finder's own, and `Reader(empty=...)` says whether a table of no rows
+  is an answer.
+
 flatread has a native core, `flatread._native`, built from Rust (`Cargo.toml`, `rust/`) by maturin. Installing from git
 now needs a Rust toolchain (1.88 or later). `flatread.next`'s `Csv` splits every body there, as `csv.reader` reads the
 body's lines, where it tried four readings in polars and Python in turn. Cell for cell, it reads what it read

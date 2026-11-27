@@ -13,7 +13,17 @@ keys stay its field names.
 
 from typing import NamedTuple
 
-__all__ = ["Cell", "Flag", "Format", "Joined", "Label", "Link", "Shape", "Span"]
+__all__ = ["AsWritten", "Cell", "Flag", "Format", "Joined", "Label", "Link", "Shape", "Span"]
+
+
+class AsWritten(NamedTuple):
+    """A field whose every cell is its text exactly as the file writes it (``flatread.next``'s readers).
+
+    No cell is blanked or trimmed: a cell of spaces is that text, a word for no value that word. A cell its format
+    stored as a number, a boolean or a moment (a sheet's) is read as its text, where a text field otherwise refuses
+    one, so a sheet's ``7`` is never ``"7"`` without a word, and a CUSIP or ZIP code stored as a number does not lose
+    its leading zeros unnoticed.
+    """
 
 
 class Label(NamedTuple):

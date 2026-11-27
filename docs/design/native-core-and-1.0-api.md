@@ -1,6 +1,6 @@
 # A native core and the 1.0 API
 
-Status: in progress, 2026-11-27.
+Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, 2026-11-27.
 
 ## Intent
 
@@ -67,9 +67,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   may span lines, and a doubled quote is one quote. In strict mode, a character after a closing quote other than the
   separator or a line end raises; in loose mode (`misquoted`), it is text, and a quoted cell open at the end runs to
   the end. The errors carry `csv`'s own wording, so messages do not change.
-- `type_text(...)`: one pass over a text column for an `int`, `float`, `bool` or `str` field, with null words, exact
-  mode and underflow. It returns the typed array, or the first refused cell's row (in a later step).
-- `build_rows(row_type, columns)`: the structs, built in Rust from the frame's columns (in a later step).
+- `type_plain(frame, fields, null_values, exact)`: one pass over each text column for an `int`, `float`, `bool` or
+  `str` field, with null words, exact mode and underflow, a column a thread past 50,000 cells. A column holding a cell
+  its field refuses comes back refused, and the engine types it again in polars to name the cell.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' and calamine's already are.
 
 ### Public API (1.0)
@@ -78,8 +78,11 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   `next` reads everything they read (fixed width `Span`, `Joined`, `Cell`, XML).
 - `Reader.read` (the frame plus its `ReadContext`) is no longer public: a stage reads the context through the
   protocol it implements.
-- `Engine`, `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `ReadContext` and the protocols move to
-  `flatread.extend`, the module for writing a stage. `AsWritten` moves to `flatread.fields`, beside the other markers.
+- `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `ReadContext`, `HtmlRows` and the protocols move to
+  `flatread.next.extend` (`flatread.extend` at 1.0), the module for writing a stage; `Engine` is private.
+- `AsWritten` moves to `flatread.fields`, beside the other markers, and replaces `Reader(as_written=...)`: one way to
+  say a field's cells are their text as written.
+- A table finder's `stated` and `vouches` are the finder's own constants, not constructor arguments.
 
 ## Constraints
 
@@ -90,7 +93,12 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 
 ## Order of work
 
-1. Packaging (maturin), `split_csv`, and the CSV format rebuilt on it; the four readings and `typed` deleted.
-2. `type_text` and `build_rows`.
-3. The API moves above.
-4. Porting the 7.x readers `next` still lacks, then deleting 7.x: 1.0. This is its own project.
+1. Packaging (maturin), `split_csv`, and the CSV format rebuilt on it; the four readings deleted. (Done.)
+2. `type_plain`, a column a thread, and the CSV typed path deleted. (Done.) `build_rows` was measured and dropped:
+   `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per 100k rows),
+   which Rust would have to do as well.
+3. The API moves above. (Done.)
+4. Porting the 7.x readers `next` still lacks (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
+   `flatread.next` to the top level: 1.0. This is its own project.
+5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
+   read) and the SDMX grid (a Python loop over lxml's events).

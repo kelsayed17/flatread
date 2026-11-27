@@ -715,7 +715,7 @@ class Derived:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
-        frame, inner = self.inner.read(stream.read())
+        frame, inner = self.inner._read(stream.read())  # noqa: SLF001 (the inner read's context, no output's)
         read.matches.update(inner.matches)
         return records_of(self.shape(frame, inner))
 
@@ -818,8 +818,8 @@ class Header:
     """
 
     header_row: int = 1
-    stated: frozenset[str] = frozenset()
-    vouches: bool = False
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
@@ -846,8 +846,8 @@ class Preamble:
     """
 
     label: str | None = None
-    stated: frozenset[str] = frozenset()
-    vouches: bool = False
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
@@ -872,7 +872,7 @@ class Trailer:
     """
 
     pattern: re.Pattern[str]
-    vouches: bool = True
+    vouches: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     @property
@@ -908,8 +908,8 @@ class Noted:
 
     header_row: int = 1
     ends: typing.Literal["bare", "undated"] = "bare"
-    stated: frozenset[str] = frozenset()
-    vouches: bool = False
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
@@ -962,8 +962,8 @@ class Headerless:
     """
 
     fields: Sequence[str] | None = None
-    stated: frozenset[str] = frozenset()
-    vouches: bool = False
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         if self.fields is not None:
@@ -1110,7 +1110,7 @@ class Titled:
     """
 
     titles: Sequence[re.Pattern[str]]
-    vouches: bool = False
+    vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
@@ -1171,8 +1171,8 @@ class Cut:
     ends: typing.Literal["end", "blank"] = "end"
     band: tuple[int, int | None] = (0, None)
     full_rows: bool = False
-    stated: frozenset[str] = frozenset()
-    vouches: bool = False
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
@@ -1325,8 +1325,8 @@ class Found:
     section: str = ""
     section_field: str = ""
     numbered_rows: bool = False
-    stated: frozenset[str] = frozenset()
-    vouches: bool = True
+    stated: typing.ClassVar[frozenset[str]] = frozenset()
+    vouches: typing.ClassVar[bool] = True
     #: A header read by name: a field's Label may name alternatives.
     by_name: typing.ClassVar[bool] = True
 
