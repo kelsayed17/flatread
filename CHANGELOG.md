@@ -92,6 +92,10 @@ does: a positional header of padded headings (EIA's) matches the struct's labels
 cells, and a `Long` shape's keys are them. A sheet's header was already read from its own row, a date or boolean
 heading its text and a repeated one twice.
 
+`flatread.next`'s `Headerless` reads a table of rows alone below rows it does not read with `skip=n`, as 7.x's
+`header_row=n` with no `_header` does (GDPNow's ticker map, under an empty row 1): the first *n* rows are dropped
+unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

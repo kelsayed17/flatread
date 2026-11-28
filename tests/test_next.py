@@ -3952,3 +3952,34 @@ class TestAStrippedHeader:
 
     def test_a_csv_s_header_is_stripped_too(self) -> None:
         assert fr.Reader(_WhereName, fr.Csv(), table=fr.Header(strip=True)).rows(b" Name \na\n") == [_WhereName("a")]
+
+
+class TestAHeaderlessTableBelowRows:
+    """``Headerless(skip=n)``: a table of rows alone below *n* rows unread, as 7.x's ``header_row`` with no header."""
+
+    class Ticker(msgspec.Struct, frozen=True, gc=False):
+        code: str
+        name: str | None
+
+    @pytest.mark.parametrize("skip", [0, 1, 3])
+    def test_the_rows_below_the_skipped_read_as_sheet_file_reads_them(self, skip: int) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestAHeaderlessTableBelowRows.Ticker]):
+            _header = False
+            _rows_required = False
+
+        body = workbook({"S": [["Code", "Name"], ["GDP", "Output"], ["CPI", None]]})
+        reader = fr.Reader(self.Ticker, fr.Sheet(), table=fr.Headerless(skip=skip), empty=True)
+        rows = [self.Ticker("Code", "Name"), self.Ticker("GDP", "Output"), self.Ticker("CPI", None)][skip:]
+        assert reader.rows(body) == Seven(self.Ticker, sheet="S", header_row=skip).rows(body) == rows
+
+    def test_an_error_names_the_file_s_row(self) -> None:
+        reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(skip=1))
+        with pytest.raises(ReadError, match=r"row 3$") as caught:
+            reader.rows(_SPANNED_HEADER + _SPANNED_ROWS.replace(b"ABCD     7", b"ABCD     x"))
+        assert caught.value.row == 3
+
+    def test_a_count_below_none_is_refused_when_built(self) -> None:
+        with pytest.raises(LayoutError, match=r"^a headerless table skips no rows or some above it, not -1$"):
+            fr.Headerless(skip=-1)

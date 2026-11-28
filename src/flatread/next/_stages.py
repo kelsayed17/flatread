@@ -1257,14 +1257,19 @@ class Headerless:
     *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states, in the struct's
     order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
     the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
-    sheet's *blank_rows* says.
+    sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not read,
+    as 7.x's ``header_row`` with no ``_header``); each row keeps its number in the file.
     """
 
     fields: Sequence[str] | None = None
+    skip: int = 0
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
+        if self.skip < 0:
+            msg = f"a headerless table skips no rows or some above it, not {self.skip}"
+            raise LayoutError(msg)
         if self.fields is not None:
             if not self.fields or len(set(self.fields)) != len(self.fields):
                 msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
@@ -1272,7 +1277,8 @@ class Headerless:
             object.__setattr__(self, "fields", tuple(self.fields))
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return every row of the grid as a row, its cells under the fields' labels."""
+        """Return every row of the grid below the skipped as a row, its cells under the fields' labels."""
+        grid = grid.slice(self.skip)
         fields = self.fields
         if fields is None:
             fields = [field for field in read.columns if field not in read.stated]
