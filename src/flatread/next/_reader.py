@@ -82,9 +82,12 @@ class Reader[RowT: msgspec.Struct]:
         if celled and not isinstance(format, Sheet):
             msg = f"the field {celled[0]!r} is a Cell's, which only a sheet's reader reads"
             raise LayoutError(msg)
-        if isinstance(format, Fixed):
-            format.check(self._engine.columns, self._table)
-        elif spanned := [column.field for column in self._engine.columns if column.span is not None]:
+        # A format that lays its cells out by the struct (Fixed's spans, XmlRecords' paths) checks it when built.
+        if (check := getattr(format, "check", None)) is not None:
+            check(self._engine.columns, self._table)
+        if not isinstance(format, Fixed) and (
+            spanned := [column.field for column in self._engine.columns if column.span is not None]
+        ):
             msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
             raise LayoutError(msg)
         header = getattr(self._table, "header", None)  # a finder's header rule, which a finder of its own may lack

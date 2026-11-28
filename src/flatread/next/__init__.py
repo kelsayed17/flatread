@@ -8,7 +8,8 @@ polars DataFrame of the struct's fields) and ``reader.rows(body)`` (a list of th
 
 * sources: :class:`Zip`, :class:`Transcoded`;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
-  :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`;
+  :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`,
+  :class:`XmlRecords`;
 * table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
   :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`;
   a finder's header rule: :class:`Headers`, :class:`Named`;
@@ -19,6 +20,7 @@ Not yet stable: this module's names may change in any 0.x release.
 """
 
 from flatread.next._headers import Headers, Named
+from flatread.next._markup import Xml, XmlRecords
 from flatread.next._pages import Html, HtmlRecords
 from flatread.next._reader import Reader
 from flatread.next._reports import Keyed, Report, Text
@@ -81,5 +83,7 @@ __all__ = [
     "Titled",
     "Trailer",
     "Transcoded",
+    "Xml",
+    "XmlRecords",
     "Zip",
 ]

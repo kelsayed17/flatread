@@ -98,7 +98,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    and dropped: `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per
    100k rows), which Rust would have to do as well.
 3. The API moves above. (Done.)
-4. Porting the 7.x readers `next` still lacks (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
-   `flatread.next` to the top level: 1.0. This is its own project.
+4. Porting the 7.x readers `next` lacked (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
+   `flatread.next` to the top level: 1.0. This is its own project. The ports are done on the
+   `claude/flatread-1.0-ports` branch (`Fixed`, `Joined`, `Cell`, `Xml` and `XmlRecords`); deleting 7.x and the
+   move to the top level are still to do.
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
    read) and the SDMX grid (a Python loop over lxml's events).

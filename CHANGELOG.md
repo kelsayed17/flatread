@@ -19,6 +19,14 @@ outside the sheet is empty. The field takes no column, so no header names it. A 
 or an address Excel does not write, raises `LayoutError` when the reader is built. As for every sheet cell in
 `flatread.next`, a text field's number cell needs `AsWritten()` and a bare date reads ISO 8601 text too.
 
+`flatread.next` reads XML, as 7.x's `flatread.markup` does, both formats parsed by `parse_xml` (entities left
+unexpanded, no network, a cut body refused). `Xml(root=..., record=...)` is 7.x's `XmlFile`: a root whose children
+are records, each a run of leaf elements the struct's labels name, in order. `XmlRecords(root=..., record=...)` is
+7.x's `NestedXml`: records an XPath finds from the root, each field's `Label` an XPath from its record to one node.
+`namespaces` binds the prefixes their names and paths write; an `XmlRecords`' may be a callable given each body's
+root, as 7.x's `_namespaces_of` override was (the root then named with no prefix). A table of no records is an
+answer under `Reader(empty=True)`.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
