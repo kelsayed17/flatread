@@ -322,11 +322,13 @@ def _cleaners(cells: object) -> tuple[Cleaner, ...]:
 def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engine: Engine[typing.Any]) -> list[str]:  # noqa: A002
     """Raise ``LayoutError`` for a struct the stages cannot read as declared; return its ``Cell`` fields.
 
-    A ``Cell`` or ``NumberText`` field needs a sheet; a ``Span`` needs ``Fixed``; a format that lays its cells out by
-    the struct checks it (``Fixed``'s spans, ``XmlRecords``' paths); a header rule takes no shape; a carried field
-    takes no long table out of the wide table's order; a ``Label``'s alternatives need a header read by name.
+    A ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes text; an
+    ``Annotation`` needs an SDMX message's series (``Sdmx(rows="series")``); a ``Span`` needs ``Fixed``; a format that
+    lays its cells out by the struct checks it (``Fixed``'s spans, ``XmlRecords``' paths, ``Sdmx``'s series key); a
+    header rule takes no shape; a carried field takes no long table out of the wide table's order; a ``Label``'s
+    alternatives need a header read by name.
     """
-    from flatread.next._stages import Fixed, Long, Sheet  # noqa: PLC0415 (built on this module)
+    from flatread.next._stages import Fixed, Long, Sdmx, Sheet  # noqa: PLC0415 (built on this module)
 
     held = engine.held
     if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value
@@ -342,7 +344,17 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
             else f"the fields {sorted(engine.number_text)} are NumberText, whose cells only a sheet stores"
         )
         raise LayoutError(msg)
+    # A sheet stores a NaN or an infinity as a number cell's value, and reads no text as one: it writes no word for it.
+    if engine.non_finite_words and isinstance(format, Sheet):
+        msg = f"the fields {sorted(engine.non_finite_words)} name NonFinite's words, and a sheet stores its numbers"
+        raise LayoutError(msg)
+    annotated = [column.field for column in held if column.annotation is not None]
+    if annotated and not (isinstance(format, Sdmx) and format.rows == "series"):
+        msg = f"the fields {annotated} read an SDMX series' Annotation, which only Sdmx(rows='series') reads"
+        raise LayoutError(msg)
     if (check := getattr(format, "check", None)) is not None:
+        check(held, table)
+    if (check := getattr(shape, "check", None)) is not None:  # a shape that reads columns by name (Observations)
         check(held, table)
     if not isinstance(format, Fixed) and (spanned := [column.field for column in held if column.span is not None]):
         msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"

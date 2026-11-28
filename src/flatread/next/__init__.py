@@ -9,12 +9,13 @@ too, beside the stages that read them (defined in :mod:`flatread.fields`); a rea
 * field markers: :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`, :class:`Joined`, :class:`Span`,
   :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`, :class:`Carried`, :class:`Numbered` (a
   field no cell holds, each row's number), :class:`Spilled` (an unquoted file's text field that may hold its
-  separator); a text field's pattern is msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape``
-  marker, still read, is not exported);
+  separator), :class:`Annotation` (an SDMX series' field read from its annotation of a type); a text field's pattern
+  is msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape`` marker, still read, is not
+  exported);
 * sources: :class:`Zip`, :class:`Transcoded`;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
-  :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`, :class:`XmlRecords`, and
-  :class:`Derived` (a file another reader reads first);
+  :class:`Layout`), :class:`Sdmx` (a row per observation, or per series), :class:`Html`, :class:`HtmlRecords`,
+  :class:`Xml`, :class:`XmlRecords`, and :class:`Derived` (a file another reader reads first);
 * table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
   :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Sectioned` (one of several tables one after another),
   :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`; a finder's header rule: :class:`Headers`,
@@ -26,6 +27,7 @@ Not yet stable: this module's names may change in any 0.x release.
 """
 
 from flatread.fields import (
+    Annotation,
     AsWritten,
     Carried,
     Cell,
@@ -73,6 +75,7 @@ from flatread.next._stages import (
 )
 
 __all__ = [
+    "Annotation",
     "AsWritten",
     "Beside",
     "Carried",

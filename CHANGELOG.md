@@ -30,7 +30,14 @@ answer under `Reader(empty=True)`.
 `flatread.next` reads the `NonFinite` marker (`flatread.fields`), 7.x's `_non_finite` as a field's own: a float field
 marked `NonFinite()` takes NaN, the infinities and a number past a float's range as polars reads them (`nan`, `inf`,
 `-Infinity`, `1e999`), where every other float field still refuses them. On a field that is no float it raises
-`LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell.
+`LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell. A file that writes them in
+words of its own names them, as a `Flag` names a boolean's: `NonFinite(nan="NaN", inf="INF", minus_inf="-INF")` is
+SDMX-CSV's `OBS_VALUE`, as 7.x's `SdmxCsv` checks it. Each word is read as its value, and any other text read as NaN or
+an infinity (`inf`, `1e999`), or one the field names no word for, is refused as no number, naming the row, whether the
+column is typed natively or in polars. A word polars reads as no value of its own (`nan="INF"`, `nan="NA"`, a padded
+one), or words under `Sheet`, which stores its numbers, raise `LayoutError` when the reader is built. Two reads differ
+from 7.x's `SdmxCsv`: `+INF`, which its check took, is none of SDMX's three words, so it is refused; and a refused cell
+names its row in the file (the header is line 1), where 7.x's check numbered the rows below the header from 1.
 
 `flatread.next` reads the `Carried` marker (`flatread.fields`), 7.x's `Carried` piece as a field's own: a group's label
 written on its first row alone, each empty cell taking the one above it once cleaned and shaped, before it is typed (a
@@ -253,12 +260,42 @@ finds a column by its label. A reader of a `Label` with alternatives under `Give
 over a `Found`, was refused when built as though no header read by name; the rule's own check (`Named(required=...)`)
 now runs when the reader is built, and a rule beside a shape is refused through them as it is without them.
 
+`flatread.next`'s `Sdmx` reads a data set's series, a row each, with `rows="series"`, as 7.x's `SdmxSeries` does
+(`rows="observations"`, the default, reads a row per observation, as before). The row's first field is the series'
+key and the others its attributes, but for a field marked `Annotation(type)`, a new marker in `flatread.fields`: the
+text of the series' annotation of that type, 7.x's `_described` as a field's own (`short_description: Annotated[str,
+Annotation("Short Description")]`). Each series carries exactly the struct's attributes, and exactly its annotations
+in the struct's order, and its key is unique within its data set, each refused in 7.x's words; the message is checked
+and streamed as the observations are. An `Annotation` under any other format or under `Sdmx`'s observations, one on
+the key or on a `Numbered` field, and `rows` of neither kind raise `LayoutError` when the reader is built. A field's
+`Column` (`flatread.core`) carries its `annotation`. An annotation is SDMX-ML 1.0's `common:Annotation`, as 7.x's
+defaults named it: its element names are no longer a format's to set. Three reads differ from 7.x's: the annotations
+are read in the struct's order, where 7.x's `_described` set the order and paired its texts with the struct's fields
+in theirs, so a mapping in another order read each text into another field; a series of a struct that names no
+annotation may write no annotations element, which 7.x required; and an empty attribute or annotation text is an
+empty cell, refused unless the field admits `None` (or keeps its text, `AsWritten()`), where 7.x read `""`.
+
+7.x's `SheetFile._value`, a sheet cell's value hook, is not ported to `flatread.next`: a `Cleaner` of one's own
+(`cells=`), which sees each column's text and its `Column`, with `NumberText()` for a number field whose cells may be
+text, reads what it read (a close and its change in one cell, `13.25 (+0.75)`, as its first number; a known erratum
+in a first cell as no value, refused once it is gone; a text column's `2026-01-02 00:00:00` as `2026-01-02`; dates
+written as text, ` 01/13/2026 `, beside starred figures, `1,234*`). A date cell in a text field is read only
+`AsWritten()`, as its text (`2026-01-02 00:00:00`), which no cleaner rewrites: a `Derived` reader rewrites the frame
+of one that reads it so (`2026-01-02`), and its `rows()` are the struct's.
+
 `flatread.next`'s `Spilled` field's column is found as the header rule finds it, by its label or an alternative, each
 heading folded by the rule's `heading`, and only where a line is wider than the header: a header its rule reads
 without the column, or under another of its words, was refused on every read. A finder of one's own whose grid holds
 no separator raises `LayoutError` on a wide line, where it failed an assertion. A field a stage states for every row
 (a finder's group, a given value, a part's name's) is none of `ReadContext.columns`, so a format that lays its cells
 out by the struct (`XmlRecords`) lays out none for it: such a reader built, then refused every read.
+
+`flatread.next`'s `NonFinite` of words refuses a cell of spaces alone, as 7.x's `SdmxCsv` refused an `OBS_VALUE` of
+them, where it read no value: a file that names its words writes each number exactly, unless a cleaner empties the
+cell (`Padded()`). A `Flag`'s or a `NonFinite`'s word that is one of the reader's `null_values` raises `LayoutError`
+when the reader is built, where each such cell read as no value. A shape may check the struct when the reader is
+built, as a format may: `Observations` over a struct with no column of its period, value or status (an `Sdmx`'s
+series) raises `LayoutError` then, where every read raised polars' `ColumnNotFoundError`.
 
 ## 0.5.0
 

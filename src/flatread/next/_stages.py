@@ -851,15 +851,21 @@ class Pdf:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Sdmx:
-    """An SDMX-ML 1.0 compact data message's data set *data_set*, parsed as it streams: a row per observation.
+    """An SDMX-ML 1.0 compact data message's data set *data_set*, parsed as it streams: a row per observation or series.
 
-    The row's first field is the attribute naming each series (its key); the others are each observation's attributes.
-    A field's attribute is its label as *names* writes it (upper-cased by default: ``series_name`` is ``SERIES_NAME``).
-    *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element names, *prefixes*
-    the format's own beside SDMX-ML 1.0's. The message is read a series at a time, each cleared once read, so a zip's
-    member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each data set after
-    the last, a series holding only its annotations and observations, each observation only its attributes, nothing
-    else between them, and the data set read holding a series. A prefix none binds raises ``LayoutError`` when built.
+    The row's first field is the attribute naming each series (its key). Under *rows* ``"observations"`` (the default)
+    the others are each observation's attributes, a row an observation, each observation holding them alone. Under
+    ``"series"`` a row is a series, as 7.x's ``SdmxSeries`` reads one: the others are its attributes, but for a field
+    marked ``Annotation(type)``, the text of its annotation of that type (SDMX-ML 1.0's ``common:Annotation``, its
+    ``AnnotationType`` then its ``AnnotationText``). Each series carries exactly the struct's attributes, and exactly
+    its annotations in the struct's order (a struct of none, no annotation), and its key is unique within its data set.
+    A field's attribute is its label as *names* writes it (upper-cased by default: ``series_name`` is
+    ``SERIES_NAME``). *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element
+    names, *prefixes* the format's own beside SDMX-ML 1.0's. The message is read a series at a time, each cleared once
+    read, so a zip's member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each
+    data set after the last, a series holding only its annotations and observations, nothing else between them, and
+    the data set read holding a series. A prefix none binds, *rows* of neither kind, or a key read from an annotation
+    raises ``LayoutError`` when built.
     """
 
     data_set: str
@@ -871,10 +877,21 @@ class Sdmx:
     names: Callable[[str], str] = str.upper
     series: str = "Series"
     data_set_id: str = "id"
+    rows: typing.Literal["observations", "series"] = "observations"
 
     def __post_init__(self) -> None:
         for name in (self.root, self.data_set_element, self.observation, self.annotations):
             self._tag(name)
+        if self.rows not in ("observations", "series"):
+            msg = f"an Sdmx reads a row per observation or per series, not {self.rows!r}"
+            raise LayoutError(msg)
+
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a series' key read from an annotation: a series' key is one of its attributes."""
+        del table
+        if columns and columns[0].annotation is not None:
+            msg = f"the field {columns[0].field!r} is the series' key, an attribute, so it takes no Annotation"
+            raise LayoutError(msg)
 
     def _namespaces(self) -> dict[str, str]:
         from flatread.sdmx import _NAMESPACES  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
@@ -890,9 +907,11 @@ class Sdmx:
         return f"{{{namespaces[prefix]}}}{local}"
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the data set's observations: each its series' key and its attributes, under the row's labels."""
+        """Return the data set's observations (each its series' key and its attributes) or series, under the labels."""
         from lxml import etree  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
 
+        if self.rows == "series":
+            return self._series(stream, read)
         namespaces = self._namespaces()
         labels = [column.label for column in read.columns.values()]
         key, *attributes = [self.names(label) for label in labels]
@@ -921,6 +940,33 @@ class Sdmx:
             for column, cells in zip(held[1:], found, strict=True):
                 column.extend(cells)
         return records_of(pl.DataFrame(dict(zip(labels, held, strict=True)), schema=dict.fromkeys(labels, pl.String)))
+
+    def _series(self, stream: Stream, read: ReadContext) -> Cells:
+        """Return the data set's series, each its attributes and its annotations' texts, every series' key once."""
+        columns = list(read.columns.values())
+        labels = [column.label for column in columns]
+        attributes = sorted(self.names(column.label) for column in columns if column.annotation is None)
+        kinds = [column.annotation for column in columns if column.annotation is not None]
+        tags = [self._tag(name) for name in (self.annotations, *_ANNOTATION)]
+        key = self.names(labels[0])
+        held: list[list[str | None]] = [[] for _ in labels]
+        name = read.member or "the body"
+        for series in self._each(stream, name):
+            where = f"the series {series.get(key)!r} of the {self.data_set} data set of {name}"
+            if sorted(series.attrib) != attributes:
+                msg = f"{where} carries {sorted(series.attrib)!r}, not {attributes!r}"
+                raise UnknownLayoutError(msg)
+            if (texts := _annotated(series, kinds, *tags)) is None:
+                msg = f"{where} lacks its annotations {kinds!r}"
+                raise UnknownLayoutError(msg)
+            described = iter(texts)
+            for cells, column in zip(held, columns, strict=True):
+                cells.append(next(described) if column.annotation is not None else series.get(self.names(column.label)))
+        frame = pl.DataFrame(dict(zip(labels, held, strict=True)), schema=dict.fromkeys(labels, pl.String))
+        if len(twice := frame.filter(pl.col(labels[0]).is_duplicated())[labels[0]]):
+            msg = f"the {self.data_set} data set of {name} lists the series {twice[0]!r} twice"
+            raise ReadError(msg)
+        return records_of(frame)
 
     def _each(self, stream: Stream, name: str) -> Iterator[etree._Element]:  # noqa: PLR0912, PLR0915 (one pass checks every part)
         """Yield each series of the data set read, every part of the message checked; each is cleared after."""
@@ -999,6 +1045,38 @@ class Sdmx:
         if not found:
             msg = f"the {self.data_set} data set of {name} holds no series"
             raise ReadError(msg)
+
+
+#: SDMX-ML 1.0's annotation, and its type's and text's elements, each in the common namespace.
+_ANNOTATION: typing.Final = ("common:Annotation", "common:AnnotationType", "common:AnnotationText")
+
+
+def _annotated(series: etree._Element, kinds: Sequence[str], *tags: str) -> list[str] | None:
+    """Return the texts of *series*' annotations, one of each of *kinds* in order; ``None`` where they are not those.
+
+    *tags* are the series' annotations element's and :data:`_ANNOTATION`'s, as lxml writes them. A series of no
+    annotations element holds none, as one of an empty one does.
+    """
+    from flatread.sdmx import _blank  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
+
+    notes_tag, annotation, kind_tag, text_tag = tags
+    if (notes := series.find(notes_tag)) is None:
+        return None if kinds else []
+    if len(notes) != len(kinds) or not _blank(notes.text):
+        return None
+    texts: list[str] = []
+    for note, kind in zip(notes, kinds, strict=True):
+        parts = list(note)
+        if (
+            note.tag != annotation
+            or [part.tag for part in parts] != [kind_tag, text_tag]
+            or parts[0].text != kind
+            or any(len(part) for part in parts)
+            or not all(_blank(text) for text in (note.text, note.tail, *(part.tail for part in parts)))
+        ):
+            return None
+        texts.append(parts[1].text or "")
+    return texts
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2217,6 +2295,14 @@ class Observations:
     period: str = "time_period"
     value: str = "obs_value"
     status: str = "obs_status"
+
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""
+        del table
+        labels = {column.label for column in columns}
+        if missing := [name for name in (self.period, self.value, self.status) if name not in labels]:
+            msg = f"Observations reads the columns {missing}, which no field of the row labels"
+            raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* checked, each value under another status no value."""

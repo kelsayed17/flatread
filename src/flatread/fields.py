@@ -8,16 +8,18 @@ written across two columns (a month's name and its year) names the second with :
 format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-width file's field gives
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
 from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
-:class:`NonFinite`, a sheet's number field whose cells may be stored as text, :class:`NumberText`, and a group's label
-written on its first row alone, :class:`Carried`; a field no cell holds, each row's number, :class:`Numbered`; and an
-unquoted file's text field that may hold its separator, :class:`Spilled`. msgspec ignores the metadata: the struct's
-JSON keys stay its field names.
+:class:`NonFinite` (in the file's own words, where it names them), a sheet's number field whose cells may be stored as
+text, :class:`NumberText`, and a group's label written on its first row alone, :class:`Carried`; a field no cell holds,
+each row's number, :class:`Numbered`; an unquoted file's text field that may hold its separator, :class:`Spilled`; and
+an SDMX series' field read from its annotation of a type, :class:`Annotation`. msgspec ignores the metadata: the
+struct's JSON keys stay its field names.
 """
 
 import dataclasses
 from typing import Literal, NamedTuple
 
 __all__ = [
+    "Annotation",
     "AsWritten",
     "Carried",
     "Cell",
@@ -48,14 +50,27 @@ class AsWritten:
     """
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class NonFinite:
     """A float field whose cells may be NaN or an infinity (``flatread.next``'s readers): an SDMX value, a ratio.
 
     Its text is read as polars reads a float: ``nan`` and ``inf`` or ``infinity`` in any case, signed or not, and a
-    number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row. A
-    field that is no float raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row.
+
+    A file that writes them in words of its own names them, as a ``Flag`` names a boolean's: *nan*, *inf* and
+    *minus_inf* are its words for NaN, the infinity and the negative one (SDMX-CSV's ``NonFinite(nan="NaN",
+    inf="INF", minus_inf="-INF")``), each read as its value, and any other text read as one of them (``inf``,
+    ``1e999``) is refused as no number, naming the row, as is one the file has no word for; such a file writes each
+    number exactly, so a cell of spaces alone, which another float field reads as no value, is refused too, unless a
+    cleaner empties it (``Padded()``). A word is a spelling polars reads as its value, exactly, and none of the
+    reader's words for no value. A field that is no float, a word that is none of its value's, or a word under
+    ``Sheet`` (a sheet stores its numbers, so it writes no word for one) raises ``LayoutError`` when the reader is
+    built. A dataclass, as :class:`AsWritten` is.
     """
+
+    nan: str | None = None
+    inf: str | None = None
+    minus_inf: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -197,6 +212,18 @@ class Shape(NamedTuple):
     """
 
     pattern: str
+
+
+class Annotation(NamedTuple):
+    """An SDMX series' field read from its annotation of the type *type*: its ``AnnotationText`` (``flatread.next``).
+
+    ``Annotated[str, Annotation("Short Description")]``, where the series' other fields are its attributes. Only
+    ``Sdmx(rows="series")`` reads it: each series carries its struct's annotations, exactly those, in the order the
+    struct lists them. One under any other format, or ``Sdmx``'s observations, raises ``LayoutError`` when the reader
+    is built, as does one on the struct's first field, the series' key, which is an attribute.
+    """
+
+    type: str
 
 
 class Cell(NamedTuple):

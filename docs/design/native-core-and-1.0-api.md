@@ -111,15 +111,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 An audit of every 7.x reader class, switch and hook against `next`'s stages (2026-11-27) found more than the four
 ports above. 7.x cannot be deleted until each of these has a `next` stage or option, or is consciously dropped:
 
-1. **`SdmxCsv`'s strict `OBS_VALUE` check**: SDMX's own `NaN`, `INF` and `-INF` alone, not every text polars reads as
-   a float.
-2. **`SdmxSeries`**: an `Sdmx` mode reading one row per series (its attributes, then its annotations by type).
-3. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
+1. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
    forward-only stream, a change to the reader's input of its own.
-4. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
-5. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
-   by key is refused, where 7.x filled it in the wide table, before reading it long.
-6. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+2. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
    `Column` is part of `next`'s protocols, so it stays public.
 
@@ -142,9 +136,20 @@ Numbered(of="file")]` beside `shape=Long(keys=...)`). On `claude/flatread-next-c
 several (the `Sectioned(pattern, at=, count=)` finder, for `SectionedCsv`: table *at* of *count*, each opening where a
 row's raw text opens with the pattern, its rows numbered by the file), and a text field that takes a wide row's surplus
 cells (the `Spilled` marker, for `SpilledCsv`: joined back by the finder that cuts the table below its header line).
+On `claude/flatread-next-sdmx`: SDMX-CSV's strict `OBS_VALUE` check (`NonFinite(nan="NaN", inf="INF",
+minus_inf="-INF")`, for `SdmxCsv._check`: each of the file's words read as its value, any other text read as NaN or an
+infinity refused, natively and in polars; `+INF`, which 7.x took, is refused), and a data set's series
+(`Sdmx(rows="series")`, for `SdmxSeries`: a row a series, its attributes and, by the `Annotation` marker, for
+`_described`, its annotations' texts, in the struct's order).
 
-Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
-(`CsvFile._check`), and a check per part of a zip (`ZippedFiles._part`). The struct is the schema: a field states its
-own label, and a type alias states a format once for every field that uses it (`UsDate = Annotated[dt.date,
-Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or `rows()` (a part's rows carry the fields its
-name states), or in a table finder of one's own.
+Dropped by design: a field carried before its table is read long (a `Carried` field under a `Long` that drops cells
+or runs key by key, where 7.x filled the wide table first), which no known reader combines and `next`
+refuses when the reader is built; a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
+(`CsvFile._check`), a check per part of a zip (`ZippedFiles._part`), and a sheet cell's value hook (`SheetFile._value`).
+The struct is the schema: a field states its own label, and a type alias states a format once for every field that
+uses it (`UsDate = Annotated[dt.date, Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or
+`rows()` (a part's rows carry the fields its name states), or in a table finder of one's own. A cleaner of one's own,
+with `NumberText`, reads what `_value` did (a close written with its change, an erratum blanked, a text column's
+stamps, dates written as text beside starred figures; `tests/test_next.py` holds each to 7.x's), but for a date cell
+in a text field (EIA's, `2025-01-15`): a text field takes one only `AsWritten()`, as its text (`2025-01-15 00:00:00`),
+which no cleaner rewrites, so a `Derived` reader rewrites the frame of one that reads it so, and keeps `rows()`.
