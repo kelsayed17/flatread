@@ -73,6 +73,12 @@ reader of each sheet held its own rule. A group naming no field, or a field the 
 `LayoutError` when the reader is built, as do `every` with a sheet that is no pattern and a reader whose source and
 format both read in parts.
 
+`flatread.next`'s `Sheet` reads a BIFF3 or BIFF4 workbook (Excel 3 and 4), which calamine cannot open, through xlrd,
+as 7.x's `BiffSheet` does: it is known by the record it opens with, so no option asks for it, and a zip of workbooks of
+both kinds reads each by its own library. Each cell is of the kind xlrd reads (a number, a date, a boolean, text; an
+error cell is its code as text, `#N/A`), its text as fastexcel would write it, under every table finder: `Cut` is
+7.x's `BiffSheet`'s cut. xlrd stays in the `excel` extra.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

@@ -3711,3 +3711,110 @@ class TestAWorkbookOfParts:
     def test_every_with_a_sheet_that_is_no_pattern_is_refused_when_built(self, sheet: str | int | None) -> None:
         with pytest.raises(LayoutError, match=r"^a workbook read sheet by sheet names its sheets by a pattern, not"):
             fr.Sheet(sheet=sheet, every=True)
+
+
+class TestABiffWorkbook:
+    """A BIFF3 or BIFF4 workbook, which calamine cannot open: ``Sheet`` reads it by xlrd, as 7.x's ``BiffSheet``."""
+
+    class AsText(msgspec.Struct, frozen=True, gc=False):
+        """7.x's ``_Biff`` of ``tests/test_flat.py``, each date, boolean and number cell read as its text."""
+
+        when: Annotated[str, Label("When"), AsWritten()]
+        flag: Annotated[str, Label("Flag"), AsWritten()]
+        error: Annotated[str | None, Label("Error")]
+        whole: Annotated[str, Label("Whole"), AsWritten()]
+        part: Annotated[str | None, Label("Part"), AsWritten()]
+
+    class Typed(msgspec.Struct, frozen=True, gc=False):
+        when: Annotated[dt.date, Label("When")]
+        flag: Annotated[bool, Label("Flag")]
+        error: Annotated[str | None, Label("Error")]
+        whole: Annotated[int, Label("Whole")]
+        part: Annotated[float | None, Label("Part")]
+
+    @staticmethod
+    def _biff(version: int = 3) -> bytes:
+        from tests.test_flat import _BIFF3  # noqa: PLC0415 (7.x's BIFF3 fixture)
+
+        # A BIFF4 worksheet opens with BOF 0x0409, its records a BIFF3's for these cells.
+        return _BIFF3 if version == 3 else (0x0409).to_bytes(2, "little") + _BIFF3[2:]
+
+    @pytest.mark.parametrize("version", [3, 4])
+    def test_each_cell_reads_as_biff_sheet_writes_it(self, version: int) -> None:
+        from flatread.sheets import BiffSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = self._biff(version)
+        seven = BiffSheet(TestABiffWorkbook.AsText, null_values=("#N/A",)).rows(body)
+        reader = fr.Reader(self.AsText, fr.Sheet(), table=fr.Cut(), null_values=["#N/A"])
+        assert (
+            reader.rows(body)
+            == seven
+            == [
+                self.AsText("2003-07-01 00:00:00", "true", "#DIV/0!", "4", "0.1"),
+                self.AsText("2003-07-02", "false", None, "-3", None),
+            ]
+        )
+
+    def test_each_cell_is_of_the_kind_xlrd_reads(self) -> None:
+        reader = fr.Reader(self.Typed, fr.Sheet(sheet=0), null_values=["#N/A"])
+        assert reader.rows(self._biff()) == [
+            self.Typed(dt.date(2003, 7, 1), flag=True, error="#DIV/0!", whole=4, part=0.1),
+            self.Typed(dt.date(2003, 7, 2), flag=False, error=None, whole=-3, part=None),
+        ]
+        from tests.test_flat import _biff3, _label, _number  # noqa: PLC0415 (7.x's BIFF3 records)
+
+        numbered = _biff3(_label(0, 0, "Flag"), _number(1, 0, 1.0))
+        with pytest.raises(ReadError, match=r"'Flag' cell '1' is not a boolean or text cell: row 2"):
+            fr.Reader(msgspec.defstruct("Flagged", [("flag", Annotated[bool, Label("Flag")])]), fr.Sheet()).rows(
+                numbered
+            )
+
+    @pytest.mark.parametrize(
+        ("kept", "sheet", "error"),
+        [
+            pytest.param(slice(-7), None, ReadError, id="cut"),
+            pytest.param(slice(None), "Other", UnknownLayoutError, id="no-sheet"),
+        ],
+    )
+    def test_a_body_xlrd_cannot_read_raises_as_biff_sheet_does(
+        self, kept: slice, sheet: str | None, error: type[ReadError]
+    ) -> None:
+        from flatread.sheets import BiffSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        with pytest.raises(error) as seven:
+            BiffSheet(TestABiffWorkbook.AsText, sheet=sheet).rows(self._biff()[kept])
+        with pytest.raises(error) as caught:
+            fr.Reader(self.AsText, fr.Sheet(sheet=sheet), table=fr.Cut()).rows(self._biff()[kept])
+        assert type(caught.value) is type(seven.value)
+
+    def test_a_zip_of_workbooks_reads_each_by_its_own_library(self) -> None:
+        class Reported(msgspec.Struct, frozen=True, gc=False):
+            report: int
+            when: Annotated[dt.date, Label("When")]
+            whole: Annotated[int, Label("Whole")]
+
+        new = workbook(
+            {"Sheet1": [["When", "Flag", "Error", "Whole"], [dt.date(2004, 1, 2), True, None, 5]], "Empty": []}
+        )
+        body = _zipped({"200307.xls": self._biff(4), "200401.xlsx": new})
+        reader = fr.Reader(
+            Reported,
+            fr.Sheet(sheet=0),
+            table=fr.Beside(at=[0, 3]),
+            source=fr.Zip(re.compile(r"(?P<report>\d{6})\.xlsx?"), every=True),
+        )
+        assert reader.rows(body) == [
+            Reported(200307, dt.date(2003, 7, 1), 4),
+            Reported(200307, dt.date(2003, 7, 2), -3),
+            Reported(200401, dt.date(2004, 1, 2), 5),
+        ]
+
+    def test_its_sheets_are_read_in_parts(self) -> None:
+        reader = fr.Reader(self.Typed, fr.Sheet(sheet=re.compile(r"Sheet \d"), every=True), null_values=["#N/A"])
+        assert reader.rows(self._biff()) == fr.Reader(self.Typed, fr.Sheet(), null_values=["#N/A"]).rows(self._biff())
+
+    def test_a_sheet_of_no_cells_is_empty(self) -> None:
+        from tests.test_flat import _biff3  # noqa: PLC0415 (7.x's BIFF3 records)
+
+        with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
+            fr.Reader(_WhereName, fr.Sheet()).rows(_biff3())

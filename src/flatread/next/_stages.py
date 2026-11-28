@@ -439,6 +439,11 @@ class Sheet:
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
     :class:`Titled` title matches.
+
+    fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
+    which calamine cannot open: xlrd reads it, as 7.x's ``BiffSheet`` does, each cell of the kind xlrd reads and its
+    text as fastexcel would write it (an error cell its code, ``#N/A``, as text). One xlrd cannot read raises
+    ``ReadError``.
     """
 
     #: A sheet stores date cells, so a date-and-time or time field may name no ``Format``: it reads them alone.
@@ -464,10 +469,10 @@ class Sheet:
 
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
         """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
-        from flatread.sheets import _workbook  # noqa: PLC0415 (the excel extra)
+        from flatread.sheets import _biff_book, _workbook  # noqa: PLC0415 (the excel extra)
 
         pattern = typing.cast("re.Pattern[str]", self.sheet)
-        names = _workbook(body).sheet_names
+        names = _biff_book(body).sheet_names() if _biff(body) else _workbook(body).sheet_names
         matched = [match for match in map(pattern.fullmatch, names) if match is not None]
         if not names or len(matched) != len(names):
             msg = f"the workbook holds the sheets {names[:5]!r}, not one or more, each matching {pattern.pattern!r}"
@@ -506,7 +511,7 @@ class Sheet:
         is the grid's to read from the start. The sheet is bounded first, as every load of it is; its text columns are
         left to the engine, which blanks them.
         """
-        if null_values:  # a sheet that writes a word for none mixes kinds where it does: the grid's loads read it
+        if null_values or _biff(body):  # a word for none mixes kinds where written; xlrd's grid reads a BIFF3 or 4
             return None
         from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
         from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
@@ -556,6 +561,8 @@ class Sheet:
         from flatread.sheets import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
 
         body = stream.read()
+        if _biff(body):
+            return self._biff_grid(body, read)
         workbook = _workbook(body)
         name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
@@ -645,6 +652,47 @@ class Sheet:
             moments=moments,
         )
         return _stating(cells, places, read)
+
+    def _biff_grid(self, body: bytes, read: ReadContext) -> Cells:
+        """Return a BIFF3 or BIFF4 sheet's cells and their kinds, read by xlrd, from its first filled column."""
+        import xlrd  # noqa: PLC0415 (the excel extra)
+
+        from flatread.sheets import _biff_book, _biff_text  # noqa: PLC0415
+
+        book = _biff_book(body)
+        sheet = book.sheet_by_name(self._name(book.sheet_names()))
+        empty = {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}
+        first = next((at for at in range(sheet.ncols) if set(sheet.col_types(at)) - empty), sheet.ncols)
+        places = list(range(first, sheet.ncols))
+        kinds_of = {xlrd.XL_CELL_NUMBER: "number", xlrd.XL_CELL_DATE: "moment", xlrd.XL_CELL_BOOLEAN: "bool"}
+        frames: list[dict[str, list[typing.Any]]] = [{}, {}, {}, {}]
+        for name, at in enumerate(places):
+            text, kinds, floats, moments = (frame.setdefault(str(name), []) for frame in frames)
+            for row, (kind, value) in enumerate(zip(sheet.col_types(at), sheet.col_values(at), strict=True)):
+                cell = _biff_text(book.datemode, kind, value, row, at)
+                held = cell is not None and cell.strip() != ""
+                text.append(cell if held else None)
+                kinds.append(kinds_of.get(kind, "text") if held else None)
+                floats.append(value if held and kind == xlrd.XL_CELL_NUMBER else None)
+                moments.append(
+                    xlrd.xldate_as_datetime(value, book.datemode) if held and kind == xlrd.XL_CELL_DATE else None
+                )
+        text, kinds, floats, moments = (
+            pl.DataFrame(frame, schema=dict.fromkeys(frame, dtype))
+            for frame, dtype in zip(frames, (pl.String, pl.String, pl.Float64, pl.Datetime("us")), strict=True)
+        )
+        if not text.width:
+            return _stating(Cells(text=text, raw=_unraw(sheet.nrows), numbers=_numbered(sheet.nrows)), places, read)
+        raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
+        cells = Cells(text, raw.alias("raw"), _numbered(text.height), kinds=kinds, floats=floats, moments=moments)
+        return _stating(cells, places, read)
+
+
+def _biff(body: bytes) -> bool:
+    """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open."""
+    from flatread.sheets import _BIFF_BOFS  # noqa: PLC0415 (the excel extra's module)
+
+    return int.from_bytes(body[:2], "little") in _BIFF_BOFS
 
 
 def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
