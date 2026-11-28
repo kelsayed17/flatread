@@ -39,14 +39,18 @@ that is carried, or a carried field under a `Long` that drops its empty cells or
 when the reader is built.
 
 `flatread.next`'s `Numbered` is a field marker, not a shape: a field no cell holds, each row's number, as `Cell` is a
-field no column holds. `row: Annotated[int, Numbered(of="file")]` is the row's number in the file, as 7.x's
-`_numbered` fills it: its line in a text file (a row's first, where a quoted cell runs over several), its row in a
-sheet. `Numbered(of="table", start=1)` is its place among the table's rows, what `shape=Numbered("row")` read. Holding
+field no column holds. `row: Annotated[int, Numbered(of="file")]` is the row's number in the file: its row in a
+sheet, as 7.x's `_numbered` fills it, and its line in a text file, a row's first where a quoted cell runs over several
+(7.x numbered a CSV's rows from its header line, as though no cell did, so a CSV's row after a cell over two lines is
+one more than 7.x's). `Numbered(of="table", start=1)` is its place among the table's rows as its finder found them,
+what `shape=Numbered("row")` read; a part of a table read in parts is a table of its own. Holding
 no column, it composes with any shape: under a `Long`, a long table's rows read from one row of the file share its
 number and its place, as 7.x's `LongFile` with `_numbered` reads them, and the header's own order is checked as it is
 without it (`Numbered` reordered the table's columns into the struct's, so a header `Count,Name` read under it where a
 reader without it refused it, and a column the struct does not read was dropped). A numbered field that is no int,
-takes another marker, or has a `start` with `of="file"` raises `LayoutError` when the reader is built.
+takes another marker or a second `Numbered`, has a `start` with `of="file"` or one of no whole number, or that a
+finder states (a trailer's group, a given value) or a part's name names raises `LayoutError` when the reader is
+built; a stage of one's own that states one on a read raises it there.
 
 `flatread.next`'s `Zip` takes `members`, the count of members the zip holds where the format fixes it, as 7.x's
 `ZippedFile._members` does: a zip of another count raises `UnknownLayoutError`, naming its members. Under `bare=True`
@@ -145,6 +149,8 @@ as any `flatread.next` header does, where 7.x's `CsvFile` read it by its labels;
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
   the reader's parts (`row`, `format`, `table`, `shape`, `cells`, `source`, `empty`, `engine`) are private: keep a
   stage that two readers share as a value of its own. A reader shows itself as it was built (`repr`).
+- `Numbered` is a field marker (above), not a shape: `shape=Numbered("row")` is `row: Annotated[int,
+  Numbered(of="table")]` on the struct, and `shape=Numbered("row", start=0)` is `Numbered(of="table", start=0)`.
 - `Reader(as_written=[...])` is gone; mark the field `AsWritten()` instead, now in `flatread.fields`, beside the other
   markers (it was `flatread.next.AsWritten`). The marker means both what each meant: a cell is its text exactly as the
   file writes it, none blanked or trimmed, and a sheet's number, boolean or moment cell is read as its text. So a
@@ -160,8 +166,8 @@ as any `flatread.next` header does, where 7.x's `CsvFile` read it by its labels;
   `extend.frame_and_context(reader, body)` returns a read's `ReadContext` beside its frame, for a stage built on
   another reader, as `Derived` is (a read in parts returns its last part's).
 - A table finder takes no `stated` or `vouches` argument (`Header`, `Headerless`, `Noted`, `Preamble`, `Titled`,
-  `Trailer`, `Cut`, `Found`, `Report`): each is the finder's own, and `Reader(empty=...)` says whether a table of no rows
-  is an answer.
+  `Trailer`, `Cut`, `Found`, `Report`): each is the finder's own, and `Reader(empty=...)` says whether a table of no
+  rows is an answer.
 
 flatread has a native core, `flatread._native`, built from Rust (`Cargo.toml`, `rust/`) by maturin. Installing from git
 now needs a Rust toolchain (1.88 or later). `flatread.next`'s `Csv` splits every body there, as `csv.reader` reads the
@@ -212,8 +218,8 @@ columns are kept (the first, one a field, or those `at` names), and `table` find
 `Beside(table=Noted())` reads a table with notes under it and more beside it.
 
 `Headerless(fields=...)` reads a file of rows with no header, each row's cells the fields' columns in order;
-`Given(values, table=...)` states fields the reader knows for every row of a file (the table it is of); and the
-`Numbered(field)` shape sets each row's place in the table as a field no cell holds.
+`Given(values, table=...)` states fields the reader knows for every row of a file (the table it is of); and a field
+marked `Numbered` (below) is each row's number, which no cell holds.
 
 `Long(by_key=True)` writes a long table key by key, a series' rows together, as 7.x's `_by_key` does; and
 `Preamble()`'s header opens with the first column no stage states, so it composes with `Given`.
@@ -234,6 +240,13 @@ read too). It is searched, as msgspec searches it, so `Shape(r"X")` is `Meta(pat
 polars' regex engine, which has no look-around and whose `$` is the cell's very end: a pattern polars cannot compile
 raises `LayoutError` when the reader is built, where it raised polars' `ComputeError` on every read. `next` still reads
 a `Shape` on a struct 7.x shares. A cell a pattern refuses is now "not a match for '...'", not "not matching '...'".
+
+`flatread.next`'s `Sheet` read a header below the sheet's first row, `Header(header_row=n)`, through its one-load
+read whenever the sheet's first row also wrote the struct's labels, so the rows above the header were read as data:
+a sheet repeating its header on row 1 and row 3 read row 2 and row 3's header as rows. It reads such a header through
+its grid, from row *n*, as it always meant to. The one-load read also skipped the sheet's leading empty rows, as
+fastexcel does by default, so it took a header under empty rows for row 1's and numbered its rows from 2, where the
+grid refuses it; it now reads the sheet from its first row, as the grid does.
 
 ## 0.5.0
 

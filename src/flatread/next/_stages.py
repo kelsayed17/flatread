@@ -39,6 +39,7 @@ from flatread.next._model import (
     Stream,
     Table,
     TableFinder,
+    _check_stage,
 )
 
 if typing.TYPE_CHECKING:
@@ -231,6 +232,8 @@ class Transcoded:
     source: Source | None = None
 
     def __post_init__(self) -> None:
+        if self.source is not None:
+            _check_stage(self.source, "open", "source", Source)
         if getattr(self.source, "every", False):
             msg = "Transcoded decodes one stream, and a source read part by part opens several"
             raise LayoutError(msg)
@@ -551,8 +554,9 @@ class Sheet:
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)
         try:
+            # skip_rows=0: fastexcel skips a sheet's leading empty rows by default, which the grid reads as rows 1, 2...
             frame = workbook.load_sheet(
-                name, header_row=0, dtype_coercion="strict", schema_sample_rows=None
+                name, header_row=0, skip_rows=0, dtype_coercion="strict", schema_sample_rows=None
             ).to_polars()
         except BaseException as e:  # a mixed column, or a cell calamine panics on typed: the grid's loads read it
             if not _failed(e):
@@ -1009,6 +1013,16 @@ class Derived:
     inner: Reader[typing.Any]
     shape: Callable[[pl.DataFrame, ReadContext], pl.DataFrame]
 
+    def __post_init__(self) -> None:
+        from flatread.next._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
+
+        if not isinstance(self.inner, Reader):
+            msg = f"Derived reads its file through another reader first, not {self.inner!r}"
+            raise LayoutError(msg)
+        if not callable(self.shape):
+            msg = f"Derived's shape makes the inner reader's frame the row's cells: a callable, not {self.shape!r}"
+            raise LayoutError(msg)
+
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
         from flatread.next._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
@@ -1019,6 +1033,12 @@ class Derived:
 
 
 # --- Table finders ---
+
+
+def _check_header_rule(header: HeaderRule | None) -> None:
+    """Raise ``LayoutError`` for a finder's *header* rule that is none: it has no ``match()`` and ``check()``."""
+    if header is not None:
+        _check_stage(header, "match", "header rule", HeaderRule, ("check",))
 
 
 def _header_table(grid: Grid, read: ReadContext, *, strip: bool = False) -> Table:
@@ -1185,6 +1205,7 @@ class Header:
     strip: bool = False
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
             raise LayoutError(msg)
@@ -1213,6 +1234,9 @@ class Preamble:
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
+    def __post_init__(self) -> None:
+        _check_header_rule(self.header)
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table under the first row opening with the header's first label."""
         read_columns = [column for column in read.columns.values() if column.field not in read.stated]
@@ -1238,6 +1262,9 @@ class Trailer:
     vouches: typing.ClassVar[bool] = True
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+
+    def __post_init__(self) -> None:
+        _check_header_rule(self.header)
 
     @property
     def stated(self) -> frozenset[str]:
@@ -1278,6 +1305,7 @@ class Noted:
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
             raise LayoutError(msg)
@@ -1321,7 +1349,8 @@ class Noted:
 class Headerless:
     """A file of rows alone, no header: each row's cells are *fields*' columns, in order, every row as wide.
 
-    *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states, in the struct's
+    *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states (and no
+    ``Numbered`` one, which no cell holds), in the struct's
     order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
     the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
     sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not read,
@@ -1350,7 +1379,7 @@ class Headerless:
         if fields is None:
             fields = [field for field in read.columns if field not in read.stated]
         if stray := [field for field in fields if field not in read.columns]:
-            msg = f"the fields {stray} are no fields of the row"
+            msg = f"the fields {stray} are no fields of the row read from its cells"
             raise LayoutError(msg)
         labels = [read.columns[field].label for field in fields]
         width = len(labels)
@@ -1392,6 +1421,7 @@ class Given:
     table: TableFinder = dataclasses.field(default_factory=Header)
 
     def __post_init__(self) -> None:
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
         object.__setattr__(self, "values", dict(self.values))
 
     @property
@@ -1412,7 +1442,7 @@ class Given:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
         if stray := self.values.keys() - read.columns.keys():
-            msg = f"the given fields {sorted(stray)} are no fields of the row"
+            msg = f"the given fields {sorted(stray)} are no fields of the row read from its cells"
             raise LayoutError(msg)
         read.stated.update(self.values)
         return self.table.find(grid, read)
@@ -1433,6 +1463,7 @@ class Beside:
     table: TableFinder = dataclasses.field(default_factory=Header)
 
     def __post_init__(self) -> None:
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
         if self.at is not None:
             if not self.at or any(place < 0 for place in self.at) or len(set(self.at)) != len(self.at):
                 msg = f"a table's columns are distinct places from 0, not {list(self.at)!r}"
@@ -1544,6 +1575,7 @@ class Titled:
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if not self.titles:
             msg = "Titled names no titles: a table below none is Header()"
             raise LayoutError(msg)
@@ -1606,6 +1638,7 @@ class Cut:
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
             raise LayoutError(msg)
@@ -1803,7 +1836,7 @@ class Found:
             msg = f"the key {self.key!r} is no field read from a column"
             raise LayoutError(msg)
         if self.section_field and self.section_field not in read.columns:
-            msg = f"the section field {self.section_field!r} is no field of the row"
+            msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
             raise LayoutError(msg)
         columns = [c for c in read.columns.values() if c.field not in read.stated and c.field != self.section_field]
         words = [
@@ -1920,7 +1953,8 @@ class Long:
     (*empty_cells* ``"keep"``), or no row (``"drop"``). Rows come record by record, a record's keys in header order,
     or key by key (*by_key*: a series' rows together, in the table's order); a table of a header and no rows is
     refused where *needs_rows* is set, though the reader takes a table of none (one of rows with no value is still an
-    answer). A sheet's cells keep their kinds.
+    answer). A sheet's cells keep their kinds. A ``Numbered`` field, which no cell holds, is no record field, key or
+    value, wherever it stands: each long row takes the number of the row it is read from.
     """
 
     keys: re.Pattern[str]

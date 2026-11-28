@@ -85,11 +85,13 @@ class Carried:
 class Numbered:
     """A field no cell holds, each row's number (``flatread.next``'s readers): ``Annotated[int, Numbered(of="file")]``.
 
-    *of* ``"file"`` is the row's number in the file, as an error names it: its line in a text file (a row's first,
-    where a quoted cell runs over several), its row in a sheet (7.x's ``_numbered``). *of* ``"table"`` is its place
-    among the table's rows, the first *start*. A long table's rows read from one row of the file share its number and
-    its place. The field is an ``int`` and takes no other marker, and a *start* is a table's; otherwise the reader
-    raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    *of* ``"file"`` is the row's number in the file, as an error names it: its row in a sheet, as 7.x's ``_numbered``
+    numbers it, and its line in a text file, a row's first where a quoted cell runs over several (7.x numbered a CSV's
+    rows from its header line, as though no cell did). *of* ``"table"`` is its place among the table's rows as its
+    finder found them, the first *start*; a part of a table read in parts (``every``) is a table of its own. A long
+    table's rows read from one row of the file share its number and its place, whichever rows the shape drops or
+    however it orders them. The field is an ``int`` and takes no other marker, once, and a whole *start* is a table's;
+    otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
     """
 
     of: Literal["file", "table"]

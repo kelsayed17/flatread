@@ -181,7 +181,7 @@ class Report:
         cells = set(self.line.groupindex)
         stated = {name for kind in self.kinds for name in kind.groupindex}
         if stray := (cells | stated) - set(read.columns):
-            msg = f"the report's groups {sorted(stray)} name no field of the row"
+            msg = f"the report's groups {sorted(stray)} name no field of the row read from its cells"
             raise LayoutError(msg)
         if both := cells & stated:
             msg = f"the fields {sorted(both)} are both a row's cells and stated by its framing"
@@ -207,8 +207,9 @@ class Keyed:
     """A report read long, a row per key: a row's last cells, a run per key, the keys its header line names.
 
     The struct's leading fields are the record's, then the key (*key_field*, by default the second to last field),
-    then the values. A framing line states the keys in a group named for the key field, for the rows below; a row's
-    group named for the first value field holds every value, a run of one cell per value field for each key. *cell*
+    then the values; a ``Numbered`` field, which no cell holds, is none of them. A framing line states the keys in a
+    group named for the key field, for the rows below; a row's group named for the first value field holds every
+    value, a run of one cell per value field for each key. *cell*
     finds each value cell (a run of characters other than spaces, by default) and each key, unless *key_cell* finds
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
     header's order. polars' regex engine finds the cells, so each pattern is one it reads (no look-around), its flags
@@ -229,7 +230,7 @@ class Keyed:
         del read
         fields = [column.field for column in columns]
         if self.key_field is not None and self.key_field not in fields:
-            msg = f"the key field {self.key_field!r} is no field of the row"
+            msg = f"the key field {self.key_field!r} is no field of the row read from its cells"
             raise LayoutError(msg)
         at = fields.index(self.key_field) if self.key_field is not None else len(fields) - 2
         if at < 0 or at > len(fields) - 2:
