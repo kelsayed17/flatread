@@ -143,7 +143,7 @@ infinity refused, natively and in polars; `+INF`, which 7.x took, is refused), a
 `_described`, its annotations' texts, in the struct's order).
 
 Dropped by design: a field carried before its table is read long (a `Carried` field under a `Long` that drops cells
-or runs key by key, where 7.x filled the wide table first), which no reader of the client code combines and `next`
+or runs key by key, where 7.x filled the wide table first), which no known reader combines and `next`
 refuses when the reader is built; a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
 (`CsvFile._check`), a check per part of a zip (`ZippedFiles._part`), and a sheet cell's value hook (`SheetFile._value`).
 The struct is the schema: a field states its own label, and a type alias states a format once for every field that
