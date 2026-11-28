@@ -118,26 +118,27 @@ ports above. 7.x cannot be deleted until each of these has a `next` stage or opt
 4. **`SpilledCsv`**: one text field that takes the extra separators of a wide row (unquoted files).
 5. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
    forward-only stream, a change to the reader's input of its own.
-6. **`EverySheet`**: every sheet read, the sheet's name stating fields.
-7. **`BiffSheet`**: BIFF3/4 workbooks through xlrd; `Sheet` reads through fastexcel alone.
-8. **A sheet's blank rows kept** (`_blank_rows="keep"`), and `"drop"` checked against `Cut`.
-9. **A sheet's header cells stripped** (`_strip`) under a positional `Header`.
-10. **`Headerless` below a header row** (7.x's `header_row` with `_header=False`).
-11. **Text numbers per field** (`_number_text` as a set); `Sheet(text_numbers=)` is all or nothing.
-12. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
-13. **The first of several sheets** (`FoundSheet`, `OneSheet` on a workbook of several).
-14. **A shape after another**: a `Reader` takes one shape, so `Numbered` and `Long` do not combine (7.x's `LongFile`
-    with `_numbered`), and a `Carried` field under a `Long` that drops cells or runs key by key is refused, where it
-    would need filling before the shape.
-15. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
-    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
-    `Column` is part of `next`'s protocols, so it stays public.
+6. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
+7. **A shape after another**: a `Reader` takes one shape, so `Numbered` and `Long` do not combine (7.x's `LongFile`
+   with `_numbered`), and a `Carried` field under a `Long` that drops cells or runs key by key is refused, where it
+   would need filling before the shape.
+8. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+   live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
+   `Column` is part of `next`'s protocols, so it stays public.
 
 Done since the audit, on `claude/flatread-next-markers`: a float field of NaN and the infinities (the `NonFinite`
 marker, for `_non_finite`), a zip's member count (`Zip(members=)`, for `ZippedFile._members`), a forward-filled field
 (the `Carried` marker; under a `Long` it refuses a table that drops cells or runs key by key, whose long rows are out
 of the wide table's order), a row numbered by the file (`Numbered(of="file")`, for `_numbered`), and a table in parts
-(`Zip(every=True)`, for `ZippedFiles`: every member read in name order, a name's groups stating fields).
+(`Zip(every=True)`, for `ZippedFiles`: every member read in name order, a name's groups stating fields). On
+`claude/flatread-next-sheets`: a workbook in parts (`Sheet(sheet=re.compile(...), every=True)`, for `EverySheet`: every
+sheet read in workbook order through the reader's parts, as a zip's members are), the first of several sheets and one
+found by a pattern (`Sheet(sheet=0)`, `Sheet(sheet=re.compile(...))`, for `FoundSheet` and `OneSheet`), BIFF3 and
+BIFF4 workbooks (`Sheet` reads one through xlrd, known by its opening record, for `BiffSheet`), a sheet's blank rows
+dropped or kept (`Sheet(blank_rows=)`, for `_blank_rows`; `Cut` drops them too, but places its header otherwise), a
+header's cells stripped (`Header(strip=True)`, for `_strip`), a headerless table below rows it does not read
+(`Headerless(skip=n)`, for `header_row` with no `_header`), and a number field a sheet may store as text (the
+`NumberText` marker, for `_number_text` as a set).
 
 Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
 (`CsvFile._check`), and a check per part of a zip (`ZippedFiles._part`). The struct is the schema: a field states its
