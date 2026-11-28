@@ -316,23 +316,45 @@ class _Inflating:
             raise CorruptArchiveError(msg) from e
 
 
-#: The zip records a forward read meets (PKWARE's APPNOTE 4.3.7, 4.3.9, 4.3.12): a local file header (30 bytes, then the
-#: name and the extra field), a data descriptor's optional signature, and a central directory header, past the members.
+#: The zip records a forward read meets (PKWARE's APPNOTE 4.3.7, 4.3.9, 4.3.12, 4.3.16): a local file header (30 bytes,
+#: then the name and the extra field), a data descriptor's optional signature, a central directory header, past the
+#: members, and the end of central directory record, all a zip of no member holds.
 _LOCAL_HEADER: Final = struct.Struct("<IHHHHHIIIHH")
 _LOCAL_SIGNATURE: Final = struct.pack("<I", 0x04034B50)
 _DESCRIPTOR_SIGNATURE: Final = struct.pack("<I", 0x08074B50)
 _CENTRAL_SIGNATURE: Final = struct.pack("<I", 0x02014B50)
+_END_SIGNATURE: Final = struct.pack("<I", 0x06054B50)
 _STORED: Final = 0
 _DEFLATED: Final = 8
-#: General-purpose flag bits: 3, the CRC-32 and sizes follow the member's data in a descriptor; 11, the name is UTF-8.
+#: General-purpose flag bits: 0, 6 and 13, the member (or the central directory) is encrypted; 3, the CRC-32 and sizes
+#: follow the member's data in a descriptor; 11, the name is UTF-8.
+_ENCRYPTED: Final = 0x2041
 _DESCRIBED: Final = 0x08
 _UTF8_NAME: Final = 0x800
 #: A local header's size that a zip64 record states in its place; an extra field's record opens with its header ID
 #: and its data's size.
 _ZIP64: Final = 0xFFFFFFFF
 _EXTRA_RECORD: Final = struct.Struct("<HH")
-#: The most text one inflate step yields, so a member that inflates a thousandfold still arrives in pieces.
+#: The most text one inflate step yields, and the most data one step reads or inflates, so a member that inflates a
+#: thousandfold, or arrives in one chunk, is still handed on in pieces.
 _INFLATE_STEP: Final = 1 << 20
+#: The longest data descriptor (APPNOTE 4.3.9): its signature, the CRC-32, and both sizes of 8 bytes.
+_DESCRIPTOR_MAX: Final = 24
+#: The records that may follow a member's data and descriptor: the next member's, or the zip's directory.
+_RECORDS: Final = frozenset({_LOCAL_SIGNATURE, _CENTRAL_SIGNATURE, _END_SIGNATURE})
+
+
+class _Header(typing.NamedTuple):
+    """The fields of a local file header a forward read uses (APPNOTE 4.3.7), its sizes a zip64 record's if any."""
+
+    name: str
+    flags: int
+    method: int
+    crc: int
+    #: The data's size, as written.
+    size: int
+    #: The text's size, inflated.
+    inflated_size: int
 
 
 class _Forward:
@@ -341,6 +363,8 @@ class _Forward:
     def __init__(self, chunks: AsyncIterable[bytes]) -> None:
         self._chunks = aiter(chunks)
         self._buffer = bytearray()
+        #: How many of the zip's bytes have been read.
+        self.offset = 0
 
     async def _fill(self, size: int) -> bool:
         """Hold at least *size* bytes, unless the zip ends first."""
@@ -362,81 +386,107 @@ class _Forward:
             raise TruncatedFileError(msg)
         data = bytes(self._buffer[:size])
         del self._buffer[:size]
+        self.offset += size
         return data
 
-    async def _arrived(self, most: int | None = None) -> bytes:
+    async def _arrived(self, most: int) -> bytes:
         """Return what is held, at most *most* bytes, waiting for a chunk if nothing is; the zip ending raises."""
         if not self._buffer and not await self._fill(1):
             msg = "the zip was cut: it ends inside a member"
             raise TruncatedFileError(msg)
-        return await self.read(len(self._buffer) if most is None else min(most, len(self._buffer)))
+        return await self.read(min(most, len(self._buffer)))
 
     async def stored(self, size: int) -> AsyncIterator[bytes]:
-        """Yield the next *size* bytes as they arrive (a member's as written), none held."""
+        """Yield the next *size* bytes as they arrive (a member's as written), a step's at most, none held."""
         while size:
-            data = await self._arrived(size)
+            data = await self._arrived(min(size, _INFLATE_STEP))
             size -= len(data)
             yield data
 
-    async def inflated(self, name: str) -> AsyncIterator[bytes]:
-        """Yield the deflated member *name*'s text as it inflates, up to its end; what follows stays unread."""
+    async def inflated(self, name: str, size: int | None) -> AsyncIterator[bytes]:
+        """Yield the deflated member *name*'s text as it inflates, up to its end; what follows stays unread.
+
+        *size* is its data's, as its header states it: that much is read, bytes within it past the deflate stream's end
+        skipped as :mod:`zipfile` skips them, and a stream that does not end within it raises. With ``None``, a
+        descriptor after the data states it, so the data ends where the stream does.
+        """
         inflate = zlib.decompressobj(-zlib.MAX_WBITS)
+        left, held = size, False  # held: zlib may hold text it has not given, though it holds no data
         while not inflate.eof:
-            data = inflate.unconsumed_tail or await self._arrived()
+            if inflate.unconsumed_tail or held:
+                data = inflate.unconsumed_tail
+            elif left == 0:
+                msg = f"the zip's {name!r} does not end in the {size} bytes its header states: it is damaged"
+                raise CorruptArchiveError(msg, member=name)
+            else:
+                data = await self._arrived(_INFLATE_STEP if left is None else min(left, _INFLATE_STEP))
+                left = None if left is None else left - len(data)
             try:
                 text = inflate.decompress(data, _INFLATE_STEP)
             except zlib.error as e:
                 msg = f"the zip's {name!r} will not inflate: {e}"
-                raise CorruptArchiveError(msg) from e
+                raise CorruptArchiveError(msg, member=name) from e
+            held = len(text) == _INFLATE_STEP
             if text:
                 yield text
-        self._buffer[:0] = inflate.unused_data
+        if left is None:  # what followed the stream is the descriptor's, and the zip's after it
+            self._buffer[:0] = inflate.unused_data
+            self.offset -= len(inflate.unused_data)
+        else:
+            async for _ in self.stored(left):  # the rest of the data its header states
+                pass
 
-    async def local_header(self) -> tuple[str, int, int, int, int, bool]:
-        """Read a local file header, its name and extra field: return its name, method, CRC-32 and sizes, and its flag.
-
-        The flag is whether a data descriptor states the CRC-32 and sizes after the data instead. Raises ReadError
-        for a member that is zip64, compressed by a method other than storing or deflating (or stored with a
-        descriptor), or whose name is not the UTF-8 its flags state.
-        """
-        header = typing.cast("tuple[int, ...]", _LOCAL_HEADER.unpack(await self.read(_LOCAL_HEADER.size)))
-        _, _, flags, method, _, _, crc, size, inflated_size, name_length, extra_length = header
+    async def local_header(self) -> _Header:
+        """Read a local file header, its name and extra field; a name that is not the UTF-8 its flags state raises."""
+        fields = typing.cast("tuple[int, ...]", _LOCAL_HEADER.unpack(await self.read(_LOCAL_HEADER.size)))
+        _, _, flags, method, _, _, crc, size, inflated_size, name_length, extra_length = fields
         name = _named(await self.read(name_length), flags)
-        if _ZIP64 in (size, inflated_size) or _zip64(await self.read(extra_length)):
-            msg = f"the zip's {name!r} is a zip64 member, which is not read"
-            raise ReadError(msg)
-        described = bool(flags & _DESCRIBED)
-        if method not in {_DEFLATED, _STORED} or (described and method != _DEFLATED):
-            msg = f"the zip's {name!r} is compressed by method {method}, which is not read"
-            raise ReadError(msg)
-        return name, method, crc, size, inflated_size, described
+        size, inflated_size = _zip64_sizes(await self.read(extra_length), size, inflated_size)
+        return _Header(name, flags, method, crc, size, inflated_size)
 
-    async def descriptor(self) -> tuple[int, int]:
-        """Read a data descriptor: an optional signature, then the CRC-32 and both sizes; return the CRC and text's."""
-        signed = await self.peek(len(_DESCRIPTOR_SIGNATURE)) == _DESCRIPTOR_SIGNATURE
-        descriptor = (await self.read(16 if signed else 12))[-12:]
-        return int.from_bytes(descriptor[:4], "little"), int.from_bytes(descriptor[8:], "little")
+    async def descriptor(self, size: int, inflated_size: int) -> int | None:
+        """Read the descriptor after a member whose data and text are *size* and *inflated_size* bytes: its CRC-32.
+
+        A descriptor is the CRC-32 and both sizes, of 4 bytes each, or 8 (a zip64 member's, or one past 4 GiB as
+        java.util.zip writes it), after an optional signature (APPNOTE 4.3.9): the layout whose sizes are the member's
+        own is read, and of two (an empty member's sizes are 0 in both), the one a zip record follows. ``None`` where
+        none is, the descriptor left unread.
+        """
+        record = await self.peek(_DESCRIPTOR_MAX + len(_LOCAL_SIGNATURE))
+        read: tuple[int, int] | None = None  # the layout's length and the CRC-32 it states
+        for at, width in ((4, 4), (0, 4), (4, 8), (0, 8)):
+            end = at + 4 + 2 * width
+            if len(record) < end or (at and not record.startswith(_DESCRIPTOR_SIGNATURE)):
+                continue
+            stated = (
+                int.from_bytes(record[at + 4 : end - width], "little"),
+                int.from_bytes(record[end - width : end], "little"),
+            )
+            if stated == (size, inflated_size):
+                read = read or (end, int.from_bytes(record[at : at + 4], "little"))
+                if record[end : end + len(_LOCAL_SIGNATURE)] in _RECORDS:
+                    read = end, int.from_bytes(record[at : at + 4], "little")
+                    break
+        if read is None:
+            return None
+        await self.read(read[0])
+        return read[1]
 
 
 class StreamedZip:
     r"""One member of a zip arriving as an async stream of chunks, its text yielded as it inflates, then checked.
 
-    The zip is read forward by its local headers; ../../docs/examples/streamed_zip.txt walks FINRA's April
-    2019 file record by record. A member before the one asked for is skipped as it arrives, by its size or (one written
-    with a data descriptor) inflated to its end and dropped, so neither the zip nor any member is held, and the read
-    stops at the member's end, so the rest is never fetched. The member's whole name, folders and all, matches the
-    pattern given; it is stored or deflated, and its CRC-32 and size are checked once it ends (against its data
-    descriptor, where it has one), so a damaged member raises after its text. A reader splits the text into what it
-    reads (FINRA's line blocks) or joins it for a reader of whole bodies (SEC's CSVs). A body that is no zip, a zip cut
-    short (a download stopped), a member another method compressed, a zip64 member (sizes past 4 GiB, which are not
-    read), a name that is not the UTF-8 its flag states, and a zip with no member matching raise ``ReadError``.
+    It reads as ``flatread.next.stream_zip`` reads, which says what it refuses, each a ``ReadError``: its *alone* and
+    *nested* are :attr:`_alone` and :attr:`_nested`. ../../docs/examples/streamed_zip.txt walks FINRA's April 2019 file
+    record by record. A reader splits the text into what it reads (FINRA's line blocks) or joins it for a reader of
+    whole bodies (SEC's CSVs).
     """
 
-    #: Whether the zip holds the member alone: a member after it raises (FINRA's monthly files). With :attr:`_nested`,
-    #: both the zip and the zip stored in it hold their member alone.
+    #: Whether no member follows the member: the zip's central directory does (FINRA's monthly files). With
+    #: :attr:`_nested`, none follows it in the zip stored in the zip, nor that zip in the zip.
     _alone: typing.ClassVar[bool] = False
-    #: Whether a zip STORED in the zip (a ``.zip`` member) is read in its place: the member is looked for in it, then
-    #: the rest of the stored zip is read to check its own CRC-32 and size. One level only: a ``.zip`` stored in the
+    #: Whether each zip STORED in the zip (a ``.zip`` member) is read in its place, its members looked through as the
+    #: zip's own, then the rest of it read to check its own CRC-32 and size. One level only: a ``.zip`` stored in a
     #: stored zip raises.
     _nested: typing.ClassVar[bool] = False
 
@@ -454,7 +504,7 @@ class StreamedZip:
 class _Streamed:
     """One member of a zip read forward as it arrives, as :class:`StreamedZip` and ``flatread.next.stream_zip`` read it.
 
-    *member* is the pattern its whole name fullmatches; *alone* and *nested* are :class:`StreamedZip`'s switches.
+    *member* is the pattern its whole name fullmatches; *alone* and *nested* are ``stream_zip``'s.
     """
 
     member: re.Pattern[str]
@@ -463,69 +513,167 @@ class _Streamed:
 
     def inflated(self, chunks: AsyncIterable[bytes]) -> AsyncIterator[bytes]:
         """Return the member's text, yielded as *chunks* arrive and it inflates, then checked."""
-        return self._found(_Forward(chunks), first=True)
+        return self._read(_Forward(chunks))
 
-    async def _found(self, archive: _Forward, *, first: bool, inside: bool = False) -> AsyncIterator[bytes]:
-        """Yield the member's text from *archive*, read from its first local header (or a later one, not *first*).
-
-        *inside*, *archive* is the zip stored in the zip, which may store none in turn.
-        """
-        while True:
-            if not (header := await archive.peek(_LOCAL_HEADER.size)).startswith(_LOCAL_SIGNATURE):
-                raise self._no_member(header, first=first)
-            first = False
-            name, method, crc, size, inflated_size, described = await archive.local_header()
-            if self.nested and method == _STORED and name.endswith(".zip"):  # a zip stored in the zip
-                stored = _Counted(archive.stored(size))
-                async for text in self._unstored(stored, name, inside=inside):
-                    yield text
-                check, length, inflated_size = stored.crc, stored.length, size
-                break
-            wanted = self.member.fullmatch(name) is not None
-            # A member not asked for is skipped by its size as written, unless only its descriptor states it.
-            data = archive.inflated(name) if method == _DEFLATED and (wanted or described) else archive.stored(size)
-            check = length = 0
-            async for text in data:
-                if wanted:
-                    check, length = zlib.crc32(text, check), length + len(text)
-                    if length > inflated_size and not described:  # raised before it is all held, not after
-                        msg = f"the zip's {name!r} inflates past the {inflated_size} bytes it states: it is damaged"
-                        raise CorruptArchiveError(msg)
-                    yield text
-            if described:
-                crc, inflated_size = await archive.descriptor()
-            if wanted:
-                break
-        if (check, length) != (crc, inflated_size):
-            msg = f"the zip's {name!r} does not match its CRC-32 and size: it is damaged"
-            raise CorruptArchiveError(msg)
-        if self.alone and (after := await archive.peek(len(_CENTRAL_SIGNATURE))) != _CENTRAL_SIGNATURE:
-            if len(after) < len(_CENTRAL_SIGNATURE):
-                msg = "the zip was cut: it ends after its member"
-                raise TruncatedFileError(msg)
-            msg = "the zip holds more than its one member"
+    async def _read(self, archive: _Forward) -> AsyncIterator[bytes]:
+        found: list[str] = []
+        async for text in self._records(archive, found, inside=False):
+            yield text
+        if not found:
+            msg = f"the zip holds no member matching {self.member.pattern}"
             raise UnknownLayoutError(msg)
 
-    async def _unstored(self, stored: _Counted, name: str, *, inside: bool) -> AsyncIterator[bytes]:
-        """Yield the member's text from the zip *stored* in the zip as *name*, then read the rest of it, summed.
+    async def _records(self, archive: _Forward, found: list[str], *, inside: bool) -> AsyncIterator[bytes]:
+        """Yield the member's text from *archive*, read record by record from its first, noting its name in *found*.
 
-        *inside*, the zip *stored* is in is itself stored in the zip: one level of zips is read, not two.
+        The records end at the zip's directory, the member not found, or at the record after it, checked. *inside*,
+        *archive* is a zip stored in the zip, which may store none in turn.
         """
-        if inside:
-            msg = f"the zip's {name!r} is a zip in the zip stored in the zip, which is not read"
-            raise ReadError(msg)
-        async for text in self._found(_Forward(stored.chunks()), first=True, inside=True):
-            yield text
-        async for _ in stored.chunks():  # the rest of the stored zip, its CRC-32 checked over the whole
-            pass
+        name: str | None = None  # the member before the record read; none at the zip's first
+        while not found:
+            record = await archive.peek(_LOCAL_HEADER.size)
+            if not record.startswith(_LOCAL_SIGNATURE):
+                if error := _no_member(record, name):
+                    raise error
+                return
+            header = await archive.local_header()
+            name = header.name
+            if self.nested and _stores_a_zip(header):
+                if inside:
+                    msg = f"the zip's {name!r} is a zip in the zip stored in the zip, which is not read"
+                    raise ReadError(msg, member=name)
+                stored = _Counted(archive.stored(header.size))
+                async for text in self._records(_Forward(stored.chunks()), found, inside=True):
+                    yield text
+                async for _ in stored.chunks():  # the rest of the stored zip, its CRC-32 summed over the whole
+                    pass
+                _check(header, stored.crc, stored.length)
+            elif self.member.fullmatch(name):
+                async for text in _member(archive, header):
+                    yield text
+                found.append(name)
+            else:
+                await _skipped(archive, header)
+        await self._after(archive, typing.cast("str", name))
 
-    def _no_member(self, header: bytes, *, first: bool) -> ReadError:
-        """Return the error for *header*, a record that is no local header: the zip's *first*, or a later one."""
-        if first:
-            return CorruptArchiveError("the body is not a zip: it does not open with a local file header")
-        if len(header) < len(_CENTRAL_SIGNATURE):
-            return TruncatedFileError("the zip was cut: it ends after a member")
-        return UnknownLayoutError(f"the zip holds no member matching {self.member.pattern}")  # the central directory
+    async def _after(self, archive: _Forward, name: str) -> None:
+        """Check the record after the member *name*, or after the stored zip holding it.
+
+        It is one of the zip's, its directory under *alone*: its signature shows the member's sizes were its own.
+        """
+        record = await archive.peek(len(_CENTRAL_SIGNATURE))
+        if record in {_CENTRAL_SIGNATURE, _END_SIGNATURE} or (record == _LOCAL_SIGNATURE and not self.alone):
+            return
+        if len(record) < len(_CENTRAL_SIGNATURE):
+            msg = "the zip was cut: it ends after its member"
+            raise TruncatedFileError(msg, member=name)
+        if record == _LOCAL_SIGNATURE:
+            msg = "the zip holds more than its one member"
+            raise UnknownLayoutError(msg, member=name)
+        msg = f"the zip's {name!r} is followed by no zip record: it is damaged"
+        raise CorruptArchiveError(msg, member=name)
+
+
+async def _member(archive: _Forward, header: _Header) -> AsyncIterator[bytes]:
+    """Yield the text of the member *header* opens as it arrives and inflates, then check its CRC-32 and size."""
+    name, described = header.name, bool(header.flags & _DESCRIBED)
+    _check_readable(header)
+    start, check, length = archive.offset, 0, 0
+    if header.method == _DEFLATED:
+        data = archive.inflated(name, None if described else header.size)
+    else:
+        data = archive.stored(header.size)
+    async for text in data:
+        check, length = zlib.crc32(text, check), length + len(text)
+        if length > header.inflated_size and not described:  # raised before it is all held, not after
+            msg = f"the zip's {name!r} inflates past the {header.inflated_size} bytes it states: it is damaged"
+            raise CorruptArchiveError(msg, member=name)
+        yield text
+    crc = await _described(archive, header, archive.offset - start, length) if described else header.crc
+    _check(header._replace(crc=crc, inflated_size=length if described else header.inflated_size), check, length)
+
+
+async def _skipped(archive: _Forward, header: _Header) -> None:
+    """Read past the member *header* opens, not asked for: by its size as written, unless only its descriptor states it.
+
+    Info-ZIP states it in the header beside the descriptor too (an encrypted member's), checked against the descriptor.
+    """
+    described = header.flags & _DESCRIBED
+    if not described or header.size:
+        async for _ in archive.stored(header.size):
+            pass
+        if described:
+            await _described(archive, header, header.size, header.inflated_size)
+        return
+    _check_readable(header)  # its end is found only by reading it
+    start, length = archive.offset, 0
+    data = archive.inflated(header.name, None) if header.method == _DEFLATED else archive.stored(header.size)
+    async for text in data:
+        length += len(text)
+    await _described(archive, header, archive.offset - start, length)
+
+
+def _check_readable(header: _Header) -> None:
+    """Refuse the member *header* opens, which must be read, not passed by its size, where it cannot be.
+
+    It cannot where it is encrypted, or compressed by a method other than storing and deflating.
+    """
+    if header.flags & _ENCRYPTED:
+        msg = f"the zip's {header.name!r} is encrypted, which is not read"
+        raise ReadError(msg, member=header.name)
+    if header.method not in {_STORED, _DEFLATED}:
+        msg = f"the zip's {header.name!r} is compressed by method {header.method}, which is not read"
+        raise ReadError(msg, member=header.name)
+
+
+async def _described(archive: _Forward, header: _Header, size: int, inflated_size: int) -> int:
+    """Read the descriptor after the member *header* opens, and return the CRC-32 it states.
+
+    *size* and *inflated_size* are the member's data and text as read: a descriptor stating others raises, as does a
+    member stored with its size in its descriptor alone, whose end a forward read cannot find.
+    """
+    if (crc := await archive.descriptor(size, inflated_size)) is not None:
+        return crc
+    name = header.name
+    if len(await archive.peek(_DESCRIPTOR_MAX)) < _DESCRIPTOR_MAX:  # a zip's directory follows it, past that
+        msg = "the zip was cut: it ends inside a member"
+        raise TruncatedFileError(msg, member=name)
+    if header.method == _STORED and not header.size:
+        msg = f"the zip's {name!r} is stored with its size in a data descriptor after its data, whose end is not found"
+        raise ReadError(msg, member=name)
+    msg = f"the zip's {name!r} does not match its CRC-32 and size: it is damaged"
+    raise CorruptArchiveError(msg, member=name)
+
+
+def _check(header: _Header, crc: int, length: int) -> None:
+    """Refuse the member *header* opens where *crc* and *length*, its text's as read, are not those it states."""
+    if (crc, length) != (header.crc, header.inflated_size):
+        msg = f"the zip's {header.name!r} does not match its CRC-32 and size: it is damaged"
+        raise CorruptArchiveError(msg, member=header.name)
+
+
+def _stores_a_zip(header: _Header) -> bool:
+    """Whether the member *header* opens is a zip stored in the zip, its size stated, read in its place when nested."""
+    return (
+        header.method == _STORED
+        and header.name.lower().endswith(".zip")
+        and not header.flags & (_ENCRYPTED | _DESCRIBED)
+    )
+
+
+def _no_member(record: bytes, after: str | None) -> ReadError | None:
+    """Return the error for *record*, no local header, after the member *after*; ``None`` where it is the directory.
+
+    *after* is ``None`` at the zip's first record. The zip's directory, where its members end, is the central directory
+    after a member, or the end record: a zip of no member is that alone.
+    """
+    if record.startswith(_END_SIGNATURE) or (after is not None and record.startswith(_CENTRAL_SIGNATURE)):
+        return None
+    if after is None:
+        return CorruptArchiveError("the body is not a zip: it does not open with a local file header")
+    if len(record) < len(_CENTRAL_SIGNATURE):
+        return TruncatedFileError("the zip was cut: it ends after a member", member=after)
+    return CorruptArchiveError(f"the zip's {after!r} is followed by no zip record: it is damaged", member=after)
 
 
 class _Counted:
@@ -551,11 +699,21 @@ def _named(name: bytes, flags: int) -> str:
         raise EncodingError(msg) from e
 
 
-def _zip64(extra: bytes) -> bool:
-    """Whether a local header's *extra* field holds a zip64 record (header ID 1, APPNOTE 4.5.3)."""
+def _zip64_sizes(extra: bytes, size: int, inflated_size: int) -> tuple[int, int]:
+    """Return a local header's sizes, its data's and its text's: its *extra* field's zip64 record's, where it has one.
+
+    The record (header ID 1, APPNOTE 4.5.3) holds the text's size, then the data's, 8 bytes each: a local header's holds
+    both, and a writer's that holds one holds the one its header sets to ``0xFFFFFFFF``.
+    """
     while len(extra) >= _EXTRA_RECORD.size:
-        tag, size = _EXTRA_RECORD.unpack_from(extra)
+        tag, length = _EXTRA_RECORD.unpack_from(extra)
         if tag == 1:
-            return True
-        extra = extra[_EXTRA_RECORD.size + size :]
-    return False
+            data = extra[_EXTRA_RECORD.size : _EXTRA_RECORD.size + length]
+            stated = [int.from_bytes(data[at : at + 8], "little") for at in range(0, min(len(data), 16) - 7, 8)]
+            if len(stated) == 2:  # noqa: PLR2004 (the text's and the data's)
+                return stated[1], stated[0]
+            if stated:
+                return (size, stated[0]) if inflated_size == _ZIP64 else (stated[0], inflated_size)
+            return size, inflated_size
+        extra = extra[_EXTRA_RECORD.size + length :]
+    return size, inflated_size

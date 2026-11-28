@@ -25,18 +25,19 @@ class _Unseekable(io.BytesIO):
         raise io.UnsupportedOperation
 
 
-def zipped(*members: tuple[str, bytes, int], described: bool = False) -> bytes:
+def zipped(*members: tuple[str, bytes, int], described: bool = False, zip64: bool = False) -> bytes:
     """Zip *members*, each a name, its bytes and its method; *described*, each with a data descriptor after it.
 
     A deflated member *described* is streamed (``open(..., "w")``) so its header states no sizes, only its descriptor.
+    With *zip64*, each member is streamed with a zip64 record, as one past 4 GiB is.
     """
     out = _Unseekable() if described else io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         for name, data, method in members:
-            if described and method == zipfile.ZIP_DEFLATED:  # streamed: its header states no sizes
+            if zip64 or (described and method == zipfile.ZIP_DEFLATED):  # streamed: its header states no sizes
                 info = zipfile.ZipInfo(name)
                 info.compress_type = method
-                with archive.open(info, "w") as member:
+                with archive.open(info, "w", force_zip64=zip64) as member:
                     member.write(data)
             else:
                 archive.writestr(name, data, compress_type=method)

@@ -12,7 +12,7 @@ import msgspec
 import polars as pl  # noqa: TC002 (the hooks' annotations, read at runtime)
 import pytest
 
-from flatread.archives import StreamedZip, Transcoded, ZippedFile, _zip64, zip_names, zipped_member
+from flatread.archives import StreamedZip, Transcoded, ZippedFile, _zip64_sizes, zip_names, zipped_member
 from flatread.core import Carried, Reshaped
 from flatread.delimited import CsvFile, CsvText, HeadersCsv, NamedCsv, SectionedCsv
 from flatread.errors import LayoutError, RaggedRowError, ReadError
@@ -92,9 +92,13 @@ def test_a_zip_cut_inside_a_local_header_raises() -> None:
 
 def test_a_zip64_record_is_found_among_a_headers_extra_records() -> None:
     timestamp = struct.pack("<HH", 0x5455, 5) + b"\x01" + bytes(4)
-    assert _zip64(timestamp + struct.pack("<HH", 1, 0))
-    assert not _zip64(timestamp)
-    assert not _zip64(b"")
+    both = struct.pack("<HHQQ", 1, 16, 5 << 32, 4 << 32)  # the text's size, then the data's
+    assert _zip64_sizes(timestamp + both, 0xFFFFFFFF, 0xFFFFFFFF) == (4 << 32, 5 << 32)
+    assert _zip64_sizes(struct.pack("<HHQ", 1, 8, 5 << 32), 7, 0xFFFFFFFF) == (7, 5 << 32)  # one, the header's to give
+    assert _zip64_sizes(struct.pack("<HHQ", 1, 8, 4 << 32), 0xFFFFFFFF, 9) == (4 << 32, 9)
+    assert _zip64_sizes(struct.pack("<HH", 1, 0), 7, 9) == (7, 9)
+    assert _zip64_sizes(timestamp, 7, 9) == (7, 9)
+    assert _zip64_sizes(b"", 7, 9) == (7, 9)
 
 
 def test_a_header_that_is_not_the_labels_is_named() -> None:

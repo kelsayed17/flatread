@@ -64,6 +64,7 @@ __all__ = [
     "Observations",
     "Padded",
     "Pdf",
+    "Preamble",
     "Sdmx",
     "Sectioned",
     "Sheet",
@@ -227,24 +228,33 @@ def stream_zip(
 
     For a zip too large to hold whole (FINRA's monthly short sales, SEC's market structure archives), beside the
     reader, which takes a whole body, as its finders need the whole table. The zip is read forward by its local headers
-    and the member's bytes are yielded in steps of at most a MiB, neither the zip nor the member held: a caller joins
-    them for a reader of the member alone (``reader.frame(b"".join([b async for b in stream_zip(...)]))``) or cuts them
-    into blocks of whole lines and reads each. The member is the one whose whole name, folders and all, fullmatches
-    *member* (``(?:.*/)?x\.csv``), stored or deflated. Each member before it is skipped as it arrives (by its size, or,
-    one written with a data descriptor, inflated to its end and dropped), and the read stops at its end, so the rest of
-    the zip is never fetched. Its CRC-32 and size are checked once it ends, so a damaged member raises after its bytes:
-    what was yielded is the file only once the loop ends without raising.
+    and the member's bytes are yielded as they arrive, a MiB at most a step however much a chunk holds or inflates to,
+    neither the zip nor the member held: a caller joins them for a reader of the member alone
+    (``reader.frame(b"".join([b async for b in stream_zip(...)]))``) or cuts them into blocks of whole lines and reads
+    each. The member is the first whose whole name, folders and all, fullmatches *member* (``(?:.*/)?x\.csv``), stored
+    or deflated, zip64 or not. Each member before it is passed as it arrives, by its size, or, one whose data descriptor
+    alone states it, inflated to its end and dropped; the read stops at the member's end, once the signature of the
+    record after it has arrived, so the rest of the zip is never fetched, nor a later member matching seen (``Zip``,
+    which reads the zip's directory, refuses two). Its CRC-32 and size are checked once it ends, so a damaged member may
+    raise after its bytes (one inflating past the size its header states raises at once): what was yielded is the file
+    only once the loop ends without raising.
 
-    With *alone*, no member follows it: the zip's central directory does (FINRA's), and a zip that ends first was cut.
-    With *nested*, a zip stored in the zip (a ``.zip`` member, stored, not deflated) is read in its place: the member is
-    looked for in it, then the rest of it is read to check its own CRC-32 and size (SEC's by-exchange archives); a zip
-    stored in that one raises. With both, each zip holds its member alone.
+    With *alone*, no member follows it: the zip's directory does (FINRA's). With *nested*, each zip stored in the zip (a
+    ``.zip`` member, stored, not deflated) is read in its place, its members looked through as the zip's own, then the
+    rest of it read to check its own CRC-32 and size (SEC's by-exchange archives, the month's file in the zip or in a
+    zip in it); a zip stored in one of those raises. With both, no member follows the member in the zip holding it, nor
+    the stored zip holding it in the zip.
 
-    A body that is no zip raises ``CorruptArchiveError``, as does a member that will not inflate or does not match its
-    CRC-32 and size; a zip cut short (a download stopped), ``TruncatedFileError``; no member matching, or a member after
-    it under *alone*, ``UnknownLayoutError``; a member compressed by a method other than storing and deflating, or a
-    zip64 member (past 4 GiB), ``ReadError``; and a name that is not the UTF-8 its flag states, ``EncodingError``. A
-    *member* that is no compiled pattern of ``str`` raises ``LayoutError`` at the call, before a chunk is read.
+    A body that is no zip raises ``CorruptArchiveError``, as does a member that will not inflate, does not match its
+    CRC-32 and size, or is followed by no record of the zip's (the sizes its header states are not its own); a zip cut
+    short (a download stopped), ``TruncatedFileError``; a zip of no member matching (an empty one too), or of a member
+    after it under *alone*, ``UnknownLayoutError``; the member encrypted or compressed by a method other than storing
+    and deflating, as is a member before it whose size only its data descriptor states, which must be read to be passed,
+    and a member stored so (as :mod:`zipfile` streams one), whose end a forward read cannot find, ``ReadError``; and a
+    name that is not the UTF-8 its flag states, ``EncodingError``. Each names the member, as ``ReadError.member``, where
+    it is one member's. A member whose descriptor alone states its size is read as long as its download goes on, so a
+    download that never ends is to be bounded where it is fetched (a timeout, a size). A *member* that is no compiled
+    pattern of ``str`` raises ``LayoutError`` at the call, before a chunk is read.
     """
     _check_member(member, "stream_zip")
     return _Streamed(member, alone=alone, nested=nested).inflated(chunks)

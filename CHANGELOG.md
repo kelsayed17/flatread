@@ -299,12 +299,40 @@ series) raises `LayoutError` then, where every read raised polars' `ColumnNotFou
 
 `flatread.next.stream_zip(chunks, member=...)` reads one member of a zip too large to hold as its async download
 arrives, as 7.x's `StreamedZip` does, its switches `_alone` and `_nested` as `alone=` and `nested=`: an async iterator
-of the member's bytes as they inflate, the member's CRC-32 and size checked once it ends, the rest of the zip never
-fetched. It is a function beside the reader, not a source, as a reader's finders need the whole table: a caller joins
-the bytes for a reader of the member alone, or cuts them into blocks of whole lines and reads each. A *member* that is
-no compiled pattern of `str` raises `LayoutError` at the call, and `Zip`'s when the stage is built, where a `str`
-raised `AttributeError` and a bytes pattern `TypeError`. A deflated member that will not inflate is named in its error,
-7.x's `StreamedZip`'s too.
+of the member's bytes as they inflate, a MiB at most a step, the member's CRC-32 and size checked once it ends, the rest
+of the zip never fetched. It is a function beside the reader, not a source, as a reader's finders need the whole table:
+a caller joins the bytes for a reader of the member alone, or cuts them into blocks of whole lines and reads each. A
+*member* that is no compiled pattern of `str` raises `LayoutError` at the call, and `Zip`'s when the stage is built: a
+`str` raised `AttributeError`, and a bytes pattern `TypeError`, reading a zip, and a `bare` one read a body that is no
+zip, so such a reader that read only bare bodies is now refused when built.
+
+The forward read that `stream_zip` and 7.x's `StreamedZip` share changed in four ways:
+
+- **It reads more.** A zip64 member is read by its zip64 record's sizes, or its descriptor's 8-byte ones, where it was
+  refused. A member past 4 GiB as java.util.zip writes one, its descriptor's sizes 8 bytes with no zip64 record, is
+  read, where it was read whole and then called damaged: a descriptor is read as the layout, of either width, signed
+  or not, that states the sizes the member's data has. A stored member with a descriptor whose header states its size
+  too, or that is empty (Info-ZIP's and bsdtar's), is read, where it was refused. A member before the one read that is
+  encrypted, or compressed by another method, is passed by its size where its header states it (Info-ZIP states it
+  beside an encrypted member's descriptor). With `nested`, every zip stored in the zip is looked through in turn, and
+  the zip's own members too, where only the first stored zip was, and a `.ZIP` as well as a `.zip`.
+- **It refuses what it accepted.** The record after the member must be one of the zip's, a member's or its directory,
+  or the sizes the member's header states are not its own: a stored member whose header stated sizes of 0 read as
+  empty, and now raises `CorruptArchiveError`. A deflated member's data is read no further than its header states,
+  where a stream that never ended was read without end. Without `alone`, a zip that ends right after the member raises
+  `TruncatedFileError`, where it was read.
+- **It names what it refused.** A member before the one read whose header states other sizes than its own raises
+  `CorruptArchiveError`, where the zip was said to hold no member matching (`UnknownLayoutError`). An encrypted member
+  is refused as encrypted, where it would not inflate; a stored member whose size only its descriptor states (as
+  zipfile streams one) as that, where it was "compressed by method 0"; and a zip of no member, its end record alone, as
+  holding no member matching (`UnknownLayoutError`), as `Zip` says, where it was no zip (`CorruptArchiveError`). A
+  deflated member that will not inflate is named, and an error of one member names it as `ReadError.member` too.
+- **It yields in even steps.** A stored member is yielded a MiB at most a step, as a deflated one is, however large its
+  chunks. A giant chunk is inflated a MiB of its data at a time, where its rest was copied at every step. A member
+  whose last step filled its MiB while zlib held more yields its last bytes at once, where it waited for the next chunk.
+
+As before, the first member matching is the one read: a forward read stops at it and never sees a later one, which
+`alone` refuses.
 
 ## 0.5.0
 
