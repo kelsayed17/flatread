@@ -160,12 +160,52 @@ class _Bounded(msgspec.Struct, frozen=True):
     close: Annotated[float, msgspec.Meta(ge=0)]
 
 
-@pytest.mark.parametrize(("row", "words"), [("ACME,-1", "at least 0"), ("acme,1", "matching"), ("ACMEXY,1", "long")])
+@pytest.mark.parametrize(
+    ("row", "words"),
+    [("ACME,-1", "at least 0"), ("acme,1", r"is not a match for '\^\[A-Z\]\+\$'"), ("ACMEXY,1", "long")],
+)
 def test_a_msgspec_meta_is_honored_naming_the_row_by_its_line(row: str, words: str) -> None:
     reader = fr.Reader(_Bounded, fr.Csv())
     assert reader.rows(b"symbol,close\nACME,0\n") == [_Bounded("ACME", 0.0)]
     with pytest.raises(ReadError, match=f"{words}.*: row 3"):
         reader.frame(f"symbol,close\nACME,1\n{row}\n".encode())
+
+
+def test_a_msgspec_pattern_polars_cannot_compile_is_refused_when_built() -> None:
+    class Lookahead(msgspec.Struct, frozen=True):
+        symbol: Annotated[str, msgspec.Meta(pattern=r"^(?!TEST)[A-Z]+$")]
+
+    assert msgspec.json.decode(b'{"symbol": "ACME"}', type=Lookahead) == Lookahead("ACME")  # Python's re takes it
+    with pytest.raises(
+        LayoutError, match=r"^the field 'symbol''s pattern '\^\(\?!TEST\)\[A-Z\]\+\$' is no regex polars"
+    ):
+        fr.Reader(Lookahead, fr.Csv())
+
+
+class _Coded(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    code: Annotated[str, Label("Code")]
+
+
+def test_a_sheet_header_below_row_1_drops_the_rows_above_it_unread() -> None:
+    # The sheet's one-load read takes its first row for the header: a sheet whose first row writes the header too, its
+    # rows below read as data, is the grid's to read from row 3 (it read x, y and the header's second copy as rows).
+    body = workbook({"S": [["Name", "Code"], ["x", "y"], ["Name", "Code"], ["a", "b"]]})
+    assert fr.Reader(_Coded, fr.Sheet(), table=fr.Header(header_row=3)).rows(body) == [_Coded("a", "b")]
+
+
+def test_a_sheet_header_under_empty_rows_is_refused_by_the_one_load_read_as_by_the_grid() -> None:
+    body = workbook({"S": [[], [], ["Name", "Code"], ["a", "b"]]})
+    for reader in (fr.Reader(_Coded, fr.Sheet()), fr.Reader(_Coded, fr.Sheet(), cells=fr.Padded())):
+        with pytest.raises(RaggedRowError, match=r"^row 3 holds a cell right of the header's last, column 0$"):
+            reader.rows(body)
+
+
+def test_a_msgspec_pattern_is_honored_by_a_sheet_s_one_load_read_too() -> None:
+    reader = fr.Reader(_Bounded, fr.Sheet())
+    assert reader.rows(workbook({"S": [["symbol", "close"], ["ACME", 1.5]]})) == [_Bounded("ACME", 1.5)]
+    with pytest.raises(ReadError, match=r"the 'symbol' cell 'acme' is not a match for '\^\[A-Z\]\+\$': row 2"):
+        reader.rows(workbook({"S": [["symbol", "close"], ["acme", 1.5]]}))
 
 
 class _Trade(msgspec.Struct, frozen=True):
@@ -210,8 +250,8 @@ class _Wrong:
 
 def test_a_reader_holds_no_read_s_state() -> None:
     reader = fr.Reader(_Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})")))
-    _, first = reader._read(b"symbol\nACME\n20261116\n")
-    _, second = reader._read(b"symbol\nBETA\n20261117\n")
+    _, first = fx.frame_and_context(reader, b"symbol\nACME\n20261116\n")
+    _, second = fx.frame_and_context(reader, b"symbol\nBETA\n20261117\n")
     assert first.stated == {"stamp": "20261116"}
     assert second.stated == {"stamp": "20261117"}
 
@@ -583,15 +623,13 @@ def test_a_table_s_columns_are_distinct_places(at: list[int]) -> None:
 
 class _Described(msgspec.Struct, frozen=True, gc=False):
     table: str
-    column: int
+    column: Annotated[int, fr.Numbered(of="table")]
     series: str
     unit: str
 
 
 _DESCRIBED_TABLE = fr.Given({"table": "F101"}, table=fr.Headerless(fields=["series", "unit"]))
-_DESCRIBED = fr.Reader(
-    _Described, fr.Csv(separator="\t", quote=None), table=_DESCRIBED_TABLE, shape=fr.Numbered("column")
-)
+_DESCRIBED = fr.Reader(_Described, fr.Csv(separator="\t", quote=None), table=_DESCRIBED_TABLE)
 
 
 def test_a_headerless_file_s_rows_are_its_fields_given_and_numbered() -> None:
@@ -599,7 +637,7 @@ def test_a_headerless_file_s_rows_are_its_fields_given_and_numbered() -> None:
     assert _DESCRIBED.rows(b"FL1\tusd\nFL2\tpct\n") == described
     with pytest.raises(RaggedRowError, match="row 2 has 3 fields, not the file's 2"):
         _DESCRIBED.frame(b"FL1\tusd\nFL2\tpct\tx\n")
-    sheet = fr.Reader(_Described, fr.Sheet(), table=_DESCRIBED_TABLE, shape=fr.Numbered("column"))
+    sheet = fr.Reader(_Described, fr.Sheet(), table=_DESCRIBED_TABLE)
     assert sheet.rows(workbook({"S": [["FL1", "usd"], ["FL2", "pct"]]})) == described
     with pytest.raises(ReadError, match="the \\['unit'\\] columns have an empty cell"):
         sheet.frame(workbook({"S": [["FL1", "usd"], ["FL2"]]}))
@@ -619,8 +657,10 @@ def test_a_headerless_sheet_s_columns_are_its_fields_no_stage_states() -> None:
     reader = fr.Reader(_GivenAt, fr.Sheet(), table=given)
     rows = [_GivenAt(None, "FL1", None), _GivenAt(None, "FL2", None)]
     assert reader.rows(workbook({"S": [["FL1"], ["FL2"]]})) == rows
-    with pytest.raises(LayoutError, match="is a column of the table too"):
-        fr.Reader(_Described, fr.Csv(), shape=fr.Numbered("column")).frame(b"table,column,series,unit\nF,1,FL1,usd\n")
+    with pytest.raises(UnknownLayoutError, match=r"^the header \['table', 'column', 'series', 'unit'\] is not \["):
+        fr.Reader(_Described, fr.Csv()).frame(
+            b"table,column,series,unit\nF,1,FL1,usd\n"
+        )  # no cell holds a numbered field
 
 
 def test_a_csv_header_opening_with_a_space_is_refused() -> None:
@@ -638,7 +678,6 @@ def test_a_csv_header_opening_with_a_space_is_refused() -> None:
         (lambda: fr.Headerless(fields=[]), "distinct fields"),
         (lambda: fr.Reader(_Described, fr.Csv(), table=fr.Headerless(fields=["nope"])).frame(b"a\n"), "no fields"),
         (lambda: fr.Reader(_Described, fr.Csv(), table=fr.Given({"nope": "x"})).frame(b"a\n"), "given fields"),
-        (lambda: fr.Reader(_Described, fr.Csv(), shape=fr.Numbered("nope")).frame(b"table,column\n"), "no field"),
     ],
 )
 def test_a_headerless_given_or_numbered_field_is_the_row_s(build: typing.Callable[[], object], message: str) -> None:
@@ -670,7 +709,7 @@ def _zipped(members: dict[str, bytes]) -> bytes:
 def test_a_zip_source_streams_its_member_to_the_format_and_notes_its_name() -> None:
     reader = fr.Reader(_Price, fr.Csv(), source=fr.Zip(re.compile(r"prices_\d+\.csv")))
     body = _zipped({"readme.txt": b"x", "prices_1.csv": b"symbol,close,day\nACME,1.5,2026-11-16\n"})
-    frame, read = reader._read(body)
+    frame, read = fx.frame_and_context(reader, body)
     assert frame.height == 1
     assert read.member == "prices_1.csv"
     with pytest.raises(UnknownLayoutError, match="0 members"):
@@ -1741,8 +1780,14 @@ class TestLong:
         assert [(row.name, row.year) for row in rows] == [("a", 2001), ("b", 2001), ("a", 2002), ("b", 2002)]
 
     def test_a_preamble_s_header_opens_with_the_first_column_no_stage_states(self) -> None:
-        reader = fr.Reader(_Described, fr.Csv(), table=fr.Given({"table": "F101"}, table=fr.Preamble()))
-        assert reader.rows(b"Title\ncolumn,series,unit\n1,FL1,usd\n") == [_Described("F101", 1, "FL1", "usd")]
+        class Columned(msgspec.Struct, frozen=True, gc=False):
+            table: str
+            column: int
+            series: str
+            unit: str
+
+        reader = fr.Reader(Columned, fr.Csv(), table=fr.Given({"table": "F101"}, table=fr.Preamble()))
+        assert reader.rows(b"Title\ncolumn,series,unit\n1,FL1,usd\n") == [Columned("F101", 1, "FL1", "usd")]
 
     @pytest.mark.parametrize(
         ("row", "long", "body", "error", "words"),
@@ -3258,53 +3303,349 @@ class TestACarriedField:
             fr.Reader(Stated, fr.Sheet())
 
 
-class TestNumberedByTheFile:
-    """``Numbered(field, of="file")``: each row's own number in the file, as 7.x's ``_numbered`` fills it."""
+class TestANumberedField:
+    """``Numbered(of=...)``: a field no cell holds, each row's number, as 7.x's ``_numbered`` fills it (by file)."""
 
     class Named(msgspec.Struct, frozen=True, gc=False):
-        row: int
+        row: Annotated[int, fr.Numbered(of="file")]
         name: Annotated[str, Label("Name")]
 
-    _BY_FILE = fr.Numbered("row", of="file")
+    class Placed(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        place: Annotated[int, fr.Numbered(of="table", start=0)]
 
     def test_a_csv_row_is_its_line_a_cell_over_several_its_first(self) -> None:
-        assert fr.Reader(self.Named, fr.Csv(), shape=self._BY_FILE).rows(b'Name\n"a\nb"\nc\n') == [
+        assert fr.Reader(self.Named, fr.Csv()).rows(b'Name\n"a\nb"\nc\n') == [
             self.Named(2, "a\nb"),
             self.Named(4, "c"),
         ]
-        below = fr.Reader(self.Named, fr.Csv(), table=fr.Header(header_row=2), shape=self._BY_FILE)
+        below = fr.Reader(self.Named, fr.Csv(), table=fr.Header(header_row=2))
         assert below.rows(b"A title\nName\na\n") == [self.Named(3, "a")]
 
-    @pytest.mark.parametrize("header_row", [1, 3])
+    @pytest.mark.parametrize("header_row", [1, 3])  # row 1: the sheet's one-load read
     def test_a_sheet_row_is_its_sheet_row_as_7x_sheet_file_numbers_it(self, header_row: int) -> None:
         from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
 
-        class Seven(SheetFile[TestNumberedByTheFile.Named]):
+        class Seven(SheetFile[TestANumberedField.Named]):
             _numbered = "row"
 
         body = workbook({"S": [*([["A title"]] * (header_row - 1)), ["Name"], ["a"], ["b"]]})
-        reader = fr.Reader(self.Named, fr.Sheet(), table=fr.Header(header_row=header_row), shape=self._BY_FILE)
+        reader = fr.Reader(self.Named, fr.Sheet(), table=fr.Header(header_row=header_row))
         assert reader.rows(body) == Seven(self.Named, sheet="S", header_row=header_row).rows(body)
 
-    def test_the_table_s_places_are_still_the_default(self) -> None:
-        assert fr.Reader(self.Named, fr.Csv(), shape=fr.Numbered("row", start=0)).rows(b"Name\na\nb\n") == [
-            self.Named(0, "a"),
-            self.Named(1, "b"),
+    def test_a_place_counts_from_start_wherever_the_field_stands(self) -> None:
+        assert fr.Reader(self.Placed, fr.Csv()).rows(b"Name\na\nb\n") == [self.Placed("a", 0), self.Placed("b", 1)]
+
+    @pytest.mark.parametrize("header", [b"Name,extra", b"row,Name"])
+    def test_a_header_naming_another_column_or_the_numbered_one_is_refused(self, header: bytes) -> None:
+        with pytest.raises(UnknownLayoutError, match=r"^the header \[.*\] is not \['Name'\]$"):
+            fr.Reader(self.Named, fr.Csv()).rows(header + b"\na,1\n")
+
+    class Dated(msgspec.Struct, frozen=True, gc=False):
+        """A long table whose records no label tells apart: each is its sheet row."""
+
+        row: Annotated[int, fr.Numbered(of="file")]
+        name: Annotated[str, Label("Name")]
+        year: str
+        value: float | None
+
+    _YEARS = re.compile(r"\d{4}")
+
+    @staticmethod
+    def _seven(row: type[msgspec.Struct], **switches: object) -> typing.Any:  # noqa: ANN401 (a 7.x reader)
+        """Return 7.x's ``LongFile`` of a sheet for *row*, its record numbered by the sheet's row, with *switches*."""
+        from flatread.layout import LongFile  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.sheets import SheetFile  # noqa: PLC0415
+
+        bases = (LongFile[row], SheetFile[row])  # ty: ignore[invalid-type-form] (a reader of the case's row)
+        named = {"_keys": TestANumberedField._YEARS, "_numbered": "row", **switches}
+        seven = types.new_class("Seven", bases, exec_body=lambda namespace: namespace.update(named))
+        return seven(row, sheet="S", header_row=2)
+
+    @pytest.mark.parametrize("empty_cells", ["keep", "drop"])
+    def test_a_long_table_reads_as_7x_long_file_numbers_it(self, empty_cells: Literal["keep", "drop"]) -> None:
+        body = workbook({"S": [["A title"], ["Name", "2025", "2026"], ["a", 1.5, None], ["a", 2.5, 3.5]]})
+        long = fr.Long(keys=self._YEARS, empty_cells=empty_cells)
+        reader = fr.Reader(self.Dated, fr.Sheet(), table=fr.Header(header_row=2), shape=long)
+        expected = [self.Dated(3, "a", "2025", 1.5), self.Dated(4, "a", "2025", 2.5), self.Dated(4, "a", "2026", 3.5)]
+        if empty_cells == "keep":
+            expected.insert(1, self.Dated(3, "a", "2026", None))
+        assert reader.rows(body) == self._seven(self.Dated, _empty_cells=empty_cells).rows(body) == expected
+
+    def test_a_long_header_opening_with_a_key_is_refused_as_7x_refuses_it(self) -> None:
+        body = workbook({"S": [["A title"], ["2025", "Name", "2026"], [1.5, "a", 2.5]]})
+        reader = fr.Reader(self.Dated, fr.Sheet(), table=fr.Header(header_row=2), shape=fr.Long(keys=self._YEARS))
+        with pytest.raises(UnknownLayoutError, match=r"^the header opens \['2025'\], not the record's \['Name'\]$"):
+            reader.rows(body)
+        with pytest.raises(UnknownLayoutError):
+            self._seven(self.Dated).rows(body)
+
+    def test_a_scattered_record_of_an_empty_label_is_the_first_column_as_7x_reads_it(self) -> None:
+        class Unheaded(msgspec.Struct, frozen=True, gc=False):
+            row: Annotated[int, fr.Numbered(of="file")]
+            name: Annotated[str, Label("")]
+            year: str
+            value: float | None
+
+        body = workbook({"S": [["A title"], [None, "2025", "2026"], ["a", 1.5, 2.5]]})
+        long = fr.Long(keys=self._YEARS, scattered=True)
+        reader = fr.Reader(Unheaded, fr.Sheet(), table=fr.Header(header_row=2), shape=long)
+        expected = [Unheaded(3, "a", "2025", 1.5), Unheaded(3, "a", "2026", 2.5)]
+        assert reader.rows(body) == self._seven(Unheaded, _scattered=True).rows(body) == expected
+
+    def test_a_long_table_s_rows_from_one_row_share_its_place(self) -> None:
+        class Keyed(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name")]
+            place: Annotated[int, fr.Numbered(of="table")]
+            year: str
+            value: float
+
+        body = b"Name,2025,2026\na,1,2\nb,3,4\n"
+        by_key = fr.Reader(Keyed, fr.Csv(), shape=fr.Long(keys=self._YEARS, by_key=True))
+        assert [(row.name, row.place, row.year) for row in by_key.rows(body)] == [
+            ("a", 1, "2025"),
+            ("b", 2, "2025"),
+            ("a", 1, "2026"),
+            ("b", 2, "2026"),
         ]
+
+    @pytest.mark.parametrize(
+        ("annotation", "words"),
+        [
+            (Annotated[str, fr.Numbered(of="file")], "so it is an int, each row's number"),
+            (Annotated[int | None, fr.Numbered(of="file")], "so it is an int, each row's number"),
+            (Annotated[int, fr.Numbered(of="file"), Label("Row")], "no cell holds it and it takes no Label"),
+            (Annotated[int, fr.Numbered(of="file", start=0)], "which numbers its rows itself, from no 0"),
+            (Annotated[int, fr.Numbered(of="sheet")], "by the file or the table, not 'sheet'"),  # ty: ignore[invalid-argument-type]
+            (Annotated[int, fr.Numbered(of="file"), fr.Numbered(of="table")], "Numbered 2 times"),
+            (Annotated[int, fr.Numbered(of="table", start=1.5)], r"from a whole number, not 1\.5"),  # ty: ignore[invalid-argument-type]
+        ],
+        ids=["a str", "an optional int", "a label", "a start", "neither", "twice", "a start of no int"],
+    )
+    def test_a_numbered_field_declared_wrong_is_refused_when_built(self, annotation: object, words: str) -> None:
+        row = msgspec.defstruct("Row", [("row", annotation), ("name", str)])
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(row, fr.Csv())
+
+    def test_a_new_type_of_an_int_is_numbered_as_an_int_is(self) -> None:
+        row_id = typing.NewType("row_id", int)
+        row = msgspec.defstruct("Row", [("row", Annotated[row_id, fr.Numbered(of="file")]), ("name", str)])
+        assert fr.Reader(row, fr.Csv()).rows(b"name\na\n") == [row(2, "a")]
+
+    def test_a_sheet_header_below_row_1_numbers_the_sheet_s_rows_as_its_grid_does(self) -> None:
+        class Coded(msgspec.Struct, frozen=True, gc=False):
+            row: Annotated[int, fr.Numbered(of="file")]
+            name: Annotated[str, Label("Name")]
+            code: Annotated[str, Label("Code")]
+
+        body = workbook({"S": [[], [], ["Name", "Code"], ["a", "b"], ["c", "d"]]})
+        assert fr.Reader(Coded, fr.Sheet(), table=fr.Header(header_row=3)).rows(body) == [
+            Coded(4, "a", "b"),
+            Coded(5, "c", "d"),
+        ]
+
+    def test_a_field_whose_label_is_a_numbered_field_s_name_is_its_own_column(self) -> None:
+        class Shared(msgspec.Struct, frozen=True, gc=False):
+            row: Annotated[int, fr.Numbered(of="file")]
+            name: Annotated[str, Label("row")]
+
+        for reader, body in (
+            (fr.Reader(Shared, fr.Csv()), b"row\na\nb\n"),
+            (fr.Reader(Shared, fr.Sheet()), workbook({"S": [["row"], ["a"], ["b"]]})),
+        ):
+            assert reader.rows(body) == [Shared(2, "a"), Shared(3, "b")]
+
+    @pytest.mark.parametrize(
+        ("table", "words"),
+        [
+            (fr.Trailer(re.compile(r"END (?P<row>\d+)")), r"^the table finder states the fields \['row'\], which are"),
+            (fr.Given({"row": "5"}), r"^the table finder states the fields \['row'\], which are Numbered"),
+            (fr.Headerless(fields=["row", "name"]), r"no fields of the row read from its cells"),
+        ],
+        ids=["a trailer's group", "a given value", "a headerless field"],
+    )
+    def test_a_stage_naming_a_numbered_field_is_refused(self, table: fx.TableFinder, words: str) -> None:
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(self.Named, fr.Csv(), table=table).rows(b"a\nEND 9\n")
+
+    def test_a_part_s_group_naming_a_numbered_field_is_refused_when_built(self) -> None:
+        with pytest.raises(LayoutError, match=r"^the source's groups \['row'\] name Numbered fields, which no stage"):
+            fr.Reader(self.Named, fr.Csv(), source=fr.Zip(re.compile(r"(?P<row>\d+)\.csv"), every=True))
+
+    def test_a_stage_that_states_a_numbered_field_on_a_read_is_refused(self) -> None:
+        @dataclasses.dataclass(frozen=True)
+        class Stamping:
+            stated: typing.ClassVar[frozenset[str]] = frozenset()
+            vouches: typing.ClassVar[bool] = False
+
+            def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+                read.stated["row"] = "7"  # as a finder of one's own may, past its stated
+                return fr.Header().find(grid, read)
+
+        with pytest.raises(LayoutError, match=r"^the fields \['row'\] are Numbered, so no stage states them"):
+            fr.Reader(self.Named, fr.Csv(), table=Stamping()).rows(b"Name\na\n")
+
+    def test_a_long_table_s_record_whose_cells_are_dropped_keeps_its_place(self) -> None:
+        class Placed(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name")]
+            place: Annotated[int, fr.Numbered(of="table")]
+            year: str
+            value: float
+
+        body = b"Name,2025,2026\na,1,2\nb,,\nc,3,4\n"
+        reader = fr.Reader(Placed, fr.Csv(), shape=fr.Long(keys=self._YEARS, empty_cells="drop"))
+        assert [(row.name, row.place) for row in reader.rows(body)] == [("a", 1), ("a", 1), ("c", 3), ("c", 3)]
+
+
+def _any(stage: object) -> typing.Any:  # noqa: ANN401 (a stage of another kind, handed where its kind is typed)
+    """Return *stage* as ``Any``, so a test hands a reader a stage of the wrong kind on purpose."""
+    return stage
+
+
+class _Counted(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    count: Annotated[int, Label("Count")]
+
+
+class TestAReaderStages:
+    """A reader's stages, each checked when it is built: *cells* one cleaner or a sequence in order, *shape* one."""
+
+    class Count(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+
+    def test_one_cleaner_or_a_sequence_reads_in_order(self) -> None:
+        body = b'Name,Count\n a ," 1,000 "\n'
+        assert fr.Reader(self.Count, fr.Csv(), cells=fr.Padded()).rows(b"Name,Count\n a , 1\n") == [self.Count("a", 1)]
+        assert fr.Reader(self.Count, fr.Csv(), cells=[fr.Padded(), fr.Thousands()]).rows(body) == [
+            self.Count("a", 1000)
+        ]
+        with pytest.raises(ReadError, match="is not a whole number"):  # Thousands first meets the spaces unstripped
+            fr.Reader(self.Count, fr.Csv(), cells=[fr.Thousands(), fr.Padded()]).rows(body)
+
+    def test_none_is_no_stage_for_every_keyword(self) -> None:
+        reader = fr.Reader(self.Count, fr.Csv(), table=None, shape=None, cells=None, source=None)
+        assert reader.rows(b"Name,Count\na,1\n") == [self.Count("a", 1)]
+        assert repr(reader) == f"Reader(Count, {fr.Csv()!r})"
+
+    def test_cleaners_in_order_are_the_reader_s_own_whatever_the_caller_does_after(self) -> None:
+        cleaners = [fr.Padded(), fr.Thousands()]
+        reader = fr.Reader(self.Count, fr.Csv(), cells=(cleaner for cleaner in cleaners))
+        cleaners.insert(0, fr.Thousands())
+        assert reader.rows(b'Name,Count\n a ," 1,000 "\n') == [self.Count("a", 1000)]
+        assert repr(reader) == f"Reader(Count, {fr.Csv()!r}, cells=[Padded(), Thousands()])"
+        listed = [fr.Padded()]
+        shown = repr(fr.Reader(self.Count, fr.Csv(), cells=listed))
+        listed.append(fr.Thousands())
+        assert shown == f"Reader(Count, {fr.Csv()!r}, cells=[Padded()])"
+
+    def test_a_stage_that_is_a_named_tuple_is_one_stage(self) -> None:
+        class Suffixed(typing.NamedTuple):
+            suffix: str
+
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                return cells + self.suffix if column.scalar is str else cells
+
+        reader = fr.Reader(self.Count, fr.Csv(), cells=Suffixed("!"))
+        assert reader.rows(b"Name,Count\na,1\n") == [self.Count("a!", 1)]
+        assert repr(reader) == f"Reader(Count, {fr.Csv()!r}, cells={Suffixed('!')!r})"
+
+    @pytest.mark.parametrize(
+        ("keywords", "words"),
+        [
+            ({"cells": {fr.Padded()}}, "nor cleaners in order"),
+            ({"cells": {"a": fr.Padded()}}, "nor cleaners in order"),
+            ({"cells": "Padded"}, "nor cleaners in order"),
+            ({"cells": [fr.Padded(), fr.Long(keys=re.compile("x"))]}, r"is no cleaner: it has no clean\(\)$"),
+            ({"shape": [fr.Long(keys=re.compile("x"))]}, r"is no shape: it has no shape\(\), and a reader takes one"),
+            ({"table": fr.Csv()}, r"is no table finder: it has no find\(\)$"),
+            ({"source": fr.Csv()}, r"is no source: it has no open\(\)$"),
+        ],
+        ids=[
+            "a set",
+            "a mapping",
+            "a text",
+            "a shape among cleaners",
+            "shapes",
+            "a format as finder",
+            "a format as source",
+        ],
+    )
+    def test_a_stage_of_another_kind_is_refused_when_built(self, keywords: dict[str, typing.Any], words: str) -> None:
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(self.Count, fr.Csv(), **keywords)
+
+    def test_a_field_marker_as_the_format_is_refused_when_built(self) -> None:
+        with pytest.raises(LayoutError, match=r"^Format\(.*\) is no format: it has no grid\(\)$"):
+            fr.Reader(self.Count, fr.Format("%Y-%m-%d"))  # ty: ignore[invalid-argument-type] (a marker, no format)
+
+    def test_a_header_rule_and_a_shape_are_refused_together(self) -> None:
+        with pytest.raises(LayoutError, match="a reader takes one"):
+            fr.Reader(self.Count, fr.Csv(), table=fr.Header(header=fr.Headers()), shape=fr.Long(keys=re.compile("x")))
 
     @pytest.mark.parametrize(
         ("build", "words"),
         [
-            (lambda: fr.Numbered("row", start=0, of="file"), r"its own number there, which starts at no 0"),
-            (lambda: fr.Numbered("row", of="sheet"), r"in the file, not 'sheet'"),  # ty: ignore[invalid-argument-type]
+            (lambda: fr.Reader(_Counted, _any(None)), r"^a reader reads its body by a format"),
+            (lambda: fr.Reader(_Counted, _any(fr.Csv)), r"^Csv is a format's class, not a format"),
+            (lambda: fr.Reader(_Counted, fr.Csv(), table=_any(fr.Header)), r"^Header is a table finder's class"),
+            (lambda: fr.Reader(_Counted, fr.Csv(), cells=_any(fr.Padded)), r"^Padded is a cleaner's class"),
+            (lambda: fr.Reader(_Counted, fr.Csv(), cells=_any([fr.Padded(), None])), r"^None is no cleaner"),
+            (lambda: fr.Reader(_Counted, fr.Csv(), source=_any(fr.Zip)), r"^Zip is a source's class"),
+            (lambda: fr.Given({}, table=_any(fr.Csv())), r"is no table finder: it has no find\(\)$"),
+            (lambda: fr.Header(header=_any(fr.Long(keys=re.compile("x")))), r"is no header rule: it has no match\(\)$"),
+            (lambda: fr.Transcoded(["cp1252"], source=_any(fr.Csv())), r"is no source: it has no open\(\)$"),
+            (lambda: fr.Derived(_any(fr.Csv()), lambda frame, _: frame), r"^Derived reads its file through another"),
+            (lambda: fr.Derived(fr.Reader(_Counted, fr.Csv()), _any(None)), r"^Derived's shape makes the inner reader"),
+            (
+                lambda: fr.Reader(
+                    msgspec.defstruct("Row", [("n", Annotated[int, msgspec.Meta(pattern="^1")])]), fr.Csv()
+                ),
+                r"^the field 'n' is no text, so its Meta takes no pattern",
+            ),
         ],
-        ids=["a start", "neither"],
+        ids=[
+            "no format",
+            "a format's class",
+            "a finder's class",
+            "a cleaner's class",
+            "no cleaner",
+            "a source's class",
+            "a finder that is a format",
+            "a rule that is a shape",
+            "a source that is a format",
+            "a format as inner",
+            "no shape for Derived",
+            "a pattern on an int",
+        ],
     )
-    def test_a_start_or_a_numbering_of_neither_is_refused_when_built(
+    def test_a_stage_that_is_none_of_its_kind_is_refused_when_built(
         self, build: typing.Callable[[], object], words: str
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             build()
+
+    def test_a_protocol_s_own_stub_is_no_stage_and_a_static_method_is_one(self) -> None:
+        class Unfinished(fx.Parser):
+            """A format of one's own that leaves the protocol's grid() as it is."""
+
+        with pytest.raises(LayoutError, match=r"its grid\(\) is the Parser protocol's, which reads nothing$"):
+            fr.Reader(self.Count, _any(Unfinished)())
+
+        class Upper:
+            @staticmethod
+            def clean(cells: pl.Series, column: Column) -> pl.Series:
+                return cells.str.to_uppercase() if column.scalar is str else cells
+
+        assert fr.Reader(self.Count, fr.Csv(), cells=Upper).rows(b"Name,Count\na,1\n") == [self.Count("A", 1)]
+
+    def test_a_table_finder_without_its_attributes_is_refused_when_built(self) -> None:
+        class Bare:
+            def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+                return fr.Header().find(grid, read)
+
+        with pytest.raises(LayoutError, match=r"is no table finder: it has no stated$"):
+            fr.Reader(self.Count, fr.Csv(), table=_any(Bare()))
 
 
 class TestAZipOfItsCountOfMembers:
@@ -3668,6 +4009,14 @@ class TestAWorkbookOfParts:
         assert len(opened) == 1
         assert kept == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
 
+    def test_a_part_handed_another_workbook_reads_that_one(self) -> None:
+        body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2025, 2026)})
+        other = workbook({"stats 2025": [["Name", "Count"], ["zzz", 7]]})
+        _, part = next(iter(fr.Sheet(sheet=self._YEARS, every=True).each(body)))
+        read = fx.frame_and_context(fr.Reader(self.OfASheet, fr.Sheet(sheet="stats 2025")), body)[1]
+        assert part.grid(io.BytesIO(other), read).text.row(1) == ("zzz", "7")
+        assert part.grid(io.BytesIO(body), read).text.row(1) == ("a", "2025")
+
     def test_a_sheet_of_another_name_raises(self) -> None:
         body = workbook({"stats 2026": [["Name", "Count"], ["b", 2]], "Notes": [["Name", "Count"]]})
         assert self._outcomes(body) == (UnknownLayoutError,) * 2
@@ -3850,7 +4199,7 @@ class TestASheetsBlankRows:
     """``Sheet(blank_rows=...)``: an empty row inside a table refused, dropped or kept, as 7.x's ``_blank_rows``."""
 
     class Day(msgspec.Struct, frozen=True, gc=False):
-        row: int
+        row: Annotated[int, fr.Numbered(of="file")]
         day: Annotated[dt.date | None, Label("Date")]
         close: Annotated[float | None, Label("Close")]
 
@@ -3888,12 +4237,7 @@ class TestASheetsBlankRows:
             _blank_rows = blank_rows
             _numbered = "row"
 
-        reader = fr.Reader(
-            self.Day,
-            fr.Sheet(blank_rows=blank_rows),
-            table=fr.Header(header_row=2),
-            shape=fr.Numbered("row", of="file"),
-        )
+        reader = fr.Reader(self.Day, fr.Sheet(blank_rows=blank_rows), table=fr.Header(header_row=2))
         seven = Seven(self.OfTheSheet, sheet="S", header_row=2)
         expected = {
             "refuse": ReadError,
