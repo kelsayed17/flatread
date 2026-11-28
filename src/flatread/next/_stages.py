@@ -2296,6 +2296,14 @@ class Observations:
     value: str = "obs_value"
     status: str = "obs_status"
 
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""
+        del table
+        labels = {column.label for column in columns}
+        if missing := [name for name in (self.period, self.value, self.status) if name not in labels]:
+            msg = f"Observations reads the columns {missing}, which no field of the row labels"
+            raise LayoutError(msg)
+
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* checked, each value under another status no value."""
         del columns

@@ -60,8 +60,10 @@ class NonFinite:
     A file that writes them in words of its own names them, as a ``Flag`` names a boolean's: *nan*, *inf* and
     *minus_inf* are its words for NaN, the infinity and the negative one (SDMX-CSV's ``NonFinite(nan="NaN",
     inf="INF", minus_inf="-INF")``), each read as its value, and any other text read as one of them (``inf``,
-    ``1e999``) is refused as no number, naming the row, as is one the file has no word for. A word is a spelling polars
-    reads as its value, exactly. A field that is no float, a word that is none of its value's, or a word under
+    ``1e999``) is refused as no number, naming the row, as is one the file has no word for; such a file writes each
+    number exactly, so a cell of spaces alone, which another float field reads as no value, is refused too, unless a
+    cleaner empties it (``Padded()``). A word is a spelling polars reads as its value, exactly, and none of the
+    reader's words for no value. A field that is no float, a word that is none of its value's, or a word under
     ``Sheet`` (a sheet stores its numbers, so it writes no word for one) raises ``LayoutError`` when the reader is
     built. A dataclass, as :class:`AsWritten` is.
     """

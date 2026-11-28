@@ -290,6 +290,13 @@ no separator raises `LayoutError` on a wide line, where it failed an assertion. 
 (a finder's group, a given value, a part's name's) is none of `ReadContext.columns`, so a format that lays its cells
 out by the struct (`XmlRecords`) lays out none for it: such a reader built, then refused every read.
 
+`flatread.next`'s `NonFinite` of words refuses a cell of spaces alone, as 7.x's `SdmxCsv` refused an `OBS_VALUE` of
+them, where it read no value: a file that names its words writes each number exactly, unless a cleaner empties the
+cell (`Padded()`). A `Flag`'s or a `NonFinite`'s word that is one of the reader's `null_values` raises `LayoutError`
+when the reader is built, where each such cell read as no value. A shape may check the struct when the reader is
+built, as a format may: `Observations` over a struct with no column of its period, value or status (an `Sdmx`'s
+series) raises `LayoutError` then, where every read raised polars' `ColumnNotFoundError`.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being

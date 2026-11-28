@@ -354,6 +354,8 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
         raise LayoutError(msg)
     if (check := getattr(format, "check", None)) is not None:
         check(held, table)
+    if (check := getattr(shape, "check", None)) is not None:  # a shape that reads columns by name (Observations)
+        check(held, table)
     if not isinstance(format, Fixed) and (spanned := [column.field for column in held if column.span is not None]):
         msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
         raise LayoutError(msg)

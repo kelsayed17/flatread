@@ -275,6 +275,9 @@ class Shaper(typing.Protocol):
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* as the struct's *columns*' labels, or raise ``ReadError``.
 
+        A shape that reads the struct's columns by name may also define ``check(columns, table)``, as a format may,
+        which the reader calls when it is built to raise ``LayoutError`` for a struct it could never read.
+
         *columns* are the struct's columns its cells hold, in order: a ``Numbered`` field's is none of them.
         """
         ...

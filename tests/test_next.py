@@ -3253,6 +3253,37 @@ class TestANonFiniteField:
             self._sdmx_csv().rows(body)
         assert caught.value.row == 3
 
+    @pytest.mark.parametrize("cells", [(), (fr.Thousands(),)], ids=["native", "polars"])
+    def test_an_obs_value_of_spaces_alone_is_refused_as_7x_sdmx_csv_refuses_it(
+        self, cells: Sequence[fx.Cleaner]
+    ) -> None:
+        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = b"KEY,OBS_VALUE\r\nK, \r\n"
+        assert self._outcome(lambda: SdmxCsv(self.Observation).rows(body)) is ReadError
+        with pytest.raises(ReadError, match=r"^the 'OBS_VALUE' cell ' ' is not a number: row 2$"):
+            self._sdmx_csv(cells).rows(body)
+        # a file a Padded() cleaner reads pads its cells, so one of spaces alone is empty
+        assert self._sdmx_csv([fr.Padded()]).rows(body) == [self.Observation("K", None)]
+
+    @pytest.mark.parametrize(
+        ("annotation", "words"),
+        [
+            (
+                Annotated[float | None, NonFinite(nan="NaN")],
+                r"^the field 'value' writes \['NaN'\] as its values, which",
+            ),
+            (Annotated[bool | None, Flag("Y", "N")], r"^the field 'value' writes \['N'\] as its values, which the"),
+        ],
+        ids=["a NonFinite word", "a Flag word"],
+    )
+    def test_a_word_for_a_value_that_is_a_word_for_no_value_is_refused_when_built(
+        self, annotation: object, words: str
+    ) -> None:
+        row = msgspec.defstruct("Row", [("value", annotation)])
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(row, fr.Csv(), null_values=["NaN", "N"])
+
     def test_a_signed_infinity_7x_read_is_no_word_of_sdmx_s(self) -> None:
         from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
 
@@ -4990,6 +5021,31 @@ class TestAnSdmxDataSetsSeries:
         body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO), _sdmx_tests._one(b"S2", b""))
         expected = [("S1", "M", "T"), ("S2", "M", "T")]
         assert self._outcomes(body) == (expected, expected)
+
+    class Released(msgspec.Struct, frozen=True, gc=False):
+        series_name: str
+        freq: str
+        title: Annotated[str, fr.Annotation("Title")]
+        release: str
+
+    def test_a_field_a_stage_states_is_no_series_attribute(self) -> None:
+        series = dataclasses.replace(_SDMX_FORMAT, rows="series")
+        body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO))
+        given = fr.Reader(self.Released, series, table=fr.Given({"release": "H15"}))
+        assert given.rows(body) == [self.Released("S1", "M", "T", "H15")]
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as archive:
+            archive.writestr(_member("G19.xml"), body)
+        parts = fr.Reader(self.Released, series, source=fr.Zip(re.compile(r"(?P<release>\w+)\.xml"), every=True))
+        assert parts.rows(zipped.getvalue()) == [self.Released("S1", "M", "T", "G19")]
+
+    def test_a_shape_of_observations_over_series_is_refused_when_built(self) -> None:
+        series = dataclasses.replace(_SDMX_FORMAT, rows="series")
+        shape = fr.Observations(statuses=["A"], absent=[""], date_format="%Y-%m")
+        with pytest.raises(
+            LayoutError, match=r"^Observations reads the columns \['time_period', 'obs_value', 'obs_status'\]"
+        ):
+            fr.Reader(self.Series, series, shape=shape)
 
     @pytest.mark.parametrize("note", _sdmx_tests._UNANNOTATED)
     def test_a_series_without_exactly_its_annotations_is_refused_as_7x_refuses_it(self, note: bytes) -> None:
