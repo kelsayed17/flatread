@@ -78,7 +78,7 @@ class Reader[RowT: msgspec.Struct]:
             text_numbers=getattr(format, "text_numbers", False),
         )
         if isinstance(format, Fixed):
-            format.check(self._engine.columns, self._table.stated)
+            format.check(self._engine.columns, self._table)
         elif spanned := [column.field for column in self._engine.columns if column.span is not None]:
             msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
             raise LayoutError(msg)

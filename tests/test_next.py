@@ -2679,11 +2679,11 @@ def test_a_fixed_width_file_reads_as_7x_reads_it(body: bytes) -> None:
 @pytest.mark.parametrize(
     ("body", "error", "words"),
     [
-        (_SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n", RaggedRowError, "row 2 has 1 fields"),
-        (_SPANNED_HEADER + b"AB   1 1.5 20261106Y\n", RaggedRowError, "row 2 has 1 fields"),
-        (_SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n", RaggedRowError, "row 2 has 1 fields"),
-        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", RaggedRowError, "row 4 has 1 fields"),
-        (b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS, RaggedRowError, "not the header's 1"),
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n", RaggedRowError, "row 2 has 0 fields"),
+        (_SPANNED_HEADER + b"AB   1 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
+        (_SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
+        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", RaggedRowError, "row 4 has 0 fields"),
+        (b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS, RaggedRowError, "row 1 .* is not laid out as the header"),
         (b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS, UnknownLayoutError, r"the header \['SYM'.*''\] is not"),
         (_SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n", ReadError, "the 'COUNT' cell '0001x' is not a whole number"),
         (_SPANNED_HEADER + b"AB   00012 1.5 20261131Y\n", ReadError, "the 'DAY' cell '20261131' is not a date"),
@@ -2696,6 +2696,36 @@ def test_a_fixed_width_file_reads_as_7x_reads_it(body: bytes) -> None:
 def test_a_fixed_width_file_that_is_not_its_table_raises(body: bytes, error: type[ReadError], words: str) -> None:
     with pytest.raises(error, match=words):
         _FIXED.frame(body)
+
+
+class _OneSpan(msgspec.Struct, frozen=True):
+    code: Annotated[str, Label("CODE"), Span(0, 4)]
+
+
+@pytest.mark.parametrize("table", [fr.Header(), fr.Headerless()])
+@pytest.mark.parametrize("line", [b"ABCDE", b"AB"])
+def test_a_line_of_another_length_is_no_row_of_a_one_span_table(table: fr.Header | fr.Headerless, line: bytes) -> None:
+    header = b"CODE\n" if isinstance(table, fr.Header) else b""
+    reader = fr.Reader(_OneSpan, fr.Fixed(), table=table)
+    row = 3 if header else 2
+    with pytest.raises(RaggedRowError, match=f"row {row} has 0 fields") as raised:
+        reader.frame(header + b"ABCD\n" + line + b"\n")
+    assert raised.value.row == row
+
+
+@pytest.mark.parametrize("header", [b"CODE \n", b"COD\n"])
+@pytest.mark.parametrize("rows", [b"", b"ABCD\n"])
+def test_a_one_span_header_of_another_length_raises(header: bytes, rows: bytes) -> None:
+    with pytest.raises(RaggedRowError, match=r"row 1 .* is not laid out as the header"):
+        fr.Reader(_OneSpan, fr.Fixed()).frame(header + rows)
+
+
+def test_a_fixed_width_file_s_headerless_fields_are_the_spanned_ones_in_order() -> None:
+    fields = ["count", "symbol", "rate", "day", "open"]
+    with pytest.raises(LayoutError, match=r"the Headerless fields .* are not the spanned fields"):
+        fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=fields))
+    reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=["symbol", "count", "rate", "day", "open"]))
+    assert reader.rows(_SPANNED_ROWS)[0].count == 12
 
 
 def test_a_fixed_width_file_s_final_line_ending_is_checked() -> None:
@@ -2718,6 +2748,15 @@ def test_a_trailer_states_a_field_beside_a_fixed_width_file_s_spans() -> None:
     reader = fr.Reader(Stamped, fr.Fixed(), table=fr.Trailer(re.compile(r"END (?P<stamp>\d{8}) (?P<count>\d+)")))
     body = b"symbolcount \nACME  000012\nEND 20261116 1\n"
     assert reader.rows(body) == [Stamped("ACME", 12, dt.date(2026, 11, 16))]
+
+
+def test_a_title_above_a_one_span_table_is_read_by_its_text() -> None:
+    class Dated(msgspec.Struct, frozen=True):
+        as_of: Annotated[dt.date, Format("%m%d%Y")]
+        code: Annotated[str, Label("CODE"), Span(0, 4)]
+
+    reader = fr.Reader(Dated, fr.Fixed(), table=fr.Titled([re.compile(r" *(?P<as_of>\d{8})")]))
+    assert reader.rows(b"  11062026\nCODE\nAB  \n") == [Dated(dt.date(2026, 11, 6), "AB")]
 
 
 def test_a_fixed_width_layout_out_of_place_is_refused_when_built() -> None:

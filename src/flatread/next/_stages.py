@@ -300,10 +300,12 @@ class Fixed:
     found in a header: a header, where the file writes one, is the labels, each in its column's place (the table
     finder's to check, as for any format; :class:`Headerless` for none). A line laid out so is as long as the last
     span's end with only spaces between its columns, and its row is each span's text stripped of its spaces. Any other
-    line (a title, a trailer, a line cut short) is a row of one cell, its text: a finder reads it by that text, and
-    refuses it as a row of the table with ``RaggedRowError``, naming it. *final_line_ending* is :class:`Csv`'s. Raises
-    ``EmptyBodyError`` for an empty body, ``EncodingError`` for one not UTF-8, and ``LayoutError`` when the reader is
-    built for a field out of its place or spans that are not in order.
+    line (a title, a trailer, a line cut short) is a row of no cells, which no laid-out row is, beside its text: a
+    finder reads it by that text, and refuses it as the header or a row of the table with ``RaggedRowError``, naming
+    it. *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one
+    not UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order,
+    or a :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay
+    the cells out.
 
     It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
     of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
@@ -314,10 +316,10 @@ class Fixed:
 
     final_line_ending: bool | None = None
 
-    def check(self, columns: Sequence[Column], stated: Collection[str]) -> None:
-        """Raise ``LayoutError`` unless each of *columns* but the *stated* names a span, in order, and they none."""
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` unless each of *columns* but *table*'s stated ones names a span, in order."""
         for column in columns:
-            if (column.span is None) != (column.field in stated):
+            if (column.span is None) != (column.field in table.stated):
                 msg = f"the field {column.field!r} needs a Span, its column's place, and a stated field takes none"
                 raise LayoutError(msg)
         spans = [column.span for column in columns if column.span is not None]
@@ -326,6 +328,10 @@ class Fixed:
             span.start < end or span.end <= span.start for span, end in zip(spans, ends[:-1], strict=True)
         ):
             msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
+            raise LayoutError(msg)
+        spanned = [column.field for column in columns if column.span is not None]
+        if isinstance(table, Headerless) and table.fields is not None and list(table.fields) != spanned:
+            msg = f"the Headerless fields {list(table.fields)} are not the spanned fields {spanned}, as the spans lie"
             raise LayoutError(msg)
 
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
@@ -352,11 +358,12 @@ class Fixed:
         cells = frame.select(
             pl.when(laid)
             .then(line.str.slice(span.start, span.end - span.start).str.strip_chars(" "))
-            .otherwise(line if at == 0 else pl.lit(None, pl.String))  # a line not laid out is one cell, its text
+            .otherwise(pl.lit(None, pl.String))
             .alias(str(at))
             for at, span in enumerate(spans)
         )
-        widths = pl.select(pl.when(laid).then(len(spans)).otherwise(1).cast(pl.Int64)).to_series()
+        # A line not laid out holds no cells: no laid-out row's width, whatever the spans' count.
+        widths = pl.select(pl.when(laid).then(len(spans)).otherwise(0).cast(pl.Int64)).to_series()
         return Lines(cells=cells, widths=widths, raw=frame["line"], numbers=_numbered(frame.height))
 
 
@@ -811,6 +818,10 @@ def _header_table(grid: Grid) -> Table:
             )
             raise UnknownLayoutError(msg, row=number)
         width = int(grid.widths[0])
+        if not width:  # a line its format did not lay out (a fixed-width one of another length)
+            number = int(grid.numbers[0])
+            msg = f"row {number} {grid.raw[0][:200]!r} is not laid out as the header"
+            raise RaggedRowError(msg, row=number)
         header = [cell or "" for cell in grid.cells.row(0)[:width]]
         rows = grid.slice(1)
         if (wrong := (rows.widths != width).arg_true()).len():
