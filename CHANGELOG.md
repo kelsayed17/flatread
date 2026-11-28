@@ -46,6 +46,16 @@ in the table from `start`, stays the default; a `start` other than 1 with `of="f
 `ZippedFile._members` does: a zip of another count raises `UnknownLayoutError`, naming its members. Under `bare=True`
 a body that is no zip, or a zip with no member matching, is the file itself, whatever it holds.
 
+`flatread.next`'s `Zip` reads a table published in parts with `every=True`, as 7.x's `ZippedFiles` does: every member's
+whole name fullmatches `member`, and each is read in name order as a file of its own, by the reader's format, table
+finder, shape and cleaners, the typed parts concatenated and one member inflating at a time. A group of `member` named
+for a field states that field on its member's rows, typed as the field, as a `Trailer`'s groups do. A zip of no member,
+or of one of another name, raises `UnknownLayoutError`; an error inside a member names it (`ReadError.member`). A part
+of no rows is an answer, and a table of none follows the reader's `empty`. A group naming no field of the struct, or a
+field the table finder also states, raises `LayoutError` when the reader is built, as do `every` with `bare` and a
+`Transcoded` over such a zip. 7.x's `_part`, a check per part, is not ported: a check of the read belongs after
+`frame()` or `rows()`.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

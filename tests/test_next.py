@@ -3367,3 +3367,168 @@ class TestAZipOfItsCountOfMembers:
     def test_a_count_of_no_member_is_refused_when_built(self, members: int) -> None:
         with pytest.raises(LayoutError, match=f"^a zip holding its member holds one member or more, not {members}$"):
             fr.Zip(self._ONE, members=members)
+
+
+class TestAZipOfParts:
+    """``Zip(member=..., every=True)``: a table published as a zip of its parts, as 7.x's ``ZippedFiles`` reads one."""
+
+    class Daily(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[dt.date, Format("%Y%m%d")]
+        name: Annotated[str, Label("Name")]
+
+    _DAYS = re.compile(r"NASDAQsh(?P<day>\d{8})\.txt")
+
+    @staticmethod
+    def _zip(**members: bytes) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            for name, data in members.items():
+                archive.writestr(_member(name), data)
+        return out.getvalue()
+
+    @staticmethod
+    def _outcomes(
+        body: bytes,
+        member: re.Pattern[str],
+        row: type[msgspec.Struct],
+        *,
+        members: int | None = None,
+        empty: bool = False,
+    ) -> tuple[object, object]:
+        """Return what next's reader and 7.x's ``ZippedFiles`` read *body* as: its rows, or the error's type."""
+        from flatread.archives import ZippedFiles  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.delimited import CsvFile  # noqa: PLC0415
+
+        class Parts(ZippedFiles[typing.Any], CsvFile[typing.Any]):
+            _member = member
+            _members = members
+            _rows_required = not empty
+
+        def outcome(read: typing.Callable[[bytes], list[typing.Any]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        source = fr.Zip(member, members=members, every=True)
+        reader = fr.Reader(row, fr.Csv(separator="|"), source=source, empty=empty)
+        return outcome(reader.rows), outcome(Parts(row, separator="|").rows)
+
+    def test_every_member_is_read_in_name_order_its_group_stating_the_day(self) -> None:
+        body = self._zip(**{"NASDAQsh20260102.txt": b"Name\nb\nc\n", "NASDAQsh20260101.txt": b"Name\na\n"})
+        days = [dt.date(2026, 1, 1), dt.date(2026, 1, 2), dt.date(2026, 1, 2)]
+        expected = [self.Daily(day, name) for day, name in zip(days, "abc", strict=True)]
+        assert self._outcomes(body, self._DAYS, self.Daily) == (expected, expected)
+
+    def test_an_unnamed_group_states_nothing(self) -> None:
+        body = self._zip(**{"part2.csv": b"Name\nb\n", "part1.csv": b"Name\na\n"})
+        expected = [_WhereName("a"), _WhereName("b")]
+        assert self._outcomes(body, re.compile(r"part(\d)\.csv"), _WhereName) == (expected, expected)
+
+    @pytest.mark.parametrize("members", [2, 3])
+    def test_a_zip_of_its_count_reads_and_another_raises(self, members: int) -> None:
+        body = self._zip(**{"NASDAQsh20260101.txt": b"Name\na\n", "NASDAQsh20260102.txt": b"Name\nb\n"})
+        next_, seven = self._outcomes(body, self._DAYS, self.Daily, members=members)
+        assert next_ == seven
+        assert (next_ is UnknownLayoutError) == (members == 3)
+
+    @pytest.mark.parametrize(
+        "members",
+        [{}, {"readme.txt": b"x"}, {"NASDAQsh20260101.txt": b"Name\na\n", "readme.txt": b"x"}],
+        ids=["none", "no part", "a part and another"],
+    )
+    def test_a_zip_of_no_part_or_a_member_of_another_name_raises(self, members: dict[str, bytes]) -> None:
+        assert self._outcomes(self._zip(**members), self._DAYS, self.Daily) == (UnknownLayoutError,) * 2
+
+    def test_an_error_in_the_second_member_names_it(self) -> None:
+        body = self._zip(**{"NASDAQsh20260101.txt": b"Name\na\n", "NASDAQsh20260102.txt": b"Name\nb|c\n"})
+        assert self._outcomes(body, self._DAYS, self.Daily) == (RaggedRowError,) * 2
+        reader = fr.Reader(self.Daily, fr.Csv(separator="|"), source=fr.Zip(self._DAYS, every=True))
+        with pytest.raises(RaggedRowError) as caught:
+            reader.rows(body)
+        assert (caught.value.row, caught.value.member) == (2, "NASDAQsh20260102.txt")
+
+    def test_a_name_stating_what_its_field_refuses_raises_naming_the_member(self) -> None:
+        body = self._zip(**{"NASDAQsh20261301.txt": b"Name\na\n"})
+        assert self._outcomes(body, self._DAYS, self.Daily) == (ReadError,) * 2
+        reader = fr.Reader(self.Daily, fr.Csv(separator="|"), source=fr.Zip(self._DAYS, every=True))
+        with pytest.raises(ReadError, match=r"'20261301' is not a date written %Y%m%d") as caught:
+            reader.rows(body)
+        assert caught.value.member == "NASDAQsh20261301.txt"
+
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_a_part_of_no_rows_is_an_answer_and_a_table_of_none_follows_the_reader(self, *, empty: bool) -> None:
+        one = self._zip(**{"NASDAQsh20260101.txt": b"Name\n", "NASDAQsh20260102.txt": b"Name\nb\n"})
+        expected = [self.Daily(dt.date(2026, 1, 2), "b")]
+        assert self._outcomes(one, self._DAYS, self.Daily, empty=empty) == (expected, expected)
+        none = self._zip(**{"NASDAQsh20260101.txt": b"Name\n"})
+        answer = [] if empty else EmptyBodyError
+        assert self._outcomes(none, self._DAYS, self.Daily, empty=empty) == (answer, answer)
+
+    def test_workbooks_are_read_in_turn_as_7x_reads_them(self) -> None:
+        from flatread.archives import ZippedFiles  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.sheets import SheetFile  # noqa: PLC0415
+
+        class Reported(msgspec.Struct, frozen=True, gc=False):
+            report: int
+            name: Annotated[str, Label("Name")]
+            count: Annotated[int, Label("Count")]
+
+        member = re.compile(r"(?P<report>\d{6})\.xlsx")
+
+        class Parts(ZippedFiles[Reported], SheetFile[Reported]):
+            _member = member
+            _members = 2
+
+        body = self._zip(
+            **{
+                "202602.xlsx": workbook({"S": [["Name", "Count"], ["b", 2]]}),
+                "202601.xlsx": workbook({"S": [["Name", "Count"], ["a", 1]]}),
+            }
+        )
+        reader = fr.Reader(Reported, fr.Sheet(sheet="S"), source=fr.Zip(member, members=2, every=True))
+        expected = [Reported(202601, "a", 1), Reported(202602, "b", 2)]
+        assert reader.rows(body) == Parts(Reported, sheet="S").rows(body) == expected
+
+    def test_members_past_the_cap_in_all_or_that_will_not_inflate_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r"x\.csv"), every=True))
+        for body in _HOSTILE.values():
+            with pytest.raises(ReadError):
+                reader.frame(body)
+        monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", len(b"Name\na\n") + 1)  # each part under it
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r".\.csv"), every=True))
+        with pytest.raises(ReadError, match=r"^the zip's members inflate to 14 bytes in all, over 8$"):
+            reader.frame(self._zip(**{"x.csv": b"Name\na\n", "y.csv": b"Name\nb\n"}))
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r"(?P<day>\d+)\.csv"), every=True)),
+                r"^the source's groups \['day'\] name no field of _WhereName$",
+            ),
+            (
+                lambda: fr.Reader(
+                    TestAZipOfParts.Daily,
+                    fr.Csv(),
+                    table=fr.Trailer(re.compile(r"(?P<day>\d+)")),
+                    source=fr.Zip(TestAZipOfParts._DAYS, every=True),
+                ),
+                r"^the fields \['day'\] are stated by the source's groups and the table finder both$",
+            ),
+            (
+                lambda: fr.Zip(TestAZipOfParts._DAYS, bare=True, every=True),
+                r"^a zip read member by member is a zip: every takes no bare$",
+            ),
+            (
+                lambda: fr.Transcoded(["cp1252"], source=fr.Zip(TestAZipOfParts._DAYS, every=True)),
+                r"^Transcoded decodes one stream, and a source read part by part opens several$",
+            ),
+        ],
+        ids=["a group of no field", "a field the finder states", "bare", "transcoded"],
+    )
+    def test_a_source_the_reader_could_never_read_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
