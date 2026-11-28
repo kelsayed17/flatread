@@ -12,7 +12,8 @@ too, beside the stages that read them (defined in :mod:`flatread.fields`); a rea
   separator), :class:`Annotation` (an SDMX series' field read from its annotation of a type); a text field's pattern
   is msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape`` marker, still read, is not
   exported);
-* sources: :class:`Zip`, :class:`Transcoded`;
+* sources: :class:`Zip`, :class:`Transcoded`; and beside the reader, :func:`stream_zip`, one member of a zip too
+  large to hold, its bytes yielded as an async download arrives;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
   :class:`Layout`), :class:`Sdmx` (a row per observation, or per series), :class:`Html`, :class:`HtmlRecords`,
   :class:`Xml`, :class:`XmlRecords`, and :class:`Derived` (a file another reader reads first);
@@ -72,6 +73,7 @@ from flatread.next._stages import (
     Trailer,
     Transcoded,
     Zip,
+    stream_zip,
 )
 
 __all__ = [
@@ -123,4 +125,5 @@ __all__ = [
     "Xml",
     "XmlRecords",
     "Zip",
+    "stream_zip",
 ]

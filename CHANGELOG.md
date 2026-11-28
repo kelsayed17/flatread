@@ -297,6 +297,15 @@ when the reader is built, where each such cell read as no value. A shape may che
 built, as a format may: `Observations` over a struct with no column of its period, value or status (an `Sdmx`'s
 series) raises `LayoutError` then, where every read raised polars' `ColumnNotFoundError`.
 
+`flatread.next.stream_zip(chunks, member=...)` reads one member of a zip too large to hold as its async download
+arrives, as 7.x's `StreamedZip` does, its switches `_alone` and `_nested` as `alone=` and `nested=`: an async iterator
+of the member's bytes as they inflate, the member's CRC-32 and size checked once it ends, the rest of the zip never
+fetched. It is a function beside the reader, not a source, as a reader's finders need the whole table: a caller joins
+the bytes for a reader of the member alone, or cuts them into blocks of whole lines and reads each. A *member* that is
+no compiled pattern of `str` raises `LayoutError` at the call, and `Zip`'s when the stage is built, where a `str`
+raised `AttributeError` and a bytes pattern `TypeError`. A deflated member that will not inflate is named in its error,
+7.x's `StreamedZip`'s too.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being

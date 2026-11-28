@@ -8,12 +8,12 @@ import io
 import re
 import typing
 import zipfile
-from collections.abc import Callable, Collection, Generator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Collection, Generator, Iterator, Mapping, Sequence
 
 import polars as pl
 
 from flatread import _native
-from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _unzipped
+from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
 from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
 from flatread.delimited import _BOM
 from flatread.errors import (
@@ -67,9 +67,12 @@ __all__ = [
     "Sdmx",
     "Sectioned",
     "Sheet",
+    "Thousands",
     "Titled",
     "Trailer",
+    "Transcoded",
     "Zip",
+    "stream_zip",
 ]
 
 
@@ -147,6 +150,7 @@ class Zip:
     every: bool = False
 
     def __post_init__(self) -> None:
+        _check_member(self.member, "Zip")
         if self.members is not None and self.members < 1:
             msg = f"a zip holding its member holds one member or more, not {self.members}"
             raise LayoutError(msg)
@@ -214,6 +218,43 @@ def _inflating(archive: zipfile.ZipFile, name: str) -> Generator[Stream]:
         raise CorruptArchiveError(msg) from e
     with member:
         yield _Inflating(name, member)
+
+
+def stream_zip(
+    chunks: AsyncIterable[bytes], *, member: re.Pattern[str], alone: bool = False, nested: bool = False
+) -> AsyncIterator[bytes]:
+    r"""Yield one member of a zip arriving as *chunks* (an async download), its bytes as they inflate, then check it.
+
+    For a zip too large to hold whole (FINRA's monthly short sales, SEC's market structure archives), beside the
+    reader, which takes a whole body, as its finders need the whole table. The zip is read forward by its local headers
+    and the member's bytes are yielded in steps of at most a MiB, neither the zip nor the member held: a caller joins
+    them for a reader of the member alone (``reader.frame(b"".join([b async for b in stream_zip(...)]))``) or cuts them
+    into blocks of whole lines and reads each. The member is the one whose whole name, folders and all, fullmatches
+    *member* (``(?:.*/)?x\.csv``), stored or deflated. Each member before it is skipped as it arrives (by its size, or,
+    one written with a data descriptor, inflated to its end and dropped), and the read stops at its end, so the rest of
+    the zip is never fetched. Its CRC-32 and size are checked once it ends, so a damaged member raises after its bytes:
+    what was yielded is the file only once the loop ends without raising.
+
+    With *alone*, no member follows it: the zip's central directory does (FINRA's), and a zip that ends first was cut.
+    With *nested*, a zip stored in the zip (a ``.zip`` member, stored, not deflated) is read in its place: the member is
+    looked for in it, then the rest of it is read to check its own CRC-32 and size (SEC's by-exchange archives); a zip
+    stored in that one raises. With both, each zip holds its member alone.
+
+    A body that is no zip raises ``CorruptArchiveError``, as does a member that will not inflate or does not match its
+    CRC-32 and size; a zip cut short (a download stopped), ``TruncatedFileError``; no member matching, or a member after
+    it under *alone*, ``UnknownLayoutError``; a member compressed by a method other than storing and deflating, or a
+    zip64 member (past 4 GiB), ``ReadError``; and a name that is not the UTF-8 its flag states, ``EncodingError``. A
+    *member* that is no compiled pattern of ``str`` raises ``LayoutError`` at the call, before a chunk is read.
+    """
+    _check_member(member, "stream_zip")
+    return _Streamed(member, alone=alone, nested=nested).inflated(chunks)
+
+
+def _check_member(member: object, what: str) -> None:
+    """Refuse a *member* that is no compiled pattern of ``str``, the only thing a zip member's name is matched by."""
+    if not isinstance(member, re.Pattern) or not isinstance(member.pattern, str):
+        msg = f"{what} reads the member whose whole name fullmatches a compiled pattern of str, not {member!r}"
+        raise LayoutError(msg)
 
 
 @dataclasses.dataclass(frozen=True)

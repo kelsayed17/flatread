@@ -109,13 +109,10 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 ## What `next` still lacks before 7.x goes
 
 An audit of every 7.x reader class, switch and hook against `next`'s stages (2026-11-27) found more than the four
-ports above. 7.x cannot be deleted until each of these has a `next` stage or option, or is consciously dropped:
-
-1. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
-   forward-only stream, a change to the reader's input of its own.
-2. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
-   live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
-   `Column` is part of `next`'s protocols, so it stays public.
+ports above. Each has since had a `next` stage or option, or been consciously dropped (both listed below), but one:
+**the helpers**. `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers (`StreamedZip`'s
+forward reader among them) and `Column` live in 7.x's modules, and `next` imports them from there. Deleting 7.x means
+moving them, not deleting them; `Column` is part of `next`'s protocols, so it stays public.
 
 Done since the audit, on `claude/flatread-next-markers`: a float field of NaN and the infinities (the `NonFinite`
 marker, for `_non_finite`), a zip's member count (`Zip(members=)`, for `ZippedFile._members`), a forward-filled field
@@ -141,6 +138,11 @@ minus_inf="-INF")`, for `SdmxCsv._check`: each of the file's words read as its v
 infinity refused, natively and in polars; `+INF`, which 7.x took, is refused), and a data set's series
 (`Sdmx(rows="series")`, for `SdmxSeries`: a row a series, its attributes and, by the `Annotation` marker, for
 `_described`, its annotations' texts, in the struct's order).
+
+On `claude/flatread-next-stream-zip`: one member of a zip too large to hold, read as its download arrives
+(`stream_zip(chunks, member=, alone=, nested=)`, for `StreamedZip`). It is a function beside the reader, not a source:
+a reader would have to take an async, forward-only stream, and its finders need the whole table (a trailer is at its
+end), so the function yields the member's bytes for a reader of the member, or of its blocks of whole lines.
 
 Dropped by design: a field carried before its table is read long (a `Carried` field under a `Long` that drops cells
 or runs key by key, where 7.x filled the wide table first), which no known reader combines and `next`

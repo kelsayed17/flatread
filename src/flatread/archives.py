@@ -18,6 +18,7 @@ lists.
 
 import codecs
 import collections
+import dataclasses
 import io
 import lzma
 import re
@@ -25,7 +26,7 @@ import struct
 import typing
 import zipfile
 import zlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from typing import IO, Final
 
 import msgspec
@@ -337,7 +338,7 @@ _INFLATE_STEP: Final = 1 << 20
 class _Forward:
     """A zip arriving as chunks, read forward only: exact reads, a peek, and a member's bytes as they arrive."""
 
-    def __init__(self, chunks: AsyncIterator[bytes]) -> None:
+    def __init__(self, chunks: AsyncIterable[bytes]) -> None:
         self._chunks = aiter(chunks)
         self._buffer = bytearray()
 
@@ -377,15 +378,15 @@ class _Forward:
             size -= len(data)
             yield data
 
-    async def inflated(self) -> AsyncIterator[bytes]:
-        """Yield a deflated member's text as it inflates, up to the member's end; what follows stays unread."""
+    async def inflated(self, name: str) -> AsyncIterator[bytes]:
+        """Yield the deflated member *name*'s text as it inflates, up to its end; what follows stays unread."""
         inflate = zlib.decompressobj(-zlib.MAX_WBITS)
         while not inflate.eof:
             data = inflate.unconsumed_tail or await self._arrived()
             try:
                 text = inflate.decompress(data, _INFLATE_STEP)
             except zlib.error as e:
-                msg = f"the zip's member will not inflate: {e}"
+                msg = f"the zip's {name!r} will not inflate: {e}"
                 raise CorruptArchiveError(msg) from e
             if text:
                 yield text
@@ -445,8 +446,24 @@ class StreamedZip:
 
     async def inflated(self, chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
         """Yield the member's text as *chunks* arrive and it inflates, then check it; see the class."""
-        async for text in self._found(_Forward(chunks), first=True):
+        async for text in _Streamed(self._member, alone=self._alone, nested=self._nested).inflated(chunks):
             yield text
+
+
+@dataclasses.dataclass(frozen=True)
+class _Streamed:
+    """One member of a zip read forward as it arrives, as :class:`StreamedZip` and ``flatread.next.stream_zip`` read it.
+
+    *member* is the pattern its whole name fullmatches; *alone* and *nested* are :class:`StreamedZip`'s switches.
+    """
+
+    member: re.Pattern[str]
+    alone: bool
+    nested: bool
+
+    def inflated(self, chunks: AsyncIterable[bytes]) -> AsyncIterator[bytes]:
+        """Return the member's text, yielded as *chunks* arrive and it inflates, then checked."""
+        return self._found(_Forward(chunks), first=True)
 
     async def _found(self, archive: _Forward, *, first: bool, inside: bool = False) -> AsyncIterator[bytes]:
         """Yield the member's text from *archive*, read from its first local header (or a later one, not *first*).
@@ -458,15 +475,15 @@ class StreamedZip:
                 raise self._no_member(header, first=first)
             first = False
             name, method, crc, size, inflated_size, described = await archive.local_header()
-            if self._nested and method == _STORED and name.endswith(".zip"):  # a zip stored in the zip
+            if self.nested and method == _STORED and name.endswith(".zip"):  # a zip stored in the zip
                 stored = _Counted(archive.stored(size))
                 async for text in self._unstored(stored, name, inside=inside):
                     yield text
                 check, length, inflated_size = stored.crc, stored.length, size
                 break
-            wanted = self._member.fullmatch(name) is not None
+            wanted = self.member.fullmatch(name) is not None
             # A member not asked for is skipped by its size as written, unless only its descriptor states it.
-            data = archive.inflated() if method == _DEFLATED and (wanted or described) else archive.stored(size)
+            data = archive.inflated(name) if method == _DEFLATED and (wanted or described) else archive.stored(size)
             check = length = 0
             async for text in data:
                 if wanted:
@@ -482,7 +499,7 @@ class StreamedZip:
         if (check, length) != (crc, inflated_size):
             msg = f"the zip's {name!r} does not match its CRC-32 and size: it is damaged"
             raise CorruptArchiveError(msg)
-        if self._alone and (after := await archive.peek(len(_CENTRAL_SIGNATURE))) != _CENTRAL_SIGNATURE:
+        if self.alone and (after := await archive.peek(len(_CENTRAL_SIGNATURE))) != _CENTRAL_SIGNATURE:
             if len(after) < len(_CENTRAL_SIGNATURE):
                 msg = "the zip was cut: it ends after its member"
                 raise TruncatedFileError(msg)
@@ -508,7 +525,7 @@ class StreamedZip:
             return CorruptArchiveError("the body is not a zip: it does not open with a local file header")
         if len(header) < len(_CENTRAL_SIGNATURE):
             return TruncatedFileError("the zip was cut: it ends after a member")
-        return UnknownLayoutError(f"the zip holds no member matching {self._member.pattern}")  # the central directory
+        return UnknownLayoutError(f"the zip holds no member matching {self.member.pattern}")  # the central directory
 
 
 class _Counted:
