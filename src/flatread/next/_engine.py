@@ -42,7 +42,21 @@ from flatread.core import (
     _typed,
 )
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, NonFinite, NumberText, Shape, Span
+from flatread.fields import (
+    AsWritten,
+    Carried,
+    Cell,
+    Flag,
+    Format,
+    Joined,
+    Label,
+    Link,
+    NonFinite,
+    Numbered,
+    NumberText,
+    Shape,
+    Span,
+)
 from flatread.next._model import Cleaner, ReadContext, Table
 
 __all__ = ["Engine"]
@@ -92,6 +106,12 @@ class Engine[RowT: msgspec.Struct]:
         for column in (part for field in own for part in _parts(field)):
             seen[column.label] = count = seen.get(column.label, -1) + 1
             self.columns.append(column._replace(label=f"{column.label}{_NUL}{count}") if count else column)
+        #: The fields marked ``Numbered()``, which no cell holds: each row's number, as its marker counts it.
+        self.numbered: dict[str, Numbered] = {
+            field.name: marker for field in fields if (marker := _marker(_metadata(field.type), Numbered)) is not None
+        }
+        #: The columns a file's cells hold: every field's but a numbered one's, which the engine fills itself.
+        self.held = [column for column in self.columns if column.field not in self.numbered]
         laid = {column.field: column.label for column in self.columns}
         # Each field's own column, under its label as laid out; a Joined one's two cells are joined into its value.
         self._own = [column._replace(label=laid[column.field]) for column in own]
@@ -133,13 +153,21 @@ class Engine[RowT: msgspec.Struct]:
         seconds = {_second(column.field) for column in self._joined if column.field in self._required}
         self.required = frozenset(self._required) | seconds
         self._metas = {field.name: _metas(field.type) for field in fields}
+        for name, metas in self._metas.items():
+            for pattern in (meta.pattern for meta in metas if meta.pattern is not None):
+                try:  # polars' regex engine, which checks it on every read, has no look-around and no \Z
+                    pl.Series([""]).str.contains(pattern)
+                except pl.exceptions.PolarsError as e:
+                    reason = str(e).partition("\nThis error occurred")[0]
+                    msg = f"the field {name!r}'s pattern {pattern!r} is no regex polars compiles: {reason}"
+                    raise LayoutError(msg) from e
         self.dtypes = {
             column.field: _DTYPES.get(column.scalar) or _temporal(column.scalar, column.written) for column in self._own
         }
 
     def frame(self, table: Table, read: ReadContext, cleaners: Sequence[Cleaner] = ()) -> pl.DataFrame:
         """Return *table* typed as the row's fields, with what *read* states on every row, checked; or raise."""
-        expected = [column.label for column in self.columns if column.field not in read.stated]
+        expected = [column.label for column in self.held if column.field not in read.stated]
         if table.cells.columns != expected:
             msg = f"the header {[_shown(c) for c in table.cells.columns]} is not {[_shown(c) for c in expected]}"
             raise UnknownLayoutError(msg)
@@ -158,6 +186,8 @@ class Engine[RowT: msgspec.Struct]:
                 typed.append(fused[column.field])
             elif column.label in table.cells.columns:
                 typed.append(self._typed(column, table, cleaners, numbers))
+            elif (marker := self.numbered.get(column.field)) is not None:
+                typed.append(_numbered(marker, numbers).alias(column.field))
             else:  # a field the file states once, for every row (a trailer's stamp, a sheet's Cell)
                 if (cell := read.cells.get(column.field)) is not None:  # typed by its kind, as its column's cell
                     value = self._typed(column, cell, cleaners, cell.numbers)
@@ -424,9 +454,11 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
     whose address is no cell as Excel names one, a ``NonFinite`` field that is no float, a ``NumberText`` one that is
-    no number, or a carried ``Cell``.
+    no number, a carried ``Cell``, or a ``Numbered`` field that is no int or takes another marker.
     """
     metadata = _metadata(field.type)
+    if (numbered := _marker(metadata, Numbered)) is not None:
+        _check_numbered(field, numbered, metadata)
     cell = _marker(metadata, Cell)
     joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
@@ -465,6 +497,48 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     )
     _check_markers(column)
     return column
+
+
+#: The markers a field's cells are read by, of which a numbered field, holding no cell, takes none.
+_CELL_MARKERS: typing.Final = (
+    AsWritten,
+    Carried,
+    Cell,
+    Flag,
+    Format,
+    Joined,
+    Label,
+    Link,
+    NonFinite,
+    NumberText,
+    Shape,
+    Span,
+)
+
+
+def _check_numbered(field: msgspec.structs.FieldInfo, numbered: Numbered, metadata: tuple[object, ...]) -> None:
+    """Raise ``LayoutError`` for a ``Numbered`` field that is no int, takes a cell's marker, or is counted wrong."""
+    if numbered.of not in ("file", "table"):
+        msg = f"the field {field.name!r} is numbered by the file or the table, not {numbered.of!r}"
+        raise LayoutError(msg)
+    if numbered.of == "file" and numbered.start != 1:
+        msg = (
+            f"the field {field.name!r} is numbered by the file, which numbers its rows itself, from no {numbered.start}"
+        )
+        raise LayoutError(msg)
+    if _bare(field.type) is not int:
+        msg = f"the field {field.name!r} is Numbered, so it is an int, each row's number, not {_bare(field.type)!r}"
+        raise LayoutError(msg)
+    if others := [type(meta).__name__ for meta in metadata if isinstance(meta, _CELL_MARKERS)]:
+        msg = f"the field {field.name!r} is Numbered, so no cell holds it and it takes no {others[0]}"
+        raise LayoutError(msg)
+
+
+def _numbered(marker: Numbered, numbers: pl.Series) -> pl.Series:
+    """Return each row's number as *marker* counts it, from the table's *numbers*: the file's, or its place there."""
+    if marker.of == "file":
+        return numbers.cast(pl.Int64)
+    return numbers.rank("dense").cast(pl.Int64) + (marker.start - 1)
 
 
 def _metadata(annotation: object) -> tuple[object, ...]:

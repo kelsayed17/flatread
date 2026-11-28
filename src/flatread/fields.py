@@ -9,12 +9,12 @@ format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-w
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
 from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
 :class:`NonFinite`, a sheet's number field whose cells may be stored as text, :class:`NumberText`, and a group's label
-written on its first row alone, :class:`Carried`. msgspec ignores the metadata: the struct's JSON keys stay its field
-names.
+written on its first row alone, :class:`Carried`; a field no cell holds, each row's number, :class:`Numbered`. msgspec
+ignores the metadata: the struct's JSON keys stay its field names.
 """
 
 import dataclasses
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 __all__ = [
     "AsWritten",
@@ -27,6 +27,7 @@ __all__ = [
     "Link",
     "NonFinite",
     "NumberText",
+    "Numbered",
     "Shape",
     "Span",
 ]
@@ -76,6 +77,21 @@ class Carried:
     is, unless it admits ``None``. A ``Cell`` field, one cell for every row, carries nothing: it raises
     ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
     """
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class Numbered:
+    """A field no cell holds, each row's number (``flatread.next``'s readers): ``Annotated[int, Numbered(of="file")]``.
+
+    *of* ``"file"`` is the row's number in the file, as an error names it: its line in a text file (a row's first,
+    where a quoted cell runs over several), its row in a sheet (7.x's ``_numbered``). *of* ``"table"`` is its place
+    among the table's rows, the first *start*. A long table's rows read from one row of the file share its number and
+    its place. The field is an ``int`` and takes no other marker, and a *start* is a table's; otherwise the reader
+    raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    """
+
+    of: Literal["file", "table"]
+    start: int = 1
 
 
 class Label(NamedTuple):

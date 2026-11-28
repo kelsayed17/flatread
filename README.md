@@ -198,12 +198,12 @@ A row number is the row as the file numbers it: its line in a text file (the hea
 A reader has two outputs, `reader.frame(body)` and `reader.rows(body)`, and nothing else public. Its stages and the
 field markers are all `flatread.next`'s names (`Label`, `Format`, `AsWritten`, ...; the markers are defined in
 `flatread.fields`, where 7.x imports them from), so one import builds a reader. A field marked `AsWritten()` keeps
-every cell exactly as the file writes it, and a text field's pattern is msgspec's own `Meta(pattern=...)`, which every
-read checks, as msgspec does decoding the same struct, in place of 7.x's `Shape`. `shape=` and `cells=` each take one
-stage or a sequence, in order (`shape=[Numbered("row", of="file"), Long(keys=...)]`). A stage of a format's own
-implements one of the protocols in `flatread.next.extend` (`Source`, `Parser`, `TableFinder`, `HeaderRule`, `Shaper`,
-`Cleaner`, `Records`), handed the read's `ReadContext`; one built on another reader reads it through
-`frame_and_context(reader, body)`.
+every cell exactly as the file writes it; a field marked `Numbered(of="file")` holds no cell, each row its number in
+the file (`of="table"`, its place in the table). A text field's pattern is msgspec's own `Meta(pattern=...)`, which
+every read checks, in place of 7.x's `Shape`: searched, as msgspec searches it (anchor it, `^...$`, to match the whole
+cell), by polars' regex engine, which has no look-around. A stage of a format's own implements one of the protocols in
+`flatread.next.extend` (`Source`, `Parser`, `TableFinder`, `HeaderRule`, `Shaper`, `Cleaner`, `Records`), handed the
+read's `ReadContext`; one built on another reader reads it through `frame_and_context(reader, body)`.
 
 ## Install
 

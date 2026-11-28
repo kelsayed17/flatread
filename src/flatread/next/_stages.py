@@ -60,7 +60,6 @@ __all__ = [
     "Layout",
     "Long",
     "Noted",
-    "Numbered",
     "Observations",
     "Padded",
     "Pdf",
@@ -460,8 +459,10 @@ class Sheet:
     text_numbers: bool = False
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
     every: bool = False
-    #: The workbook a read sheet by sheet opened once (:meth:`each`), which each of its sheets' parts reads from.
+    #: The workbook a read sheet by sheet opened once (:meth:`each`), which each of its sheets' parts reads from, and
+    #: the body it opened it from: a part handed any other body opens that one, bounded, as a sheet of its own does.
     _book: typing.Any = dataclasses.field(default=None, init=False, repr=False, compare=False)
+    _from: bytes | None = dataclasses.field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.blank_rows not in ("refuse", "drop", "keep"):
@@ -497,9 +498,14 @@ class Sheet:
         for match in matched:
             part = dataclasses.replace(self, sheet=match.string, every=False)
             object.__setattr__(part, "_book", book)  # opened once, as 7.x's EverySheet opens it, each sheet bounded
+            object.__setattr__(part, "_from", body)
             yield match, part
             if isinstance(book, _BoundedXlsx):  # the sheet is read: its text kept for its scans is not needed again
                 book.forget()
+
+    def _shared(self, body: bytes) -> typing.Any:  # noqa: ANN401 (fastexcel's workbook, or xlrd's)
+        """Return the workbook :meth:`each` opened for this part, where *body* is the one it opened; else ``None``."""
+        return self._book if self._book is not None and (body is self._from or body == self._from) else None
 
     def _name(self, names: Sequence[str]) -> str:
         """Return the name of the sheet read, of the workbook's sheets *names* in order, or raise for none."""
@@ -537,7 +543,7 @@ class Sheet:
         from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
         from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
 
-        workbook = _workbook(body) if self._book is None else self._book
+        workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
         name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):
             with _loading(f"the workbook's {name!r} sheet will not load"):
@@ -584,7 +590,7 @@ class Sheet:
         body = stream.read()
         if _biff(body):
             return self._biff_grid(body, read)
-        workbook = _workbook(body) if self._book is None else self._book
+        workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
         name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
             with _loading(f"the workbook's {name!r} sheet will not load"):
@@ -681,7 +687,7 @@ class Sheet:
 
         from flatread.sheets import _biff_book, _biff_text  # noqa: PLC0415
 
-        book = _biff_book(body) if self._book is None else self._book
+        book = _biff_book(body) if (shared := self._shared(body)) is None else shared
         sheet = book.sheet_by_name(self._name(book.sheet_names()))
         empty = {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}
         first = next((at for at in range(sheet.ncols) if set(sheet.col_types(at)) - empty), sheet.ncols)
@@ -1793,61 +1799,6 @@ def _laid_empty(read: ReadContext) -> Table:
 
 
 # --- Shapes ---
-
-
-@dataclasses.dataclass(frozen=True)
-class Numbered:
-    """A field no cell holds, each row's place in the table (from *start*), set beside the table's own columns.
-
-    *of* ``"file"`` numbers each row as the file does, as an error names it: its line in a text file (a row's first,
-    where a quoted cell runs over several), its row in a sheet. The column takes the field's place among the struct's
-    columns, so the table's columns stay in the struct's order; a column no field labels stays after them, as written
-    (a long table's keys, for a :class:`Long` after it: ``shape=[Numbered("row", of="file"), Long(keys=...)]``). A
-    *start* other than 1 with ``of="file"`` raises ``LayoutError``: the file numbers its rows itself.
-    """
-
-    field: str
-    start: int = 1
-    of: typing.Literal["table", "file"] = "table"
-
-    def __post_init__(self) -> None:
-        if self.of not in ("table", "file"):
-            msg = f"a row is numbered by its place in the table or in the file, not {self.of!r}"
-            raise LayoutError(msg)
-        if self.of == "file" and self.start != 1:
-            msg = f"a row numbered by the file is its own number there, which starts at no {self.start}"
-            raise LayoutError(msg)
-
-    def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* with the field's column of row places."""
-        labels = [column.label for column in columns if column.field not in read.stated]
-        named = [column for column in columns if column.field == self.field]
-        if not named:
-            msg = f"the numbered field {self.field!r} is no field of the row"
-            raise LayoutError(msg)
-        label = named[0].label
-        if label in table.cells.columns:
-            msg = f"the numbered field {self.field!r} is a column of the table too: {label!r}"
-            raise LayoutError(msg)
-        height = table.cells.height
-        places = (
-            table.numbers.cast(pl.Int64)
-            if self.of == "file"
-            else pl.int_range(self.start, self.start + height, dtype=pl.Int64, eager=True)
-        )
-        given = (
-            places.cast(pl.String),
-            pl.repeat("number", height, dtype=pl.String, eager=True),
-            places.cast(pl.Float64),
-            pl.repeat(None, height, dtype=pl.Datetime("us"), eager=True),
-        )
-        order = [name for name in labels if name in {*table.cells.columns, label}]
-        order += [name for name in table.cells.columns if name not in order]  # a long table's keys: a stray is refused
-        frames = [
-            None if frame is None else frame.with_columns(column.alias(label)).select(order)
-            for frame, column in zip(table.frames(), given, strict=True)
-        ]
-        return table.with_frames(frames, table.numbers)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

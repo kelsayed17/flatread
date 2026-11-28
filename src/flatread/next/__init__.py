@@ -7,22 +7,36 @@ too, beside the stages that read them (defined in :mod:`flatread.fields`); a rea
 :mod:`flatread.errors`, and the protocols for a stage of a format's own in :mod:`flatread.next.extend`.
 
 * field markers: :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`, :class:`Joined`, :class:`Span`,
-  :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`, :class:`Carried`; a text field's pattern is
+  :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`, :class:`Carried`, :class:`Numbered` (a
+  field no cell holds, each row's number); a text field's pattern is
   msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape`` marker, still read, is not exported);
 * sources: :class:`Zip`, :class:`Transcoded`;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
-  :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`,
-  :class:`XmlRecords`;
+  :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`, :class:`XmlRecords`, and
+  :class:`Derived` (a file another reader reads first);
 * table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
   :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`;
   a finder's header rule: :class:`Headers`, :class:`Named`;
-* shapes: :class:`Long`, :class:`Keyed`, :class:`Numbered`, :class:`Observations`, :class:`Derived`;
+* shapes: :class:`Long`, :class:`Keyed`, :class:`Observations`;
 * cleaners: :class:`Padded`, :class:`Thousands`.
 
 Not yet stable: this module's names may change in any 0.x release.
 """
 
-from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
+from flatread.fields import (
+    AsWritten,
+    Carried,
+    Cell,
+    Flag,
+    Format,
+    Joined,
+    Label,
+    Link,
+    NonFinite,
+    Numbered,
+    NumberText,
+    Span,
+)
 from flatread.next._headers import Headers, Named
 from flatread.next._markup import Xml, XmlRecords
 from flatread.next._pages import Html, HtmlRecords
@@ -41,7 +55,6 @@ from flatread.next._stages import (
     Layout,
     Long,
     Noted,
-    Numbered,
     Observations,
     Padded,
     Pdf,
