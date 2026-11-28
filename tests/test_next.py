@@ -3300,3 +3300,65 @@ class TestNumberedByTheFile:
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             build()
+
+
+class TestAZipOfItsCountOfMembers:
+    """``Zip(member=..., members=n)``: a zip holding *n* members alone, as 7.x's ``_members`` fixes it."""
+
+    @staticmethod
+    def _zip(**members: bytes) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            for name, data in members.items():
+                archive.writestr(name, data)
+        return out.getvalue()
+
+    _ONE = re.compile(r"x\.csv")
+
+    def test_a_zip_of_another_count_raises_naming_its_members(self) -> None:
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(self._ONE, members=2))
+        assert reader.rows(self._zip(**{"x.csv": b"Name\na\n", "readme.txt": b"notes"})) == [_WhereName("a")]
+        with pytest.raises(UnknownLayoutError, match=r"^the zip holds \['x\.csv'\], not 2 members$"):
+            reader.rows(self._zip(**{"x.csv": b"Name\na\n"}))
+
+    def test_a_bare_body_is_no_zip_so_no_count(self) -> None:
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(self._ONE, bare=True, members=1))
+        assert reader.rows(b"Name\na\n") == [_WhereName("a")]
+        assert reader.rows(self._zip(**{"x.csv": b"Name\nb\n"})) == [_WhereName("b")]
+        with pytest.raises(UnknownLayoutError, match=r"not 1 members"):
+            reader.rows(self._zip(**{"x.csv": b"Name\nc\n", "y.csv": b"Name\nd\n"}))
+
+    @pytest.mark.parametrize(
+        "members",
+        [{"x.csv": b"Name\na\n"}, {"x.csv": b"Name\na\n", "y.csv": b"Name\nb\n"}, {"y.csv": b"Name\nb\n"}],
+        ids=["one", "two", "none matching"],
+    )
+    @pytest.mark.parametrize("bare", [False, True])
+    def test_a_zip_reads_or_raises_as_7x_zipped_file_does(self, members: dict[str, bytes], *, bare: bool) -> None:
+        from flatread.archives import ZippedFile, ZippedOrBare  # noqa: PLC0415 (the 7.x readers it replaces)
+        from flatread.delimited import CsvFile  # noqa: PLC0415
+
+        class Zipped(ZippedFile[_WhereName], CsvFile[_WhereName]):
+            _member = TestAZipOfItsCountOfMembers._ONE
+            _members = 1
+
+        class OrBare(ZippedOrBare[_WhereName], CsvFile[_WhereName]):
+            _member = TestAZipOfItsCountOfMembers._ONE
+            _members = 1
+
+        body = self._zip(**members)
+
+        def outcome(read: typing.Callable[[bytes], list[_WhereName]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        seven = (OrBare if bare else Zipped)(_WhereName)
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(self._ONE, bare=bare, members=1))
+        assert outcome(reader.rows) == outcome(seven.rows)
+
+    @pytest.mark.parametrize("members", [0, -1])
+    def test_a_count_of_no_member_is_refused_when_built(self, members: int) -> None:
+        with pytest.raises(LayoutError, match=f"^a zip holding its member holds one member or more, not {members}$"):
+            fr.Zip(self._ONE, members=members)

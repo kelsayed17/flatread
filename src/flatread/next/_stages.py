@@ -119,16 +119,23 @@ class Zip:
     """The body is a zip; the file is its one member whose whole name fullmatches *member*, read as it inflates.
 
     A zip :mod:`flatread.archives` refuses (a name listed twice, a member that will not inflate or that inflates past
-    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``.
+    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
+    as does a zip of another count of members than *members*, where the format fixes it (``None`` takes any number).
     The member's name is noted on the read (``read.member``).
 
     With *bare*, a file published zipped or not: a body that is no zip, or a zip with no member matching (a workbook is
-    a zip of its parts), is the file itself, read whole; a zip :mod:`zipfile` opens only to fail on raises
-    ``CorruptArchiveError``.
+    a zip of its parts), is the file itself, read whole, whatever it holds; a zip :mod:`zipfile` opens only to fail on
+    raises ``CorruptArchiveError``.
     """
 
     member: re.Pattern[str]
     bare: bool = False
+    members: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.members is not None and self.members < 1:
+            msg = f"a zip holding its member holds one member or more, not {self.members}"
+            raise LayoutError(msg)
 
     @contextlib.contextmanager
     def open(self, body: bytes, read: ReadContext) -> Generator[Stream]:
@@ -136,7 +143,7 @@ class Zip:
         if self.bare and not self._zipped(body):
             yield io.BytesIO(body)
             return
-        with _unzipped(body, None) as archive:
+        with _unzipped(body, self.members) as archive:
             names = archive.namelist()
             found = [name for name in names if self.member.fullmatch(name)]
             if len(found) != 1:

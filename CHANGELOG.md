@@ -42,6 +42,10 @@ when the reader is built.
 in a text file (a row's first, where a quoted cell runs over several), its row in a sheet. `of="table"`, each row's place
 in the table from `start`, stays the default; a `start` other than 1 with `of="file"` raises `LayoutError`.
 
+`flatread.next`'s `Zip` takes `members`, the count of members the zip holds where the format fixes it, as 7.x's
+`ZippedFile._members` does: a zip of another count raises `UnknownLayoutError`, naming its members. Under `bare=True`
+a body that is no zip, or a zip with no member matching, is the file itself, whatever it holds.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
