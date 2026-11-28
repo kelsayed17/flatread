@@ -109,6 +109,12 @@ sheet-wide switch. On a field that is no int or float, or under a format other t
 cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a field's text by the format's own
 `_value`, or as fastexcel coerced it; `flatread.next` reads it strictly, as `text_numbers` does.
 
+`flatread.next`'s `Long` reads a value cell that is one of the reader's words for no value as empty, as 7.x's
+`LongFile` does (it typed the wide table first): under `empty_cells="drop"` it is no row (EIA's dashes), where it was a
+row whose value is `None`, and so refused where the value field admits no `None`. A word is matched as written, as
+`Cut` matches one, so a padded word that only a `Padded()` cleaner strips is still a row of no value, where 7.x's
+`PaddedCsv` dropped it.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

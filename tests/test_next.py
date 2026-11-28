@@ -1750,6 +1750,25 @@ class TestLong:
         reader = fr.Reader(row, fr.Csv(), table=fr.Cut(), shape=long)
         assert reader.rows(body) == self._old(row, long.keys, switches).rows(body)
 
+    @pytest.mark.parametrize("empty_cells", ["keep", "drop"])
+    def test_a_value_cell_that_is_a_word_for_none_is_empty_as_long_file_reads_it(
+        self, empty_cells: Literal["keep", "drop"]
+    ) -> None:
+        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.layout import LongFile  # noqa: PLC0415
+
+        class Seven(LongFile[TestLong.One], CsvFile[TestLong.One]):
+            _keys = re.compile(r"\d{4}")
+            _empty_cells = empty_cells
+
+        body = b"Name,2001,2002\na,1,NA\nb,NA,\n"
+        long = fr.Long(keys=self._YEAR, empty_cells=empty_cells)
+        reader = fr.Reader(self.One, fr.Csv(), shape=long, null_values=["NA"])
+        one = self.One
+        kept = [one("a", 2001, 1.0), one("a", 2002, None), one("b", 2001, None), one("b", 2002, None)]
+        expected = kept if empty_cells == "keep" else kept[:1]
+        assert reader.rows(body) == Seven(self.One, null_values=["NA"]).rows(body) == expected
+
     def test_a_key_written_twice_is_two_keys_by_their_place_where_headings_repeat(self) -> None:
         long = fr.Long(keys=re.compile(r"(?P<year>\d{4})"), key_count=2, repeats=True)
         rows = fr.Reader(self.Placed, fr.Csv(), shape=long).rows(b"Name,2001,2001\na,1,2\n")

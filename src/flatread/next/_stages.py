@@ -1813,11 +1813,11 @@ class Long:
     value each take the text of the group named for it (an empty one no text, where the field admits none). A heading
     with no text heads a spacer, a column holding nothing, where *spacers* is set; no two headings give one key, and
     none is written twice, unless *repeats*: then a key field no group names is its heading's place among the keys,
-    from 1. An empty value cell is a row whose value is ``None`` (*empty_cells* ``"keep"``), or no row (``"drop"``).
-    Rows come record by record, a record's keys in header order, or key by key (*by_key*: a series' rows together,
-    in the table's order); a table of a header and no rows is refused where
-    *needs_rows* is set, though the reader takes a table of none (one of rows with no value is still an answer). A
-    sheet's cells keep their kinds.
+    from 1. An empty value cell, blank or one of the reader's words for no value, is a row whose value is ``None``
+    (*empty_cells* ``"keep"``), or no row (``"drop"``). Rows come record by record, a record's keys in header order,
+    or key by key (*by_key*: a series' rows together, in the table's order); a table of a header and no rows is
+    refused where *needs_rows* is set, though the reader takes a table of none (one of rows with no value is still an
+    answer). A sheet's cells keep their kinds.
     """
 
     keys: re.Pattern[str]
@@ -1899,6 +1899,7 @@ class Long:
             texts=texts,
             keys=key_columns,
             value=value_column,
+            nulls=read.null_values,
         )
 
     def _record_places(
@@ -1953,8 +1954,12 @@ class Long:
         texts: Sequence[tuple[str | None, ...]],
         keys: Sequence[Column],
         value: Column,
+        nulls: Collection[str],
     ) -> Table:
-        """Return *table*'s cells under the *keyed* columns read long, a row per cell, record by record."""
+        """Return *table*'s cells under the *keyed* columns read long, a row per cell, record by record.
+
+        A value cell blank or one of *nulls*, the reader's words for no value, is empty.
+        """
         by_label = {label: name for name, label in record} | dict(besides)
         index = [by_label[column.label] for column in fields if column.label in by_label]
         lacked = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
@@ -2000,8 +2005,9 @@ class Long:
         if frames[1] is not None:  # a key is text, whatever kind its column's cells are
             frames[1] = frames[1].with_columns(pl.lit("text").alias(key.label) for key in keys)
         keep = pl.repeat(True, cells.height, dtype=pl.Boolean, eager=True)  # noqa: FBT003 (a mask's value)
-        if self.empty_cells == "drop":
-            keep = cells[value.label].str.strip_chars().fill_null("") != ""
+        if self.empty_cells == "drop":  # a word for no value as written, as Cut reads one
+            text = cells[value.label]
+            keep = (text.str.strip_chars().fill_null("") != "") & ~text.is_in(list(nulls))
         numbers = table.numbers.gather(cells.filter(keep)["_row"]) if keyed else table.numbers.clear()
         table = dataclasses.replace(table, written=frozenset(key.label for key in keys))
         frames = [None if f is None else f.filter(keep).drop("_row", strict=False) for f in frames]
