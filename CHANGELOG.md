@@ -8,6 +8,11 @@ in the README, under "Versions".
 
 `flatread.next` reads fixed-width text (`Fixed`), as 7.x's `FixedWidthFile` does: each field's cell at its `Span`.
 
+`flatread.next` reads the `Joined` marker, as 7.x does: a date written across two columns, the field's own and the
+one `Joined` names, its two cells joined by the separator and read as one text by its `Format` (a sheet's number cell
+as its text). Both cells hold a value or neither; one alone raises `ReadError`. A header rule and a found table find
+the second column by its label, and a header lacking the field lacks both columns.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

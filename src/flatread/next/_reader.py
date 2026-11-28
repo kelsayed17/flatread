@@ -96,7 +96,7 @@ class Reader[RowT: msgspec.Struct]:
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
         # refused. Its every field is a plain one, as a column's kind then says all its cells are: a text column of a
-        # date's or a flag's is the grid's to read. A CSV's grid is native and as fast (Csv.grid).
+        # date's, a flag's or a Joined field's is the grid's to read. A CSV's grid is native and as fast (Csv.grid).
         direct = (
             isinstance(format, Sheet)
             and all(_plain(column) for column in self._engine.columns)
@@ -105,6 +105,7 @@ class Reader[RowT: msgspec.Struct]:
             and shape is None
             and not cells
             and not self._engine.as_written
+            and not self._engine.texts
         )
         self._typed = (
             {column.label: _PARSED.get(column.scalar, pl.String) for column in self._engine.columns} if direct else None

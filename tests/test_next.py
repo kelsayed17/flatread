@@ -742,9 +742,6 @@ def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_wh
     class Keyworded(msgspec.Struct, frozen=True, kw_only=True):
         a: str
 
-    class Joins(msgspec.Struct, frozen=True):
-        a: Annotated[str, Joined("a")]
-
     class Addressed(msgspec.Struct, frozen=True):
         a: Annotated[str, At("A1")]
 
@@ -759,7 +756,6 @@ def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_wh
 
     for row, words in [
         (Keyworded, "keyword-only"),
-        (Joins, "Joined"),
         (Addressed, "Cell"),
         (Aliased, "alternatives"),
         (Mixed, "the field 'a'"),
@@ -2785,3 +2781,144 @@ def test_a_fixed_width_layout_out_of_place_is_refused_when_built() -> None:
 def test_a_span_is_refused_when_built_under_any_format_but_fixed() -> None:
     with pytest.raises(LayoutError, match=r"the fields \['symbol', .*\] name a Span, .* which only Fixed reads"):
         fr.Reader(_Spanned, fr.Csv())
+
+
+class TestAJoinedField:
+    """A date written across two columns (``Joined``), its two cells read as one text by its Format, as 7.x reads it."""
+
+    class Indexed(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        month: Annotated[dt.date | None, Label("Index Month"), Joined("Index Year"), Format("%B %Y")]
+        value: Annotated[float | None, Label("Value")] = None
+
+    class Quarterly(msgspec.Struct, frozen=True, gc=False):
+        quarter: Annotated[dt.date, Label("YEAR"), Joined("QUARTER", separator=":"), Format("%Y:%q")]
+        value: Annotated[float, Label("V")]
+
+    def test_a_csv_s_two_cells_are_one_date_and_two_empty_ones_none(self) -> None:
+        body = b"Name,Index Month,Index Year,Value\na,January,2022,1.5\nb,,,2\n"
+        assert fr.Reader(self.Indexed, fr.Csv()).rows(body) == [
+            self.Indexed("a", dt.date(2022, 1, 1), 1.5),
+            self.Indexed("b", None, 2.0),
+        ]
+
+    def test_a_custom_separator_joins_the_cells(self) -> None:
+        assert fr.Reader(self.Quarterly, fr.Csv()).rows(b"YEAR,QUARTER,V\n2026,3,1\n") == [
+            self.Quarterly(dt.date(2026, 7, 1), 1.0)
+        ]
+
+    @pytest.mark.parametrize("row", [b"a,January,,1", b"a,,2022,1"], ids=["no second", "no first"])
+    def test_one_cell_without_the_other_is_refused_by_its_row(self, row: bytes) -> None:
+        with pytest.raises(
+            ReadError,
+            match=r"^row 2 holds one of the 'Index Month' and 'Index Year' cells, which write one value together: both",
+        ) as caught:
+            fr.Reader(self.Indexed, fr.Csv()).rows(b"Name,Index Month,Index Year,Value\n" + row + b"\n")
+        assert (caught.value.row, caught.value.label) == (2, "Index Month")
+
+    def test_a_required_joined_field_s_two_empty_cells_are_an_empty_cell(self) -> None:
+        with pytest.raises(ReadError, match=r"^the \['YEAR'\] columns have an empty cell"):
+            fr.Reader(self.Quarterly, fr.Csv()).rows(b"YEAR,QUARTER,V\n,,1\n")
+
+    def test_a_sheet_reads_each_cell_as_its_text_a_number_year_too(self) -> None:
+        header = ["Name", "Index Month", "Index Year", "Value"]
+        body = workbook({"S": [header, ["a", "March", 2022, 1.5], ["b", "May", "2023", 2]]})
+        assert fr.Reader(self.Indexed, fr.Sheet()).rows(body) == [
+            self.Indexed("a", dt.date(2022, 3, 1), 1.5),
+            self.Indexed("b", dt.date(2023, 5, 1), 2.0),
+        ]
+        with pytest.raises(ReadError, match=r"^the 'Index Month' cell 'March 2022.5' is not a date written %B %Y"):
+            fr.Reader(self.Indexed, fr.Sheet()).rows(workbook({"S": [header, ["a", "March", 2022.5, 1]]}))
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"Name,Index Month,Index Year,Value\na,January,2022,1.5\nb,,,2\n",
+            b"Name,Index Month,Index Year,Value\na,January,,1.5\n",
+            b"Name,Index Month,Index Year,Value\na,,2022,1.5\n",
+            b"Name,Index Month,Index Year,Value\na,Janvier,2022,1.5\n",
+            b"Name,Index Month,Index Year,Value\na, ,2022,1.5\n",
+            b"Name,Index Month,Index Year\na,May,2022\n",
+        ],
+    )
+    def test_a_csv_reads_or_raises_as_7x_csv_file_does(self, body: bytes) -> None:
+        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        def outcome(read: typing.Callable[[bytes], list[TestAJoinedField.Indexed]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        assert outcome(fr.Reader(self.Indexed, fr.Csv()).rows) == outcome(CsvFile(self.Indexed).rows)
+
+    @pytest.mark.parametrize(
+        "row",
+        [["a", "March", 2022], ["a", "March", "2022"], [None, None, None], ["a", "March", None], ["a", "March", True]],
+    )
+    def test_a_sheet_reads_or_raises_as_7x_sheet_file_does(self, row: list[Cell]) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Dated(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str | None, Label("Name")]
+            month: Annotated[dt.date | None, Label("Index Month"), Joined("Index Year"), Format("%B %Y")]
+
+        body = workbook({"S": [["Name", "Index Month", "Index Year"], row]})
+
+        def outcome(read: typing.Callable[[bytes], list[Dated]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        assert outcome(fr.Reader(Dated, fr.Sheet()).rows) == outcome(SheetFile(Dated, sheet="S").rows)
+
+    def test_a_header_rule_and_a_found_table_find_the_second_column_by_its_label(self) -> None:
+        named = fr.Reader(self.Indexed, fr.Csv(), table=fr.Header(header=fr.Named()))
+        assert named.rows(b"Index Year,Value,Index Month,Name\n2022,1,May,a\n") == [
+            self.Indexed("a", dt.date(2022, 5, 1), 1.0)
+        ]
+        found = fr.Reader(self.Indexed, fr.Csv(), table=fr.Found(key="name"))
+        assert found.rows(b"Title\nName,Index Year,Index Month\na,2022,May\n") == [
+            self.Indexed("a", dt.date(2022, 5, 1))
+        ]
+        published = fr.Reader(self.Indexed, fr.Csv(), table=fr.Header(header=fr.Headers(lacking=((), ("month",)))))
+        assert published.rows(b"Name,Value\na,1\n") == [self.Indexed("a", None, 1.0)]
+        with pytest.raises(UnknownLayoutError, match="is none of the file's"):
+            published.rows(b"Name,Index Year,Value\na,2022,1\n")
+
+    def test_a_header_read_by_name_names_a_required_field_s_second_column(self) -> None:
+        named = fr.Reader(self.Quarterly, fr.Csv(), table=fr.Header(header=fr.Named()))
+        with pytest.raises(UnknownLayoutError, match=r"lacks \['QUARTER'\], which every one names"):
+            named.rows(b"V,YEAR\n1,2026\n")
+
+    def test_a_long_table_keeps_it_with_the_record(self) -> None:
+        class Forecast(msgspec.Struct, frozen=True, gc=False):
+            survey: Annotated[dt.date, Label("YEAR"), Joined("QUARTER"), Format("%Y %q")]
+            horizon: int
+            value: float | None
+
+        long = fr.Long(keys=re.compile(r"RGDP(\d)"), key=lambda match: match[1])
+        assert fr.Reader(Forecast, fr.Csv(), shape=long).rows(b"YEAR,QUARTER,RGDP1,RGDP2\n2026,1,2.5,\n") == [
+            Forecast(dt.date(2026, 1, 1), 1, 2.5),
+            Forecast(dt.date(2026, 1, 1), 2, None),
+        ]
+
+    @pytest.mark.parametrize(
+        ("annotation", "words"),
+        [
+            (Annotated[dt.date, Joined("b")], "is Joined, so it is a date or time read by its Format, and has no Span"),
+            (Annotated[dt.date, Joined("b"), Format("%B %Y"), Span(0, 3)], "is Joined, so it is a date or time"),
+            (Annotated[dt.datetime, Joined("b")], "is Joined, so it is a date or time"),
+            (Annotated[str, Joined("b")], "is Joined, so it is a date or time"),
+            (Annotated[int, Joined("b"), Format("%Y")], "is no date or time, so it takes no Format"),
+        ],
+        ids=["no format", "a span", "a moment of no format", "text", "a number"],
+    )
+    @pytest.mark.parametrize("kind", [fr.Csv(), fr.Sheet()], ids=["csv", "sheet"])
+    def test_a_joined_field_that_is_no_date_read_by_its_format_is_refused_when_built(
+        self, annotation: object, words: str, kind: fr.Csv | fr.Sheet
+    ) -> None:
+        row = msgspec.defstruct("Row", [("a", annotation)], frozen=True)
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(row, kind)
