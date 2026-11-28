@@ -40,7 +40,8 @@ class ReadError(ValueError):
     """A body that is not the file its reader describes; the message names where it went wrong.
 
     Where a reader knows them, the error carries where as values too, each ``None`` where it does not: :attr:`row`,
-    the row its message names; :attr:`label`, the column's label; and :attr:`member`, the zip member read. A
+    the row its message names; :attr:`label`, the column's label; and :attr:`member`, the zip member read (or the sheet,
+    in a workbook read sheet by sheet). A
     :mod:`flatread.next` reader numbers a row as its file does (a text file's line, a sheet's row) and sets all three
     wherever its message names them; the other readers set ``row`` and ``label`` on a cell's error, numbering rows
     as their messages do.
@@ -55,7 +56,7 @@ class ReadError(ValueError):
         self.row = row
         #: The label of the column, where the error is one column's.
         self.label = label
-        #: The name of the zip member read, where the body was a zip's.
+        #: The name of the zip member read, where the body was a zip's; of the part read, where it was read in parts.
         self.member = member
 
 

@@ -8,14 +8,28 @@ written across two columns (a month's name and its year) names the second with :
 format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-width file's field gives
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
 from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
-:class:`NonFinite`, and a group's label written on its first row alone, :class:`Carried`. msgspec ignores the
-metadata: the struct's JSON keys stay its field names.
+:class:`NonFinite`, a sheet's number field whose cells may be stored as text, :class:`NumberText`, and a group's label
+written on its first row alone, :class:`Carried`. msgspec ignores the metadata: the struct's JSON keys stay its field
+names.
 """
 
 import dataclasses
 from typing import NamedTuple
 
-__all__ = ["AsWritten", "Carried", "Cell", "Flag", "Format", "Joined", "Label", "Link", "NonFinite", "Shape", "Span"]
+__all__ = [
+    "AsWritten",
+    "Carried",
+    "Cell",
+    "Flag",
+    "Format",
+    "Joined",
+    "Label",
+    "Link",
+    "NonFinite",
+    "NumberText",
+    "Shape",
+    "Span",
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -38,6 +52,18 @@ class NonFinite:
     Its text is read as polars reads a float: ``nan`` and ``inf`` or ``infinity`` in any case, signed or not, and a
     number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row. A
     field that is no float raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    """
+
+
+@dataclasses.dataclass(frozen=True)
+class NumberText:
+    """A number field whose cells a sheet may store as text (``flatread.next``'s readers): ``' 1.03'`` beside ``0.60``.
+
+    Each text cell is read as its text's number, strictly, as ``Sheet(text_numbers=True)`` reads every number field's:
+    an int's is digits after an optional ``-``, of 64 bits; a float's a decimal (``-1.03``, ``.5``; no exponent,
+    ``nan`` or ``inf``). Every other number field still refuses a text cell, as 7.x's ``_number_text`` set does. A
+    field that is no int or float, or one read by a format other than ``Sheet`` (only a sheet stores a cell's kind),
+    raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
     """
 
 

@@ -28,7 +28,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, Span
+from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
 from flatread.fixed import FixedWidthFile
@@ -3528,6 +3528,552 @@ class TestAZipOfParts:
         ids=["a group of no field", "a field the finder states", "bare", "transcoded"],
     )
     def test_a_source_the_reader_could_never_read_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
+
+
+class TestTheSheetRead:
+    """``Sheet(sheet=...)``: a sheet by its name, its place, a pattern or as the one, as 7.x's sheet readers find it."""
+
+    _TWO = workbook({"Data 2026": [["Name"], ["a"]], "Notes": [["Name"], ["b"]]})
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[_WhereName]], body: bytes) -> object:
+        try:
+            return read(body)
+        except ReadError as e:
+            return type(e)
+
+    def test_a_place_reads_the_sheet_there_and_the_first_as_found_sheet_does(self) -> None:
+        from flatread.sheets import FoundSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        found = fr.Reader(_WhereName, fr.Sheet(sheet=0), table=fr.Found(key="name"))
+        assert found.rows(self._TWO) == FoundSheet(_WhereName, key="name").rows(self._TWO) == [_WhereName("a")]
+        assert fr.Reader(_WhereName, fr.Sheet(sheet=1)).rows(self._TWO) == [_WhereName("b")]
+        with pytest.raises(
+            UnknownLayoutError, match=r"^the workbook holds the sheets \['Data 2026', 'Notes'\], not a sheet 2"
+        ):
+            fr.Reader(_WhereName, fr.Sheet(sheet=2)).rows(self._TWO)
+
+    @pytest.mark.parametrize("sheets", [["Data 2026"], ["Data 2026", "Notes"]], ids=["one", "two"])
+    def test_the_one_sheet_reads_or_raises_as_one_sheet_does(self, sheets: list[str]) -> None:
+        from flatread.sheets import OneSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = workbook({name: [["Name"], [name]] for name in sheets})
+        reader = fr.Reader(_WhereName, fr.Sheet())
+        assert self._outcome(reader.rows, body) == self._outcome(OneSheet(_WhereName).rows, body)
+        assert self._outcome(reader.rows, body) == (
+            [_WhereName("Data 2026")] if len(sheets) == 1 else UnknownLayoutError
+        )
+
+    @pytest.mark.parametrize(
+        ("pattern", "expected"),
+        [
+            (r"Data \d{4}", [_WhereName("a")]),
+            (r"Data", UnknownLayoutError),
+            (r".+", UnknownLayoutError),
+        ],
+        ids=["one", "none", "several"],
+    )
+    def test_a_pattern_reads_the_one_sheet_it_fullmatches_as_7x_reads_a_named_one(
+        self, pattern: str, expected: object
+    ) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        named = [name for name in ("Data 2026", "Notes") if re.fullmatch(pattern, name)]
+        seven = SheetFile(_WhereName, sheet=named[0] if len(named) == 1 else "Data")
+        reader = fr.Reader(_WhereName, fr.Sheet(sheet=re.compile(pattern)))
+        assert self._outcome(reader.rows, self._TWO) == self._outcome(seven.rows, self._TWO) == expected
+
+    def test_a_name_the_workbook_lacks_raises_as_7x_does(self) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        with pytest.raises(
+            UnknownLayoutError, match=r"^the workbook holds the sheets \['Data 2026', 'Notes'\], not 'X'$"
+        ):
+            fr.Reader(_WhereName, fr.Sheet(sheet="X")).rows(self._TWO)
+        assert self._outcome(SheetFile(_WhereName, sheet="X").rows, self._TWO) is UnknownLayoutError
+
+    @pytest.mark.parametrize("sheet", [-1, True], ids=["below 0", "a boolean"])
+    def test_a_place_below_the_first_is_refused_when_built(self, sheet: int) -> None:
+        with pytest.raises(LayoutError, match=rf"^a sheet's place in its workbook counts from 0, not {sheet}$"):
+            fr.Sheet(sheet=sheet)
+
+
+class TestAWorkbookOfParts:
+    """``Sheet(sheet=re.compile(...), every=True)``: a table a sheet a part, as 7.x's ``EverySheet`` reads one."""
+
+    class Yearly(msgspec.Struct, frozen=True, gc=False):
+        year: int
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int | None, Label("Count")]
+
+    class OfASheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Yearly` as one sheet's reader reads it in 7.x: the year is its name's."""
+
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int | None, Label("Count")]
+
+    _YEARS = re.compile(r"stats (?P<year>\d{4})")
+    _READER = fr.Reader(Yearly, fr.Sheet(sheet=_YEARS, every=True))
+
+    @classmethod
+    def _outcomes(cls, body: bytes, *, empty: bool = False) -> tuple[object, object]:
+        """Return what next's reader and 7.x's ``EverySheet`` read *body* as: its rows, or the error's type."""
+        from flatread.sheets import EverySheet, SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Each(SheetFile[TestAWorkbookOfParts.OfASheet]):
+            _rows_required = False  # a part of no rows is an answer: the whole table's rule is the reader's
+
+        class Every(EverySheet[TestAWorkbookOfParts.Yearly]):
+            _rows_required = not empty
+
+        def outcome(read: typing.Callable[[bytes], list[typing.Any]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        seven = Every(cls.Yearly, sheets=cls._YEARS, each=lambda name: Each(cls.OfASheet, sheet=name))
+        reader = fr.Reader(cls.Yearly, fr.Sheet(sheet=cls._YEARS, every=True), empty=empty)
+        return outcome(reader.rows), outcome(seven.rows)
+
+    def test_every_sheet_is_read_in_workbook_order_its_group_stating_the_year(self) -> None:
+        body = workbook(
+            {"stats 2026": [["Name", "Count"], ["b", 2], ["c", None]], "stats 2025": [["Name", "Count"], ["a", 1]]}
+        )
+        expected = [self.Yearly(2026, "b", 2), self.Yearly(2026, "c", None), self.Yearly(2025, "a", 1)]
+        assert self._outcomes(body) == (expected, expected)
+
+    def test_the_workbook_opens_once_keeping_one_sheet_s_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from flatread import sheets  # noqa: PLC0415 (the workbook's opener, which next's Sheet loads with)
+
+        opened, kept = [], []
+        opener, forget = sheets._workbook, sheets._BoundedXlsx.forget
+
+        def counted(body: bytes) -> object:
+            opened.append(book := opener(body))
+            return book
+
+        def forgotten(book: sheets._BoundedXlsx) -> None:
+            kept.append(sorted(book._kept))
+            forget(book)
+
+        monkeypatch.setattr(sheets, "_workbook", counted)
+        monkeypatch.setattr(sheets._BoundedXlsx, "forget", forgotten)
+        body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2024, 2025, 2026)})
+        assert [row.count for row in self._READER.rows(body)] == [2024, 2025, 2026]
+        assert len(opened) == 1
+        assert kept == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
+
+    def test_a_sheet_of_another_name_raises(self) -> None:
+        body = workbook({"stats 2026": [["Name", "Count"], ["b", 2]], "Notes": [["Name", "Count"]]})
+        assert self._outcomes(body) == (UnknownLayoutError,) * 2
+        with pytest.raises(UnknownLayoutError, match=r"^the workbook holds the sheets \['stats 2026', 'Notes'\], not"):
+            self._READER.rows(body)
+
+    def test_an_error_in_the_second_sheet_names_it(self) -> None:
+        body = workbook({"stats 2025": [["Name", "Count"], ["a", 1]], "stats 2026": [["Name", "Count"], ["b", "x"]]})
+        assert self._outcomes(body) == (ReadError,) * 2
+        with pytest.raises(ReadError, match=r"'Count' cell 'x' is not a number cell: row 2") as caught:
+            self._READER.rows(body)
+        assert (caught.value.row, caught.value.member) == (2, "stats 2026")
+
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_a_sheet_of_no_rows_is_an_answer_and_a_table_of_none_follows_the_reader(self, *, empty: bool) -> None:
+        one = workbook({"stats 2025": [["Name", "Count"]], "stats 2026": [["Name", "Count"], ["b", 2]]})
+        expected = [self.Yearly(2026, "b", 2)]
+        assert self._outcomes(one, empty=empty) == (expected, expected)
+        none = workbook({"stats 2025": [["Name", "Count"]]})
+        answer = [] if empty else EmptyBodyError
+        assert self._outcomes(none, empty=empty) == (answer, answer)
+
+    def test_a_workbook_in_a_zip_and_a_finder_read_each_sheet(self) -> None:
+        sheet = [["As of 2026"], ["Name", "Count"], ["a", 1]]
+        body = _zipped({"stats.xlsx": workbook({"stats 2025": sheet, "stats 2026": sheet})})
+        reader = fr.Reader(
+            self.Yearly,
+            fr.Sheet(sheet=self._YEARS, every=True),
+            table=fr.Header(header_row=2),
+            source=fr.Zip(re.compile(r"stats\.xlsx")),
+        )
+        assert reader.rows(body) == [self.Yearly(2025, "a", 1), self.Yearly(2026, "a", 1)]
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Reader(_WhereName, fr.Sheet(sheet=re.compile(r"(?P<year>\d+)"), every=True)),
+                r"^the format's groups \['year'\] name no field of _WhereName$",
+            ),
+            (
+                lambda: fr.Reader(
+                    TestAWorkbookOfParts.Yearly,
+                    fr.Sheet(sheet=TestAWorkbookOfParts._YEARS, every=True),
+                    table=fr.Titled([re.compile(r"(?P<year>\d+)")]),
+                ),
+                r"^the fields \['year'\] are stated by the format's groups and the table finder both$",
+            ),
+            (
+                lambda: fr.Reader(
+                    _WhereName,
+                    fr.Sheet(sheet=re.compile(r".+"), every=True),
+                    source=fr.Zip(re.compile(r".+\.xlsx"), every=True),
+                ),
+                r"^a reader reads a table in parts by its source or by its format, not both$",
+            ),
+        ],
+        ids=["a group of no field", "a field the finder states", "a source in parts too"],
+    )
+    def test_a_workbook_the_reader_could_never_read_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
+
+    @pytest.mark.parametrize("sheet", [None, "stats 2026", 0], ids=["none", "a name", "a place"])
+    def test_every_with_a_sheet_that_is_no_pattern_is_refused_when_built(self, sheet: str | int | None) -> None:
+        with pytest.raises(LayoutError, match=r"^a workbook read sheet by sheet names its sheets by a pattern, not"):
+            fr.Sheet(sheet=sheet, every=True)
+
+
+class TestABiffWorkbook:
+    """A BIFF3 or BIFF4 workbook, which calamine cannot open: ``Sheet`` reads it by xlrd, as 7.x's ``BiffSheet``."""
+
+    class AsText(msgspec.Struct, frozen=True, gc=False):
+        """7.x's ``_Biff`` of ``tests/test_flat.py``, each date, boolean and number cell read as its text."""
+
+        when: Annotated[str, Label("When"), AsWritten()]
+        flag: Annotated[str, Label("Flag"), AsWritten()]
+        error: Annotated[str | None, Label("Error")]
+        whole: Annotated[str, Label("Whole"), AsWritten()]
+        part: Annotated[str | None, Label("Part"), AsWritten()]
+
+    class Typed(msgspec.Struct, frozen=True, gc=False):
+        when: Annotated[dt.date, Label("When")]
+        flag: Annotated[bool, Label("Flag")]
+        error: Annotated[str | None, Label("Error")]
+        whole: Annotated[int, Label("Whole")]
+        part: Annotated[float | None, Label("Part")]
+
+    @staticmethod
+    def _biff(version: int = 3) -> bytes:
+        from tests.test_flat import _BIFF3  # noqa: PLC0415 (7.x's BIFF3 fixture)
+
+        # A BIFF4 worksheet opens with BOF 0x0409, its records a BIFF3's for these cells.
+        return _BIFF3 if version == 3 else (0x0409).to_bytes(2, "little") + _BIFF3[2:]
+
+    @pytest.mark.parametrize("version", [3, 4])
+    def test_each_cell_reads_as_biff_sheet_writes_it(self, version: int) -> None:
+        from flatread.sheets import BiffSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = self._biff(version)
+        seven = BiffSheet(TestABiffWorkbook.AsText, null_values=("#N/A",)).rows(body)
+        reader = fr.Reader(self.AsText, fr.Sheet(), table=fr.Cut(), null_values=["#N/A"])
+        assert (
+            reader.rows(body)
+            == seven
+            == [
+                self.AsText("2003-07-01 00:00:00", "true", "#DIV/0!", "4", "0.1"),
+                self.AsText("2003-07-02", "false", None, "-3", None),
+            ]
+        )
+
+    def test_each_cell_is_of_the_kind_xlrd_reads(self) -> None:
+        reader = fr.Reader(self.Typed, fr.Sheet(sheet=0), null_values=["#N/A"])
+        assert reader.rows(self._biff()) == [
+            self.Typed(dt.date(2003, 7, 1), flag=True, error="#DIV/0!", whole=4, part=0.1),
+            self.Typed(dt.date(2003, 7, 2), flag=False, error=None, whole=-3, part=None),
+        ]
+        from tests.test_flat import _biff3, _label, _number  # noqa: PLC0415 (7.x's BIFF3 records)
+
+        numbered = _biff3(_label(0, 0, "Flag"), _number(1, 0, 1.0))
+        with pytest.raises(ReadError, match=r"'Flag' cell '1' is not a boolean or text cell: row 2"):
+            fr.Reader(msgspec.defstruct("Flagged", [("flag", Annotated[bool, Label("Flag")])]), fr.Sheet()).rows(
+                numbered
+            )
+
+    @pytest.mark.parametrize(
+        ("kept", "sheet", "error"),
+        [
+            pytest.param(slice(-7), None, ReadError, id="cut"),
+            pytest.param(slice(None), "Other", UnknownLayoutError, id="no-sheet"),
+        ],
+    )
+    def test_a_body_xlrd_cannot_read_raises_as_biff_sheet_does(
+        self, kept: slice, sheet: str | None, error: type[ReadError]
+    ) -> None:
+        from flatread.sheets import BiffSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        with pytest.raises(error) as seven:
+            BiffSheet(TestABiffWorkbook.AsText, sheet=sheet).rows(self._biff()[kept])
+        with pytest.raises(error) as caught:
+            fr.Reader(self.AsText, fr.Sheet(sheet=sheet), table=fr.Cut()).rows(self._biff()[kept])
+        assert type(caught.value) is type(seven.value)
+
+    def test_a_zip_of_workbooks_reads_each_by_its_own_library(self) -> None:
+        class Reported(msgspec.Struct, frozen=True, gc=False):
+            report: int
+            when: Annotated[dt.date, Label("When")]
+            whole: Annotated[int, Label("Whole")]
+
+        new = workbook(
+            {"Sheet1": [["When", "Flag", "Error", "Whole"], [dt.date(2004, 1, 2), True, None, 5]], "Empty": []}
+        )
+        body = _zipped({"200307.xls": self._biff(4), "200401.xlsx": new})
+        reader = fr.Reader(
+            Reported,
+            fr.Sheet(sheet=0),
+            table=fr.Beside(at=[0, 3]),
+            source=fr.Zip(re.compile(r"(?P<report>\d{6})\.xlsx?"), every=True),
+        )
+        assert reader.rows(body) == [
+            Reported(200307, dt.date(2003, 7, 1), 4),
+            Reported(200307, dt.date(2003, 7, 2), -3),
+            Reported(200401, dt.date(2004, 1, 2), 5),
+        ]
+
+    def test_its_sheets_are_read_in_parts(self) -> None:
+        reader = fr.Reader(self.Typed, fr.Sheet(sheet=re.compile(r"Sheet \d"), every=True), null_values=["#N/A"])
+        assert reader.rows(self._biff()) == fr.Reader(self.Typed, fr.Sheet(), null_values=["#N/A"]).rows(self._biff())
+
+    def test_a_sheet_of_no_cells_is_empty(self) -> None:
+        from tests.test_flat import _biff3  # noqa: PLC0415 (7.x's BIFF3 records)
+
+        with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
+            fr.Reader(_WhereName, fr.Sheet()).rows(_biff3())
+
+
+class TestASheetsBlankRows:
+    """``Sheet(blank_rows=...)``: an empty row inside a table refused, dropped or kept, as 7.x's ``_blank_rows``."""
+
+    class Day(msgspec.Struct, frozen=True, gc=False):
+        row: int
+        day: Annotated[dt.date | None, Label("Date")]
+        close: Annotated[float | None, Label("Close")]
+
+    class OfTheSheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Day` as 7.x's reader reads it: its ``row`` the sheet's (``_numbered``)."""
+
+        row: int
+        day: Annotated[dt.date | None, Label("Date")]
+        close: Annotated[float | None, Label("Close")]
+
+    _BODY = workbook(
+        {
+            "S": [
+                ["Disclaimer"],
+                ["Date", "Close"],
+                [dt.date(1999, 12, 31), 24.6],
+                [None, None],
+                [dt.date(2000, 1, 3), 2],
+            ]
+        }
+    )
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[typing.Any]], body: bytes) -> object:
+        try:
+            return [tuple(msgspec.structs.astuple(row)) for row in read(body)]
+        except ReadError as e:
+            return type(e)
+
+    @pytest.mark.parametrize("blank_rows", ["refuse", "drop", "keep"])
+    def test_a_blank_row_reads_as_sheet_file_reads_it(self, blank_rows: Literal["refuse", "drop", "keep"]) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestASheetsBlankRows.OfTheSheet]):
+            _blank_rows = blank_rows
+            _numbered = "row"
+
+        reader = fr.Reader(
+            self.Day,
+            fr.Sheet(blank_rows=blank_rows),
+            table=fr.Header(header_row=2),
+            shape=fr.Numbered("row", of="file"),
+        )
+        seven = Seven(self.OfTheSheet, sheet="S", header_row=2)
+        expected = {
+            "refuse": ReadError,
+            "drop": [(3, dt.date(1999, 12, 31), 24.6), (5, dt.date(2000, 1, 3), 2.0)],
+            "keep": [(3, dt.date(1999, 12, 31), 24.6), (4, None, None), (5, dt.date(2000, 1, 3), 2.0)],
+        }[blank_rows]
+        assert self._outcome(reader.rows, self._BODY) == self._outcome(seven.rows, self._BODY) == expected
+
+    @pytest.mark.parametrize("blank_rows", ["refuse", "drop"])
+    def test_a_headerless_or_preamble_table_holds_its_sheet_s_rule(self, blank_rows: Literal["refuse", "drop"]) -> None:
+        from flatread.sheets import PreambleSheet, SheetFile  # noqa: PLC0415 (the 7.x readers it replaces)
+
+        class Terms(SheetFile[_WhereName]):
+            _header = False
+            _blank_rows = blank_rows
+
+        class Found(PreambleSheet[_WhereName]):
+            _blank_rows = blank_rows
+
+        body = workbook({"S": [["A note"], [None], ["Name"], ["a"], [None], ["b"]]})
+        sheet = fr.Sheet(blank_rows=blank_rows)
+        headerless = fr.Reader(_WhereName, sheet, table=fr.Headerless())
+        preamble = fr.Reader(_WhereName, sheet, table=fr.Preamble())
+        dropped = blank_rows == "drop"
+        terms = [("A note",), ("Name",), ("a",), ("b",)] if dropped else ReadError
+        seven = Terms(_WhereName, sheet="S", header_row=0)
+        assert self._outcome(headerless.rows, body) == self._outcome(seven.rows, body) == terms
+        found = [("a",), ("b",)] if dropped else ReadError
+        assert self._outcome(preamble.rows, body) == self._outcome(Found(_WhereName, sheet="S").rows, body) == found
+
+    def test_a_rule_of_another_word_is_refused_when_built(self) -> None:
+        skip: typing.Any = "skip"
+        with pytest.raises(LayoutError, match=r"^a sheet's blank row is refused, dropped or kept, not 'skip'$"):
+            fr.Sheet(blank_rows=skip)
+
+
+class TestAStrippedHeader:
+    """``Header(strip=True)``: a header's cells read stripped of their whitespace, as 7.x's ``_strip`` reads them."""
+
+    class Rate(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[dt.date, Label("Date")]
+        rate: Annotated[float, Label("Rate")]
+
+    _BODY = workbook({"S": [["  Date", "Rate  "], [dt.date(2026, 1, 2), 4.5]]})
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[typing.Any]], body: bytes) -> object:
+        try:
+            return read(body)
+        except ReadError as e:
+            return type(e)
+
+    @pytest.mark.parametrize("strip", [False, True])
+    def test_a_padded_heading_reads_as_sheet_file_reads_it(self, *, strip: bool) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestAStrippedHeader.Rate]):
+            _strip = strip
+
+        reader = fr.Reader(self.Rate, fr.Sheet(), table=fr.Header(strip=strip))
+        expected = [self.Rate(dt.date(2026, 1, 2), 4.5)] if strip else UnknownLayoutError
+        assert self._outcome(reader.rows, self._BODY) == self._outcome(Seven(self.Rate, sheet="S").rows, self._BODY)
+        assert self._outcome(reader.rows, self._BODY) == expected
+
+    def test_a_long_table_s_keys_are_its_stripped_headings(self) -> None:
+        from flatread.sheets import LongFile, SheetFile  # noqa: PLC0415 (the 7.x readers it replaces)
+
+        class Regional(msgspec.Struct, frozen=True, gc=False):
+            day: Annotated[dt.date, Label("Date")]
+            region: str
+            value: float | None
+
+        class Seven(LongFile[Regional], SheetFile[Regional]):
+            _keys = re.compile(r".+", re.DOTALL)
+            _strip = True
+
+        body = workbook({"S": [["Date ", " East", "West "], [dt.date(2026, 1, 2), 1, 2]]})
+        long = fr.Long(keys=re.compile(r".+", re.DOTALL))
+        reader = fr.Reader(Regional, fr.Sheet(), table=fr.Header(strip=True), shape=long)
+        expected = [Regional(dt.date(2026, 1, 2), "East", 1.0), Regional(dt.date(2026, 1, 2), "West", 2.0)]
+        assert reader.rows(body) == Seven(Regional, sheet="S").rows(body) == expected
+
+    def test_a_csv_s_header_is_stripped_too(self) -> None:
+        assert fr.Reader(_WhereName, fr.Csv(), table=fr.Header(strip=True)).rows(b" Name \na\n") == [_WhereName("a")]
+
+
+class TestAHeaderlessTableBelowRows:
+    """``Headerless(skip=n)``: a table of rows alone below *n* rows unread, as 7.x's ``header_row`` with no header."""
+
+    class Ticker(msgspec.Struct, frozen=True, gc=False):
+        code: str
+        name: str | None
+
+    @pytest.mark.parametrize("skip", [0, 1, 3])
+    def test_the_rows_below_the_skipped_read_as_sheet_file_reads_them(self, skip: int) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestAHeaderlessTableBelowRows.Ticker]):
+            _header = False
+            _rows_required = False
+
+        body = workbook({"S": [["Code", "Name"], ["GDP", "Output"], ["CPI", None]]})
+        reader = fr.Reader(self.Ticker, fr.Sheet(), table=fr.Headerless(skip=skip), empty=True)
+        rows = [self.Ticker("Code", "Name"), self.Ticker("GDP", "Output"), self.Ticker("CPI", None)][skip:]
+        assert reader.rows(body) == Seven(self.Ticker, sheet="S", header_row=skip).rows(body) == rows
+
+    def test_an_error_names_the_file_s_row(self) -> None:
+        reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(skip=1))
+        with pytest.raises(ReadError, match=r"row 3$") as caught:
+            reader.rows(_SPANNED_HEADER + _SPANNED_ROWS.replace(b"ABCD     7", b"ABCD     x"))
+        assert caught.value.row == 3
+
+    def test_a_count_below_none_is_refused_when_built(self) -> None:
+        with pytest.raises(LayoutError, match=r"^a headerless table skips no rows or some above it, not -1$"):
+            fr.Headerless(skip=-1)
+
+
+class TestANumberTextField:
+    """``NumberText()``: a number field whose cells a sheet may store as text, as 7.x's ``_number_text`` set reads."""
+
+    class Day(msgspec.Struct, frozen=True, gc=False):
+        open: Annotated[float, Label("Open")]
+        close: Annotated[float | None, Label("Close"), NumberText()]
+        volume: Annotated[int | None, Label("Volume"), NumberText()] = None
+
+    class OfTheSheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Day` as 7.x reads it: its text fields named by ``_number_text``."""
+
+        open: Annotated[float, Label("Open")]
+        close: Annotated[float | None, Label("Close")]
+        volume: Annotated[int | None, Label("Volume")] = None
+
+    @staticmethod
+    def _outcomes(*rows: list[Cell]) -> tuple[object, object]:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestANumberTextField.OfTheSheet]):
+            _number_text = ("close", "volume")
+
+        body = workbook({"S": [["Open", "Close", "Volume"], *rows]})
+
+        def outcome(read: typing.Callable[[bytes], list[typing.Any]]) -> object:
+            try:
+                return [tuple(msgspec.structs.astuple(row)) for row in read(body)]
+            except ReadError as e:
+                return type(e)
+
+        reader = fr.Reader(TestANumberTextField.Day, fr.Sheet())
+        return outcome(reader.rows), outcome(Seven(TestANumberTextField.OfTheSheet, sheet="S").rows)
+
+    def test_its_text_cells_are_their_numbers_beside_its_number_cells(self) -> None:
+        expected = [(24.5, 32.5, 1200), (25.0, 26.25, 7)]
+        assert self._outcomes([24.5, "32.5", "1200"], [25.0, 26.25, 7]) == (expected, expected)
+
+    def test_another_number_field_s_text_cell_is_refused(self) -> None:
+        assert self._outcomes(["24.5", 32.5, 1]) == (ReadError,) * 2
+        with pytest.raises(ReadError, match=r"'Open' cell '24\.5' is not a number cell: row 2"):
+            fr.Reader(self.Day, fr.Sheet()).rows(workbook({"S": [["Open", "Close", "Volume"], ["24.5", 32.5, 1]]}))
+
+    @pytest.mark.parametrize("cell", ["1e3", "32.5x"])
+    def test_a_text_cell_that_is_no_number_is_refused(self, cell: str) -> None:
+        assert self._outcomes([24.5, cell, 1]) == (ReadError,) * 2
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Reader(
+                    msgspec.defstruct("Coded", [("code", Annotated[str, NumberText()])], frozen=True), fr.Sheet()
+                ),
+                r"^the field 'code' is no int or float, so it takes no NumberText$",
+            ),
+            (
+                lambda: fr.Reader(TestANumberTextField.Day, fr.Csv()),
+                r"^the fields \['close', 'volume'\] are NumberText, whose cells only a sheet stores$",
+            ),
+        ],
+        ids=["no number", "no sheet"],
+    )
+    def test_a_field_no_sheet_reads_so_is_refused_when_built(
         self, build: typing.Callable[[], object], words: str
     ) -> None:
         with pytest.raises(LayoutError, match=words):

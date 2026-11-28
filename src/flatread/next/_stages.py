@@ -420,20 +420,103 @@ class Fixed:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Sheet:
-    """A workbook's sheet (``None``: its one sheet), each cell of the kind the workbook stored, beside its text.
+    """A workbook's sheet, each cell of the kind the workbook stored, beside its text.
+
+    *sheet* names it: its name, its place in the workbook (``0`` the first, 7.x's ``FoundSheet``), the one sheet whose
+    whole name fullmatches a pattern, or ``None``, the workbook's one sheet whatever its name (7.x's ``OneSheet``). A
+    workbook without it (no sheet of the name, none or several matching, too few sheets for the place) raises
+    ``UnknownLayoutError``; a place below 0 raises ``LayoutError`` when built.
+
+    With *every*, a table published a sheet a part (a sheet a year), as 7.x's ``EverySheet`` reads it: every sheet's
+    whole name fullmatches the pattern *sheet*, and each is read in workbook order as a file of its own, by the
+    reader's table finder, shape and cells, the typed parts concatenated, as :class:`Zip`'s *every* reads a zip's
+    members. A group of *sheet* named for a field states that field on its sheet's rows (the year a name writes), and
+    an error inside a sheet names it (``ReadError.member``). A workbook of no sheet, or of one of another name, raises
+    ``UnknownLayoutError``; a part of no rows is an answer, and the reader's rule takes or refuses a table of none, as
+    a whole. *every* with a sheet that is no pattern raises ``LayoutError`` when built.
 
     Its grid is a rectangle of the sheet's cells from row 1, each row numbered as Excel numbers it: a cell is text, a
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
-    :class:`Titled` title matches.
+    :class:`Titled` title matches. *blank_rows* is what an empty row inside the table is, under every finder that
+    reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Trailer`,
+    :class:`Noted`, :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
+    ``"drop"``, a gap no row stands for (Cboe's VXO archive, between two days); ``"keep"``, a row of no values (a table
+    whose rows keep their places, CFTC's Swaps Report), as 7.x's ``_blank_rows`` reads it. Each row keeps its number,
+    so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Cut` and a :class:`Found` drop
+    their empty rows whatever it says.
+
+    fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
+    which calamine cannot open: xlrd reads it, as 7.x's ``BiffSheet`` does, each cell of the kind xlrd reads and its
+    text as fastexcel would write it (an error cell its code, ``#N/A``, as text). One xlrd cannot read raises
+    ``ReadError``.
     """
 
     #: A sheet stores date cells, so a date-and-time or time field may name no ``Format``: it reads them alone.
     moments: typing.ClassVar[bool] = True
-    sheet: str | None = None
+    sheet: str | int | re.Pattern[str] | None = None
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
     #: read as its text's number, strictly (7.x's ``TextNumbersSheet``; with ``cells=[Padded()]``, its ``PaddedSheet``).
     text_numbers: bool = False
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
+    every: bool = False
+    #: The workbook a read sheet by sheet opened once (:meth:`each`), which each of its sheets' parts reads from.
+    _book: typing.Any = dataclasses.field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.blank_rows not in ("refuse", "drop", "keep"):
+            msg = f"a sheet's blank row is refused, dropped or kept, not {self.blank_rows!r}"
+            raise LayoutError(msg)
+        if isinstance(self.sheet, bool) or (isinstance(self.sheet, int) and self.sheet < 0):
+            msg = f"a sheet's place in its workbook counts from 0, not {self.sheet!r}"
+            raise LayoutError(msg)
+        if self.every and not isinstance(self.sheet, re.Pattern):
+            msg = f"a workbook read sheet by sheet names its sheets by a pattern, not {self.sheet!r}"
+            raise LayoutError(msg)
+
+    @property
+    def stated(self) -> frozenset[str]:
+        """The fields *sheet*'s named groups state, read sheet by sheet; none, read as one sheet."""
+        return frozenset(typing.cast("re.Pattern[str]", self.sheet).groupindex) if self.every else frozenset()
+
+    def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
+        """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
+        from flatread.sheets import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
+
+        pattern = typing.cast("re.Pattern[str]", self.sheet)
+        if _biff(body):
+            book = _biff_book(body)
+            names = typing.cast("list[str]", book.sheet_names())  # xlrd's Book, which xlrd does not type
+        else:
+            book = _workbook(body)
+            names = book.sheet_names
+        matched = [match for match in map(pattern.fullmatch, names) if match is not None]
+        if not names or len(matched) != len(names):
+            msg = f"the workbook holds the sheets {names[:5]!r}, not one or more, each matching {pattern.pattern!r}"
+            raise UnknownLayoutError(msg)
+        for match in matched:
+            part = dataclasses.replace(self, sheet=match.string, every=False)
+            object.__setattr__(part, "_book", book)  # opened once, as 7.x's EverySheet opens it, each sheet bounded
+            yield match, part
+            if isinstance(book, _BoundedXlsx):  # the sheet is read: its text kept for its scans is not needed again
+                book.forget()
+
+    def _name(self, names: Sequence[str]) -> str:
+        """Return the name of the sheet read, of the workbook's sheets *names* in order, or raise for none."""
+        match self.sheet:
+            case None:
+                found, what = list(names), "one"
+            case str():
+                found, what = [name for name in names if name == self.sheet], repr(self.sheet)
+            case int():
+                found, what = list(names[self.sheet : self.sheet + 1]), f"a sheet {self.sheet} (from 0)"
+            case _:
+                found = [name for name in names if self.sheet.fullmatch(name)]
+                what = f"one matching {self.sheet.pattern!r}"
+        if len(found) != 1:
+            msg = f"the workbook holds the sheets {list(names)!r}, not {what}"
+            raise UnknownLayoutError(msg)
+        return found[0]
 
     def typed(self, body: bytes, dtypes: Mapping[str, type[pl.DataType]], null_values: Sequence[str]) -> Table | None:  # noqa: PLR0911 (a None for each doubt)
         """Return the table of a sheet that is its header of *dtypes*' labels and full rows, read typed in one load.
@@ -449,13 +532,13 @@ class Sheet:
         is the grid's to read from the start. The sheet is bounded first, as every load of it is; its text columns are
         left to the engine, which blanks them.
         """
-        if null_values:  # a sheet that writes a word for none mixes kinds where it does: the grid's loads read it
+        if null_values or _biff(body):  # a word for none mixes kinds where written; xlrd's grid reads a BIFF3 or 4
             return None
-        from flatread.sheets import _BoundedXlsx, _failed, _loading, _sheet_named, _workbook  # noqa: PLC0415
+        from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
         from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
 
-        workbook = _workbook(body)
-        name = _sheet_named(workbook, self.sheet)
+        workbook = _workbook(body) if self._book is None else self._book
+        name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)
@@ -496,11 +579,13 @@ class Sheet:
         """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
-        from flatread.sheets import _BoundedXlsx, _loading, _sheet_named, _workbook  # noqa: PLC0415
+        from flatread.sheets import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
 
         body = stream.read()
-        workbook = _workbook(body)
-        name = _sheet_named(workbook, self.sheet)
+        if _biff(body):
+            return self._biff_grid(body, read)
+        workbook = _workbook(body) if self._book is None else self._book
+        name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)
@@ -586,8 +671,52 @@ class Sheet:
             kinds=kinds,
             floats=floats,
             moments=moments,
+            blank_rows=self.blank_rows,
         )
         return _stating(cells, places, read)
+
+    def _biff_grid(self, body: bytes, read: ReadContext) -> Cells:
+        """Return a BIFF3 or BIFF4 sheet's cells and their kinds, read by xlrd, from its first filled column."""
+        import xlrd  # noqa: PLC0415 (the excel extra)
+
+        from flatread.sheets import _biff_book, _biff_text  # noqa: PLC0415
+
+        book = _biff_book(body) if self._book is None else self._book
+        sheet = book.sheet_by_name(self._name(book.sheet_names()))
+        empty = {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}
+        first = next((at for at in range(sheet.ncols) if set(sheet.col_types(at)) - empty), sheet.ncols)
+        places = list(range(first, sheet.ncols))
+        kinds_of = {xlrd.XL_CELL_NUMBER: "number", xlrd.XL_CELL_DATE: "moment", xlrd.XL_CELL_BOOLEAN: "bool"}
+        frames: list[dict[str, list[typing.Any]]] = [{}, {}, {}, {}]
+        for name, at in enumerate(places):
+            text, kinds, floats, moments = (frame.setdefault(str(name), []) for frame in frames)
+            for row, (kind, value) in enumerate(zip(sheet.col_types(at), sheet.col_values(at), strict=True)):
+                cell = _biff_text(book.datemode, kind, value, row, at)
+                held = cell is not None and cell.strip() != ""
+                text.append(cell if held else None)
+                kinds.append(kinds_of.get(kind, "text") if held else None)
+                floats.append(value if held and kind == xlrd.XL_CELL_NUMBER else None)
+                moments.append(
+                    xlrd.xldate_as_datetime(value, book.datemode) if held and kind == xlrd.XL_CELL_DATE else None
+                )
+        text, kinds, floats, moments = (
+            pl.DataFrame(frame, schema=dict.fromkeys(frame, dtype))
+            for frame, dtype in zip(frames, (pl.String, pl.String, pl.Float64, pl.Datetime("us")), strict=True)
+        )
+        if not text.width:
+            return _stating(Cells(text=text, raw=_unraw(sheet.nrows), numbers=_numbered(sheet.nrows)), places, read)
+        raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
+        cells = Cells(
+            text, raw.alias("raw"), _numbered(text.height), kinds, floats, moments, blank_rows=self.blank_rows
+        )
+        return _stating(cells, places, read)
+
+
+def _biff(body: bytes) -> bool:
+    """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open."""
+    from flatread.sheets import _BIFF_BOFS  # noqa: PLC0415 (the excel extra's module)
+
+    return int.from_bytes(body[:2], "little") in _BIFF_BOFS
 
 
 def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
@@ -881,8 +1010,11 @@ class Derived:
 # --- Table finders ---
 
 
-def _header_table(grid: Grid) -> Table:
-    """Return *grid*'s table: its first row the header (or the header its format states), every other row a row."""
+def _header_table(grid: Grid, *, strip: bool = False) -> Table:
+    """Return *grid*'s table: its first row the header (or the header its format states), every other row a row.
+
+    With *strip*, each header cell is read stripped of its whitespace.
+    """
     if isinstance(grid, Cells) and grid.header is not None:
         return _named(grid, grid.text.columns, list(grid.header))
     if not grid.height:
@@ -902,7 +1034,7 @@ def _header_table(grid: Grid) -> Table:
             number = int(grid.numbers[0])
             msg = f"row {number} {grid.raw[0][:200]!r} is not laid out as the header"
             raise RaggedRowError(msg, row=number)
-        header = [cell or "" for cell in grid.cells.row(0)[:width]]
+        header = [(cell or "").strip() if strip else cell or "" for cell in grid.cells.row(0)[:width]]
         rows = grid.slice(1)
         if (wrong := (rows.widths != width).arg_true()).len():
             at = int(wrong[0])
@@ -914,7 +1046,7 @@ def _header_table(grid: Grid) -> Table:
     # A sheet's header runs to its last filled cell; a row holding a cell right of it, or none at all, is no row.
     first = grid.text.row(0)
     width = max((at + 1 for at, cell in enumerate(first) if cell is not None), default=0)
-    header = [cell or "" for cell in first[:width]]
+    header = [(cell or "").strip() if strip else cell or "" for cell in first[:width]]
     rows = grid.slice(1)
     past = rows.text.columns[width:]
     beyond = rows.text.select(pl.any_horizontal(pl.col(past).is_not_null())).to_series() if past else None
@@ -923,13 +1055,24 @@ def _header_table(grid: Grid) -> Table:
         msg = f"row {row} holds a cell right of the header's last, column {width}"
         raise RaggedRowError(msg, row=row)
     kept = rows.text.columns[:width]
-    empty = rows.text.select(pl.all_horizontal(pl.col(kept).is_null())).to_series() if kept else None
-    if empty is not None and (at := empty.arg_true()).len():
-        row = int(rows.numbers[int(at[0])])
+    _check_header(header)
+    return _blanks(_named(rows, kept, _unique(header)), grid.blank_rows)
+
+
+def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) -> Table:
+    """Return a grid's *table* with its empty rows as *blank_rows* says: refused (naming the first), dropped or kept."""
+    if blank_rows == "keep" or not table.cells.width:
+        return table
+    empty = table.cells.select(pl.all_horizontal(pl.all().is_null())).to_series()
+    if not (at := empty.arg_true()).len():
+        return table
+    if blank_rows == "refuse":
+        row = int(table.numbers[int(at[0])])
         msg = f"row {row} is empty, and a table's rows run to its end"
         raise ReadError(msg, row=row)
-    _check_header(header)
-    return _named(rows, kept, _unique(header))
+    return table.with_frames(
+        [None if f is None else f.filter(~empty) for f in table.frames()], table.numbers.filter(~empty)
+    )
 
 
 def _named(grid: Cells, kept: Sequence[str], labels: Sequence[str]) -> Table:
@@ -974,15 +1117,19 @@ class Header:
     """The table is the grid: its first row the header, every row below it a row.
 
     A line's row is as wide as the header; a sheet's header runs to its last filled cell, and a row of the sheet must
-    hold no cell right of it and some cell under it. The header is the struct's labels in order, unless a *header*
+    hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s
+    *blank_rows*). The header is the struct's labels in order, unless a *header*
     rule reads it (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first
-    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there.
+    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there. With *strip*, each
+    header cell is read stripped of its whitespace (EIA pads some headings), as 7.x's ``_strip`` reads it, whatever
+    reads it after: the struct's labels in order, a rule, or a shape's keys.
     """
 
     header_row: int = 1
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         if self.header_row < 1:
@@ -994,7 +1141,7 @@ class Header:
         if 1 < self.header_row > grid.height:
             msg = f"the body has {grid.height} rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(self.header_row - 1)), self.header, read)
+        return _matched(_header_table(grid.slice(self.header_row - 1), strip=self.strip), self.header, read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1120,14 +1267,20 @@ class Headerless:
 
     *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states, in the struct's
     order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
-    the table's last column, and its columns are the sheet's first.
+    the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
+    sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not read,
+    as 7.x's ``header_row`` with no ``_header``); each row keeps its number in the file.
     """
 
     fields: Sequence[str] | None = None
+    skip: int = 0
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
+        if self.skip < 0:
+            msg = f"a headerless table skips no rows or some above it, not {self.skip}"
+            raise LayoutError(msg)
         if self.fields is not None:
             if not self.fields or len(set(self.fields)) != len(self.fields):
                 msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
@@ -1135,7 +1288,8 @@ class Headerless:
             object.__setattr__(self, "fields", tuple(self.fields))
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return every row of the grid as a row, its cells under the fields' labels."""
+        """Return every row of the grid below the skipped as a row, its cells under the fields' labels."""
+        grid = grid.slice(self.skip)
         fields = self.fields
         if fields is None:
             fields = [field for field in read.columns if field not in read.stated]
@@ -1168,7 +1322,7 @@ class Headerless:
             )
             text = typing.cast("pl.DataFrame", text)
             grid = dataclasses.replace(grid, text=text, kinds=kinds, floats=floats, moments=moments)
-        return _named(grid, [str(at) for at in range(width)], labels)
+        return _blanks(_named(grid, [str(at) for at in range(width)], labels), grid.blank_rows)
 
 
 @dataclasses.dataclass(frozen=True)

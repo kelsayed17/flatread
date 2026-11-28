@@ -56,6 +56,53 @@ field the table finder also states, raises `LayoutError` when the reader is buil
 `Transcoded` over such a zip. 7.x's `_part`, a check per part, is not ported: a check of the read belongs after
 `frame()` or `rows()`.
 
+`flatread.next`'s `Sheet` finds its sheet by its place in the workbook too (`sheet=0`, the first, as 7.x's
+`FoundSheet` reads it) and by a pattern (`sheet=re.compile(...)`, the one sheet whose whole name fullmatches it).
+`sheet=None` stays the workbook's one sheet whatever its name (7.x's `OneSheet`). A workbook without the sheet (no sheet
+of the name, none or several matching, too few for the place) raises `UnknownLayoutError`, as 7.x does for a sheet
+it lacks; a missing name raised a plain `ReadError` from fastexcel's load before. A place below 0 raises `LayoutError`
+when built.
+
+`flatread.next`'s `Sheet` reads a table published a sheet a part with `every=True`, as 7.x's `EverySheet` does: every
+sheet's whole name fullmatches the pattern `sheet`, and each is read in workbook order as a file of its own, by the
+reader's table finder, shape and cleaners, the typed parts concatenated, as `Zip(every=True)` reads a zip's members. A
+group of `sheet` named for a field states that field on its sheet's rows. A workbook of no sheet, or of one of another
+name, raises `UnknownLayoutError`; an error inside a sheet names it in `ReadError.member`, where 7.x's opened its
+message with it. A part of no rows is an answer, and a table of none follows the reader's `empty`, as a whole: 7.x's
+reader of each sheet held its own rule. A group naming no field, or a field the table finder also states, raises
+`LayoutError` when the reader is built, as do `every` with a sheet that is no pattern and a reader whose source and
+format both read in parts.
+
+`flatread.next`'s `Sheet` reads a BIFF3 or BIFF4 workbook (Excel 3 and 4), which calamine cannot open, through xlrd,
+as 7.x's `BiffSheet` does: it is known by the record it opens with, so no option asks for it, and a zip of workbooks of
+both kinds reads each by its own library. Each cell is of the kind xlrd reads (a number, a date, a boolean, text; an
+error cell is its code as text, `#N/A`), its text as fastexcel would write it, under every table finder: `Cut` is
+7.x's `BiffSheet`'s cut. xlrd stays in the `excel` extra.
+
+`flatread.next`'s `Sheet` says what an empty row inside its table is with `blank_rows`, as 7.x's `_blank_rows` does:
+`"refuse"` (the default, as before) raises; `"drop"` reads it as no row; `"keep"`, a row of no values. It holds under
+every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Noted`, `Headerless`,
+and `Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name
+the sheet's own row. `Cut` and `Found` drop their empty rows, as before. A sheet's `Headerless` table now refuses an
+empty row too, as 7.x's does, where it read a row of no values: `Sheet(blank_rows="keep")` reads it so. The grid
+carries the rule (`Cells.blank_rows`, in `flatread.next.extend`).
+
+`flatread.next`'s `Header` reads each header cell stripped of its whitespace with `strip=True`, as 7.x's `_strip`
+does: a positional header of padded headings (EIA's) matches the struct's labels, a header rule reads the stripped
+cells, and a `Long` shape's keys are them. A sheet's header was already read from its own row, a date or boolean
+heading its text and a repeated one twice.
+
+`flatread.next`'s `Headerless` reads a table of rows alone below rows it does not read with `skip=n`, as 7.x's
+`header_row=n` with no `_header` does (GDPNow's ticker map, under an empty row 1): the first *n* rows are dropped
+unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
+
+`flatread.next` reads the `NumberText` marker (`flatread.fields`), 7.x's `_number_text` set as a field's own: a number
+field marked `NumberText()` reads a sheet's text cell as its text's number, strictly, as `Sheet(text_numbers=True)`
+reads every number field's, where each other number field still refuses one. `Sheet(text_numbers=True)` stays the
+sheet-wide switch. On a field that is no int or float, or under a format other than `Sheet` (only a sheet stores a
+cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a field's text by the format's own
+`_value`, or as fastexcel coerced it; `flatread.next` reads it strictly, as `text_numbers` does.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
