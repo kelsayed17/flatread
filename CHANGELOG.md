@@ -280,7 +280,8 @@ empty cell, refused unless the field admits `None` (or keeps its text, `AsWritte
 text, reads what it read (a close and its change in one cell, `13.25 (+0.75)`, as its first number; a known erratum
 in a first cell as no value, refused once it is gone; a text column's `2026-01-02 00:00:00` as `2026-01-02`; dates
 written as text, ` 01/13/2026 `, beside starred figures, `1,234*`). A date cell in a text field is read only
-`AsWritten()`, as its text (`2026-01-02 00:00:00`), which no cleaner rewrites: rewrite it after `frame()` or `rows()`.
+`AsWritten()`, as its text (`2026-01-02 00:00:00`), which no cleaner rewrites: a `Derived` reader rewrites the frame
+of one that reads it so (`2026-01-02`), and its `rows()` are the struct's.
 
 ## 0.5.0
 

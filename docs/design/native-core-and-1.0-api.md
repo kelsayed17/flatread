@@ -152,4 +152,4 @@ uses it (`UsDate = Annotated[dt.date, Format("%m/%d/%Y")]`). A check of what was
 with `NumberText`, reads what `_value` did (a close written with its change, an erratum blanked, a text column's
 stamps, dates written as text beside starred figures; `tests/test_next.py` holds each to 7.x's), but for a date cell
 in a text field (EIA's, `2025-01-15`): a text field takes one only `AsWritten()`, as its text (`2025-01-15 00:00:00`),
-which no cleaner rewrites, so its rewrite, as a check, belongs after `frame()` or `rows()`.
+which no cleaner rewrites, so a `Derived` reader rewrites the frame of one that reads it so, and keeps `rows()`.

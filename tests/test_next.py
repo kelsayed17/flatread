@@ -5239,8 +5239,10 @@ class TestASheetCellReadByACleanerOfOnesOwn:
             ]
         )
 
-    def test_a_text_column_s_date_cell_is_its_text_as_written_rewritten_once_read(self) -> None:
-        """A date cell (EIA's) is a text field's only ``AsWritten()``, as its text: no cleaner rewrites that text."""
+    def test_a_text_column_s_date_cell_is_rewritten_by_a_reader_derived_from_one_that_reads_it_as_written(self) -> None:
+        """A date cell (EIA's) is a text field's only ``AsWritten()``, as its text, which no cleaner rewrites: a
+        ``Derived`` reader rewrites the frame of a reader that reads it so, and its rows are 7.x's.
+        """
         from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
 
         stamp = self._STAMP
@@ -5257,10 +5259,22 @@ class TestASheetCellReadByACleanerOfOnesOwn:
         body = workbook({"S": [["Code", "Since"], ["A", dt.date(2026, 1, 2)], ["B", "Not yet"]]})
         with pytest.raises(ReadError, match=r"^the 'Since' cell .* is not a text cell: mark the field AsWritten\(\)"):
             fr.Reader(self.Source, fr.Sheet()).rows(body)
-        frame = fr.Reader(Written, fr.Sheet()).frame(body)
-        assert frame["since"].to_list() == ["2026-01-02 00:00:00", "Not yet"]
-        read = frame.with_columns(pl.col("since").str.replace(stamp, "${1}"))
-        assert read.rows() == [tuple(msgspec.structs.astuple(row)) for row in Seven(self.Source, sheet="S").rows(body)]
+        written = fr.Reader(Written, fr.Sheet())
+        assert written.frame(body)["since"].to_list() == ["2026-01-02 00:00:00", "Not yet"]
+
+        def dated(frame: pl.DataFrame, read: fx.ReadContext) -> pl.DataFrame:
+            del read
+            return frame.select(pl.col("code").alias("Code"), pl.col("since").str.replace(stamp, "${1}").alias("Since"))
+
+        reader = fr.Reader(self.Source, fr.Derived(written, dated))
+        assert (
+            reader.rows(body)
+            == Seven(self.Source, sheet="S").rows(body)
+            == [
+                self.Source("A", "2026-01-02"),
+                self.Source("B", "Not yet"),
+            ]
+        )
 
     #: A figure written as text with thousands and a star (CFTC's FCM sheets: ``-1,249,056*``).
     _STARRED: typing.ClassVar = r"^-?(\d+|\d{1,3}(,\d{3})+)(\.\d+)?\*$"
