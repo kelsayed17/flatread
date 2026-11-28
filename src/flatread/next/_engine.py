@@ -10,7 +10,6 @@ taken as that value, and a cell of another kind than its field reads is refused,
 text without a word.
 """
 
-import dataclasses
 import datetime as dt
 import inspect
 import types
@@ -20,6 +19,7 @@ from collections.abc import Collection, Sequence
 import msgspec
 import polars as pl
 
+from flatread import _native
 from flatread.core import (
     _BOOLEANS,
     _DTYPES,
@@ -39,21 +39,14 @@ from flatread.core import (
     _typed,
 )
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import Cell, Flag, Format, Joined, Label, Shape, Span
+from flatread.fields import AsWritten, Cell, Flag, Format, Joined, Label, Shape, Span
 from flatread.next._model import Cleaner, ReadContext, Table
 
-__all__ = ["AsWritten", "Engine"]
+__all__ = ["Engine"]
 
 
-@dataclasses.dataclass(frozen=True)
-class AsWritten:
-    """A text field's marker: a cell its format stored as a number, a boolean or a moment is read as its text.
-
-    Without it, such a cell in a text field is refused, so a sheet's ``7`` is never ``"7"`` without a word, and a
-    CUSIP or ZIP code stored as a number does not lose its leading zeros unnoticed.
-    """
-
-
+#: The plain fields ``_native.type_plain`` types, by the name it knows each by.
+_SCALARS: typing.Final[dict[object, str]] = {str: "str", int: "int", float: "float", bool: "bool"}
 #: A bare date field's format: ISO 8601's, exactly.
 _ISO_DATE: typing.Final = Format("%Y-%m-%d")
 #: A number written as text, as a sheet of ``text_numbers`` writes one: an int's, and a float's (7.x's patterns).
@@ -64,8 +57,9 @@ _DECIMAL_TEXT: typing.Final = r"^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$"
 class Engine[RowT: msgspec.Struct]:
     """Types and checks a table as rows of *row*: built once, it serves every read and every thread.
 
-    *null_values* are the file's words for no value; a field of *as_written* keeps its text exactly as the file
-    writes it, empty text and whitespace included; *rows_required* is whether a table of no rows is refused.
+    *null_values* are the file's words for no value; a field marked ``AsWritten()`` keeps its text exactly as the
+    file writes it, whitespace included, and a cell its format stored as a number, a boolean or a moment as its
+    text; *rows_required* is whether a table of no rows is refused.
     *exact* is whether the format writes each cell exactly as its value (a CSV's, as 7.x's ``CsvFile`` reads it): a
     number cell padded with whitespace (`` 5``) is refused, not trimmed, and a text cell of spaces is that text, not
     no value; a :class:`~flatread.next.Padded` cleaner strips them first. In every format a float cell whose digits
@@ -77,7 +71,6 @@ class Engine[RowT: msgspec.Struct]:
         row: type[RowT],
         *,
         null_values: Collection[str] = (),
-        as_written: Collection[str] = (),
         rows_required: bool = True,
         exact: bool = False,
         moments: bool = False,
@@ -96,19 +89,16 @@ class Engine[RowT: msgspec.Struct]:
             column = _column(row, field, moments=moments)
             seen[column.label] = count = seen.get(column.label, -1) + 1
             self.columns.append(column._replace(label=f"{column.label}{_NUL}{count}") if count else column)
-        if stray := set(as_written) - {column.field for column in self.columns}:
-            msg = f"as_written names {sorted(stray)}, which are no fields of {row.__name__}"
-            raise LayoutError(msg)
         self.fields = [field.name for field in fields]
         self.labels = [column.label for column in self.columns]
         self._null_values = list(null_values)
-        self._as_written = frozenset(as_written)
+        #: The fields marked ``AsWritten()``: each cell its text, exactly as the file writes it.
+        self.as_written = frozenset(
+            field.name for field in fields if any(isinstance(meta, AsWritten) for meta in _metadata(field.type))
+        )
         self._rows_required = rows_required
         self._exact = exact
         self._text_numbers = text_numbers
-        self._numbers_as_text = frozenset(
-            field.name for field in fields if any(isinstance(meta, AsWritten) for meta in _metadata(field.type))
-        )
         self._defaults = {
             field.name: field.default
             for field in fields
@@ -162,11 +152,11 @@ class Engine[RowT: msgspec.Struct]:
     # --- typing ---
 
     def _fused(self, table: Table, done: Collection[str] = ()) -> dict[str, pl.Series]:
-        """Return the text table's plain columns (text, numbers, booleans) typed in one select, by field.
+        """Return the text table's plain columns (text, numbers, booleans) typed natively, by field.
 
-        The same rules as :meth:`_typed`, as expressions polars runs together: a column a cell of which is not its
-        type is left out, for :meth:`_typed` to raise on, naming the cell, as it reads a column alone. A column of
-        *done*'s fields a format has typed already.
+        ``_native.type_plain`` types each in one pass by the rules :meth:`_typed` reads a column by
+        (``rust/typing.rs``); a column a cell of which is not its type is left out, for :meth:`_typed` to raise on,
+        naming the cell. A column of *done*'s fields a format has typed already.
         """
         plain = [
             column
@@ -174,58 +164,24 @@ class Engine[RowT: msgspec.Struct]:
             if column.label in table.cells.columns
             and column.written is None
             and column.flag is None
+            and column.scalar in _SCALARS
             and column.field not in done
         ]
         if not plain:
             return {}
-        # Three steps, each column's intermediate a column of its own, so polars computes it once: its text stripped,
-        # then its text blanked, then its value and whether a cell is not of its type.
-        stripped = [pl.col(column.label).str.strip_chars().alias(f"{column.field}\0s") for column in plain]
-        blanked = [
-            (
-                pl.col(column.label)
-                if column.field in self._as_written
-                else pl.col(column.label).replace(["", *self._null_values], None)
-                if self._exact and column.scalar is str
-                else pl.when(pl.col(f"{column.field}\0s") != "")
-                .then(pl.col(column.label))
-                .replace(["", *self._null_values], None)
-            ).alias(f"{column.field}\0b")
-            for column in plain
-        ]
-        typed = (
-            table.cells.lazy()
-            .with_columns(stripped)
-            .with_columns(blanked)
-            .select(expr for column in plain for expr in self._plain(column, exact=self._exact))
-            .collect()
+        # By place: Arrow's C schema names a column by a C string, which a repeated heading's NUL would end.
+        stream, refused = _native.type_plain(
+            table.cells.select(pl.col(column.label).alias(str(at)) for at, column in enumerate(plain)),
+            [(column.field, _SCALARS[column.scalar], column.field in self.as_written) for column in plain],
+            self._null_values,
+            self._exact,
         )
-        refused = typed.select(
-            (pl.col(f"{column.field}\0b").is_not_null() & pl.col(column.field).is_null()).any()
-            | _any_underflowed(column, pl.col(f"{column.field}\0b"), pl.col(column.field))
-            for column in plain
-        ).row(0)
-        return {column.field: typed[column.field] for column, bad in zip(plain, refused, strict=True) if not bad}
-
-    @staticmethod
-    def _plain(column: Column, *, exact: bool) -> list[pl.Expr]:
-        """Return the expressions of a plain column's value, from its blanked text, and that text, kept to check it.
-
-        A number is cast from its text stripped, but in an *exact* format, where padding leaves it no number.
-        """
-        text = pl.col(f"{column.field}\0b")
-        if column.scalar is str:
-            value = text
-        elif column.scalar is bool:
-            value = text.replace_strict(_BOOLEANS, default=None, return_dtype=pl.Boolean)
-        else:
-            number = text if exact else pl.col(f"{column.field}\0s")
-            value = pl.when(text.is_not_null()).then(number.cast(_DTYPES[column.scalar], strict=False))
-        return [value.alias(column.field), text]
+        typed = pl.DataFrame(stream)
+        return {column.field: typed[column.field] for column in plain if column.field not in refused}
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
         """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value."""
-        if column.field in self._as_written:
+        if column.field in self.as_written:
             return text
         if not (self._exact and column.scalar is str):  # a CSV's text cell of spaces is that text
             text = text.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
@@ -267,11 +223,7 @@ class Engine[RowT: msgspec.Struct]:
         if number and self._exact:
             _refuse(text.is_not_null() & (text != text.str.strip_chars()), text, column, what, numbers)
         values = _typed(column._replace(label=_shown(column.label)), text, f"{_shown(column.label)!r} cell", numbers)
-        if (
-            number
-            and column.scalar is float
-            and pl.select(_any_underflowed(column, pl.lit(text), pl.lit(values))).item()
-        ):
+        if number and column.scalar is float and pl.select(_any_underflowed(pl.lit(text), pl.lit(values))).item():
             under = (values == 0) & text.str.contains(_DIGIT)
             _refuse(under, text, column, "number a float holds: it underflows to 0.0", numbers)
         return values
@@ -286,7 +238,7 @@ class Engine[RowT: msgspec.Struct]:
         floats, moments = table.floats[column.label], table.moments[column.label]
         is_text = kinds.is_null() | (kinds == "text")
         if column.scalar is str:
-            if column.field in self._numbers_as_text:
+            if column.field in self.as_written:
                 return text.alias(column.field)
             _refuse(text.is_not_null() & ~is_text, text, column, "text cell: mark the field AsWritten()", numbers)
             return text.alias(column.field)
@@ -472,14 +424,12 @@ _EXACT_INT: typing.Final = 2.0**53
 _DIGIT: typing.Final = r"^[^eE]*[1-9]"
 
 
-def _any_underflowed(column: Column, text: pl.Expr, value: pl.Expr) -> pl.Expr:
-    """Return whether a float *column*'s *value* is 0.0 where its *text*'s digits before any exponent are not all zero.
+def _any_underflowed(text: pl.Expr, value: pl.Expr) -> pl.Expr:
+    """Return whether a plain float's *value* is 0.0 where its *text*'s digits before any exponent are not all zero.
 
     polars reads ``1e-400``, past a float's least, as ``0.0``: a value the file did not write. Only the zeros' text is
     looked at.
     """
-    if column.scalar is not float or column.written is not None or column.flag is not None:
-        return pl.lit(value=False)
     return text.filter(value == 0).str.contains(_DIGIT).any()
 
 

@@ -192,6 +192,11 @@ for cut in (b"Date|Rate\n01/02/2026|4.33\n", b"Date|Rate\n1/2/2026|4.33\n1 rows\
 
 A row number is the row as the file numbers it: its line in a text file (the header is line 1), its row in a sheet.
 
+A reader has two outputs, `reader.frame(body)` and `reader.rows(body)`, and nothing else public. Its stages are
+`flatread.next`'s names; a field marked `AsWritten()` (`flatread.fields`) keeps every cell exactly as the file writes
+it. A stage of a format's own implements one of the protocols in `flatread.next.extend` (`Source`, `Format`,
+`TableFinder`, `HeaderRule`, `Shape`, `Cleaner`, `Records`), handed the read's `ReadContext`.
+
 ## Install
 
 ```
@@ -199,7 +204,8 @@ uv add "flatread[excel,xml,html,pdf] @ git+https://github.com/kelsayed17/flatrea
 ```
 
 Python 3.14; polars and msgspec, plus each extra's parsers: `excel` fastexcel and xlrd, `xml` lxml, `html` lxml and
-Scrapling, `pdf` pdfminer.six.
+Scrapling, `pdf` pdfminer.six. flatread's native core is Rust, built on install: a git install needs a Rust toolchain
+(1.88 or later; `rustup` installs one).
 
 ## Versions
 

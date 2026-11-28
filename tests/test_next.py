@@ -28,15 +28,16 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
+from flatread.fields import AsWritten, Flag, Format, Joined, Label, Link, Span
 from flatread.fields import Cell as At
-from flatread.fields import Flag, Format, Joined, Label, Link, Span
 from flatread.fields import Shape as Shaped
-from flatread.next._stages import _breaks_as_polars
+from flatread.next import extend as fx
 from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
 from tests.test_hardening_archives import _HOSTILE
+from tests.test_native import _reference as _by_csv
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -176,7 +177,7 @@ class _Trades:
     """A custom stage: the records of a PDF's table, by its columns' places under its header line."""
 
     def records(
-        self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fr.ReadContext
+        self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fx.ReadContext
     ) -> list[Mapping[str, str]]:
         del read
         assert layout is not None
@@ -200,7 +201,7 @@ def test_a_pdf_s_records_come_from_a_custom_stage_with_the_library_s_layout() ->
 
 class _Wrong:
     def records(
-        self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fr.ReadContext
+        self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fx.ReadContext
     ) -> list[Mapping[str, str]]:
         del lines, layout, read
         return [{"asset": "A", "shares": "1", "price": "2"}]
@@ -208,8 +209,8 @@ class _Wrong:
 
 def test_a_reader_holds_no_read_s_state() -> None:
     reader = fr.Reader(_Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})")))
-    _, first = reader.read(b"symbol\nACME\n20261116\n")
-    _, second = reader.read(b"symbol\nBETA\n20261117\n")
+    _, first = reader._read(b"symbol\nACME\n20261116\n")
+    _, second = reader._read(b"symbol\nBETA\n20261117\n")
     assert first.stated == {"stamp": "20261116"}
     assert second.stated == {"stamp": "20261117"}
 
@@ -283,7 +284,7 @@ def test_a_pdf_read_as_drawn_without_a_layout() -> None:
 
     class Lines:
         def records(
-            self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fr.ReadContext
+            self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fx.ReadContext
         ) -> list[Mapping[str, str]]:
             del read
             assert layout is None
@@ -314,18 +315,16 @@ def _obs(period: bytes = b"2026-01", value: bytes = b"1.5", status: bytes = b"A"
     return b'<x:Obs TIME_PERIOD="' + period + b'" OBS_VALUE="' + value + b'" OBS_STATUS="' + status + b'"/>'
 
 
-_SDMX = fr.Reader(
-    _Observation,
-    fr.Sdmx(
-        data_set="D",
-        root="message:MessageGroup",
-        data_set_element="x:DataSet",
-        observation="x:Obs",
-        annotations="x:Annotations",
-        prefixes={"x": "urn:x"},
-    ),
-    shape=fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m"),
+_SDMX_FORMAT = fr.Sdmx(
+    data_set="D",
+    root="message:MessageGroup",
+    data_set_element="x:DataSet",
+    observation="x:Obs",
+    annotations="x:Annotations",
+    prefixes={"x": "urn:x"},
 )
+_OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
+_SDMX = fr.Reader(_Observation, _SDMX_FORMAT, shape=_OBSERVATIONS)
 
 
 def test_an_sdmx_data_set_s_observations_with_their_status() -> None:
@@ -358,7 +357,7 @@ def test_a_derived_format_reads_another_reader_s_frame_and_its_context() -> None
         rows: int
         stamp: str
 
-    def shape(frame: pl.DataFrame, read: fr.ReadContext) -> pl.DataFrame:
+    def shape(frame: pl.DataFrame, read: fx.ReadContext) -> pl.DataFrame:
         return pl.DataFrame({"rows": [str(frame.height)], "stamp": [read.matches["trailer"][0]]})
 
     reader = fr.Reader(Count, fr.Derived(inner, shape))
@@ -400,7 +399,7 @@ def test_a_sheet_s_cell_of_another_kind_than_its_field_reads_is_refused(cells: l
 
 def test_a_number_cell_reads_as_text_where_the_field_is_as_written() -> None:
     class Code(msgspec.Struct, frozen=True):
-        code: Annotated[str, fr.AsWritten()]
+        code: Annotated[str, AsWritten()]
 
     assert fr.Reader(Code, fr.Sheet()).rows(workbook({"S": [["code"], [12345], ["A1"]]})) == [Code("12345"), Code("A1")]
 
@@ -588,11 +587,9 @@ class _Described(msgspec.Struct, frozen=True, gc=False):
     unit: str
 
 
+_DESCRIBED_TABLE = fr.Given({"table": "F101"}, table=fr.Headerless(fields=["series", "unit"]))
 _DESCRIBED = fr.Reader(
-    _Described,
-    fr.Csv(separator="\t", quote=None),
-    table=fr.Given({"table": "F101"}, table=fr.Headerless(fields=["series", "unit"])),
-    shape=fr.Numbered("column"),
+    _Described, fr.Csv(separator="\t", quote=None), table=_DESCRIBED_TABLE, shape=fr.Numbered("column")
 )
 
 
@@ -601,7 +598,7 @@ def test_a_headerless_file_s_rows_are_its_fields_given_and_numbered() -> None:
     assert _DESCRIBED.rows(b"FL1\tusd\nFL2\tpct\n") == described
     with pytest.raises(RaggedRowError, match="row 2 has 3 fields, not the file's 2"):
         _DESCRIBED.frame(b"FL1\tusd\nFL2\tpct\tx\n")
-    sheet = fr.Reader(_Described, fr.Sheet(), table=_DESCRIBED.table, shape=fr.Numbered("column"))
+    sheet = fr.Reader(_Described, fr.Sheet(), table=_DESCRIBED_TABLE, shape=fr.Numbered("column"))
     assert sheet.rows(workbook({"S": [["FL1", "usd"], ["FL2", "pct"]]})) == described
     with pytest.raises(ReadError, match="the \\['unit'\\] columns have an empty cell"):
         sheet.frame(workbook({"S": [["FL1", "usd"], ["FL2"]]}))
@@ -667,7 +664,7 @@ def _zipped(members: dict[str, bytes]) -> bytes:
 def test_a_zip_source_streams_its_member_to_the_format_and_notes_its_name() -> None:
     reader = fr.Reader(_Price, fr.Csv(), source=fr.Zip(re.compile(r"prices_\d+\.csv")))
     body = _zipped({"readme.txt": b"x", "prices_1.csv": b"symbol,close,day\nACME,1.5,2026-11-16\n"})
-    frame, read = reader.read(body)
+    frame, read = reader._read(body)
     assert frame.height == 1
     assert read.member == "prices_1.csv"
     with pytest.raises(UnknownLayoutError, match="0 members"):
@@ -679,8 +676,8 @@ def test_a_zip_source_streams_its_member_to_the_format_and_notes_its_name() -> N
 def test_an_sdmx_message_streams_from_a_zip_and_its_faults_are_named() -> None:
     reader = fr.Reader(
         _Observation,
-        _SDMX.format,
-        shape=_SDMX.shape,
+        _SDMX_FORMAT,
+        shape=_OBSERVATIONS,
         source=fr.Zip(re.compile(r".*\.xml")),
     )
     assert reader.rows(_zipped({"D.xml": _message(_obs())})) == [_Observation("S1", dt.date(2026, 1, 1), 1.5, "A")]
@@ -773,8 +770,6 @@ def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_wh
     ]:
         with pytest.raises(LayoutError, match=words):
             fr.Reader(row, fr.Csv())
-    with pytest.raises(LayoutError, match="no fields"):
-        fr.Reader(_Price, fr.Csv(), as_written=["nope"])
 
 
 class _Checked(msgspec.Struct, frozen=True):
@@ -803,13 +798,26 @@ def test_a_cell_out_of_its_field_s_bounds_raises_naming_its_row(row: str, words:
 
 def test_a_field_s_default_fills_its_empty_cell_and_as_written_keeps_its_text() -> None:
     assert _CHECKED.rows(b"code,side,size,lots\nAB,buy,1,\n") == [_Checked("AB", "buy", 1.0)]
-    reader = fr.Reader(_Price, fr.Csv(), as_written=["symbol"])
+
+    class Written(msgspec.Struct, frozen=True):
+        symbol: Annotated[str, AsWritten()]
+        close: float
+        day: dt.date
+
+    reader = fr.Reader(Written, fr.Csv())
     assert reader.rows(b"symbol,close,day\n ACME ,1,2026-11-16\n")[0].symbol == " ACME "
+
+
+def test_a_reader_shows_itself_as_it_was_built_and_reads_two_ways_alone() -> None:
+    reader = fr.Reader(_Price, fr.Csv(), null_values=["ND"], empty=True)
+    assert repr(reader) == f"Reader(_Price, {fr.Csv()!r}, null_values=['ND'], empty=True)"
+    assert repr(_PRICES) == f"Reader(_Price, {fr.Csv()!r})"
+    assert [name for name in dir(reader) if not name.startswith("_")] == ["frame", "rows"]
 
 
 def test_the_engine_refuses_a_frame_it_typed_otherwise_than_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = fr.Reader(_Price, fr.Csv())
-    monkeypatch.setitem(reader.engine.dtypes, "close", pl.Int64)
+    monkeypatch.setitem(reader._engine.dtypes, "close", pl.Int64)
     with pytest.raises(LayoutError, match="the engine typed"):
         reader.frame(b"symbol,close,day\nACME,1,2026-11-16\n")
 
@@ -822,7 +830,7 @@ def test_a_rust_panic_is_a_read_error_and_any_other_base_exception_passes() -> N
     class Raising:
         raised: BaseException
 
-        def grid(self, stream: fr.Stream, read: fr.ReadContext) -> fr.Grid:
+        def grid(self, stream: fx.Stream, read: fx.ReadContext) -> fx.Grid:
             del stream, read
             raise self.raised
 
@@ -883,50 +891,26 @@ def test_titled_states_its_titles_groups_and_a_long_sheet_s_keys_are_text() -> N
     ],
 )
 @pytest.mark.parametrize("fmt", [fr.Csv(), fr.Csv(separator="|", quote=None), fr.Csv(separator=";")])
-def test_a_csv_s_every_reading_is_its_reading_by_csv(text: str, fmt: fr.Csv) -> None:
-    """Each faster reading, where it reads a body, reads it as ``csv`` does; where ``csv`` refuses it, none reads it."""
+def test_a_csv_s_grid_is_its_reading_by_csv(text: str, fmt: fr.Csv) -> None:
+    """A CSV's rows are ``csv``'s, of its lines split at LF; where ``csv`` refuses it, so does the reader."""
     body = text.encode()
-    try:
-        by_csv = fmt._whole(text, body, parse=False)
-    except ReadError:
-        assert not isinstance(fmt._parsed(body, text), fr.Lines)
-        assert fmt._split(text) is None
-        assert fmt.quote is None or fmt.quote not in text or fmt._spanning(body, text) is None
-        with pytest.raises(ReadError):
-            fmt._whole(text, body)
+    by_csv = _by_csv(text, fmt.separator, fmt.quote, strict=True)
+    if isinstance(by_csv[0], str):
+        with pytest.raises(ReadError, match=re.escape(f"row {by_csv[1]}: {by_csv[0]}")):
+            fmt.grid(io.BytesIO(body), fx.ReadContext(body))
         return
-    spanning = fmt.quote is not None and fmt.quote in text and _breaks_as_polars(text)
-    for grid in (
-        fmt._parsed(body, text),
-        fmt._split(text),
-        fmt._spanning(body, text) if spanning else None,
-        fmt._whole(text, body),
-    ):
-        if not isinstance(grid, fr.Lines):
-            continue
-        assert grid.cells.rows() == by_csv.cells.rows()
-        for name in ("widths", "raw", "numbers"):
-            assert getattr(grid, name).to_list() == getattr(by_csv, name).to_list(), name
+    grid = fmt.grid(io.BytesIO(body), fx.ReadContext(body))
+    rows = [list(row[:width]) for row, width in zip(grid.cells.rows(), grid.widths, strict=True)]
+    assert (rows, grid.widths.to_list(), grid.raw.to_list(), grid.numbers.to_list()) == by_csv
 
 
-def test_a_csv_the_parser_reads_otherwise_than_its_lines_is_read_by_csv(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Where polars' parser reads other rows than the lines (never yet seen), the body is read as ``csv`` reads it."""
-    read_csv = pl.read_csv
+def test_a_csv_opening_with_a_space_reads_its_numbers_as_its_grid_does() -> None:
+    class Spaced(msgspec.Struct, frozen=True):
+        count: Annotated[int, Label(" count")]
 
-    def short(*args: typing.Any, **kwargs: typing.Any) -> pl.DataFrame:  # noqa: ANN401
-        frame = read_csv(*args, **kwargs)
-        return frame if kwargs.get("separator") == "\x00" else frame.head(-1)
-
-    monkeypatch.setattr(pl, "read_csv", short)
-    for text in ("a,b\n1,2\n", 'a,b\n"x\ny",z\n'):
-        body = text.encode()
-        by_csv = fr.Csv()._whole(text, body, parse=False)
-        assert fr.Csv().grid(io.BytesIO(body), fr.ReadContext(body, row=_Price)).cells.rows() == by_csv.cells.rows()
-
-
-@pytest.mark.parametrize("text", ['a,b\n"x\ny",z\n', "a,b\n1\x0c2\n", "a,b\n1\r2\n", 'a,b\n"x"y,z\n'])
-def test_a_csv_a_cell_may_span_lines_in_is_read_whole(text: str) -> None:
-    assert fr.Csv()._split(text) is None
+    assert fr.Reader(Spaced, fr.Csv()).rows(b" count\n5\n") == [Spaced(5)]
+    with pytest.raises(ReadError, match="' 5' is not a whole number: row 2"):
+        fr.Reader(Spaced, fr.Csv()).rows(b" count\n 5\n")
 
 
 def test_a_csv_s_dates_alone_booleans_and_as_written_text_under_a_cleaner() -> None:
@@ -936,10 +920,10 @@ def test_a_csv_s_dates_alone_booleans_and_as_written_text_under_a_cleaner() -> N
     assert fr.Reader(Day, fr.Csv()).rows(b"day\n2026-11-16\n") == [Day(dt.date(2026, 11, 16))]
 
     class Open(msgspec.Struct, frozen=True):
-        name: str
+        name: Annotated[str, AsWritten()]
         open: bool
 
-    reader = fr.Reader(Open, fr.Csv(), cells=[fr.Padded()], as_written=["name"])
+    reader = fr.Reader(Open, fr.Csv(), cells=[fr.Padded()])
     assert reader.rows(b"name,open\n a ,true\nb, false\n") == [Open(" a ", open=True), Open("b", open=False)]
     with pytest.raises(ReadError, match="'yes' is not a true or false: row 2"):
         fr.Reader(Open, fr.Csv()).frame(b"name,open\na,yes\n")
@@ -1002,32 +986,20 @@ _MIXED_BODIES = [
 
 @pytest.mark.parametrize("body", _MIXED_BODIES)
 @pytest.mark.parametrize("null_values", [(), ("NA",)])
-def test_a_csv_s_typed_read_is_its_grid_s_reading(body: bytes, null_values: tuple[str, ...]) -> None:
-    """A header and its rows read typed in one pass give the grid's frame, or its error, whichever path reads them."""
-    direct = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
-    by_grid = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
-    by_grid._typed = None
+def test_a_csv_s_plain_columns_typed_natively_are_its_columns_typed_one_by_one(
+    body: bytes, null_values: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The native typer's frame, or its error, is the engine's typing a column at a time, in polars, by its rules."""
+    native = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
+    by_column = fr.Reader(_Mixed, fr.Csv(), null_values=null_values, empty=True)
+    monkeypatch.setattr(by_column._engine, "_fused", lambda *_: {})
     try:
-        expected = by_grid.frame(body)
+        expected = by_column.frame(body)
     except ReadError as e:
         with pytest.raises(type(e), match=re.escape(str(e))):
-            direct.frame(body)
+            native.frame(body)
         return
-    assert direct.frame(body).equals(expected)
-
-
-def test_a_csv_s_typed_read_its_parser_reads_otherwise_is_left_to_the_grid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Where polars' typed read holds other rows than the lines (never yet seen), the grid reads the body."""
-    read_csv = pl.read_csv
-
-    def short(*args: typing.Any, **kwargs: typing.Any) -> pl.DataFrame:  # noqa: ANN401
-        frame = read_csv(*args, **kwargs)
-        return frame if "has_header" in kwargs else frame.head(-1)
-
-    monkeypatch.setattr(pl, "read_csv", short)
-    reader = fr.Reader(_Mixed, fr.Csv())
-    assert reader._typed is not None
-    assert fr.Csv().typed(_MIXED_BODIES[0], reader._typed, []) is None
+    assert native.frame(body).equals(expected)
 
 
 class _Plain(msgspec.Struct, frozen=True):
@@ -1080,6 +1052,18 @@ def test_a_sheet_s_typed_read_is_its_grid_s_reading(
     assert direct.frame(body).equals(expected)
 
 
+def test_a_sheet_s_typed_read_the_engine_refuses_is_read_again_by_its_grid_to_name_the_row() -> None:
+    class Count(msgspec.Struct, frozen=True):
+        n: Annotated[int, msgspec.Meta(ge=0)]
+
+    body = workbook({"S": [["n"], [1], [-1]]})
+    reader = fr.Reader(Count, fr.Sheet(sheet="S"))
+    assert reader._typed is not None
+    assert fr.Sheet(sheet="S").typed(body, reader._typed, []) is not None
+    with pytest.raises(ReadError, match="cell -1 is not at least 0: row 3"):
+        reader.frame(body)
+
+
 def test_a_sheet_s_typed_read_of_text_alone_leaves_a_row_of_spaces_to_the_grid() -> None:
     """A row whose every cell is text of spaces is one the grid finds empty, and refuses: the one load leaves it."""
 
@@ -1104,7 +1088,11 @@ def test_a_sheet_reads_by_its_grid_where_a_field_is_not_plain() -> None:
         d: Annotated[dt.date, Format("%Y-%m-%d")]
 
     assert fr.Reader(Dated, fr.Sheet())._typed is None
-    assert fr.Reader(_Plain, fr.Sheet(), as_written=["s"])._typed is None
+
+    class Written(msgspec.Struct, frozen=True):
+        s: Annotated[str, AsWritten()]
+
+    assert fr.Reader(Written, fr.Sheet())._typed is None
 
 
 def test_a_sheet_s_typed_read_raises_what_is_no_failure_of_fastexcel_s(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1131,12 +1119,6 @@ def test_an_xls_sheet_is_read_by_its_grid_where_its_one_load_finds_another_heade
     assert fr.Sheet(sheet="ngsstats 2026 (2021-2025)").typed(body, reader._typed, []) is None
     with pytest.raises(RaggedRowError, match="row 2 holds a cell right of the header's last"):
         reader.frame(body)
-
-
-def test_a_csv_s_rows_too_wide_for_one_pattern_are_left_to_the_grid() -> None:
-    """A width whose row pattern is past the regex engine's size is the grid's to read: no count, and no error."""
-    for width, rows in ((700, 1), (1_000, None)):
-        assert fr.Csv()._rows_of('"x"' + ",x" * (width - 1) + "\n", '"', width) == rows
 
 
 class TestWhereAReadWentWrong:
@@ -1460,7 +1442,7 @@ class TestHeaderRules:
         ],
     )
     def test_a_rule_that_could_never_read_its_struct_is_refused_when_built(
-        self, rule: fr.HeaderRule, words: str
+        self, rule: fx.HeaderRule, words: str
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             fr.Reader(self.Holding, fr.Csv(), table=fr.Header(header=rule))
@@ -2354,16 +2336,16 @@ class TestHtml:
                 return [table for table in super().tables(doc) if table.css("caption")]
 
             @typing.override
-            def rows(self, table: Element) -> fr.HtmlRows:
+            def rows(self, table: Element) -> fx.HtmlRows:
                 from flatread.pages import cell_text, table_cells  # noqa: PLC0415 (the helpers a format reads with)
 
                 (caption,) = table.css("caption")
                 header = ["Asset Name", "Rate"]
                 found, numbers = table_cells(table, header)
-                return fr.HtmlRows(header, found, numbers, stated={"day": cell_text(caption)})
+                return fx.HtmlRows(header, found, numbers, stated={"day": cell_text(caption)})
 
             @typing.override
-            def value(self, cell: Element, column: Column, read: fr.ReadContext) -> str:
+            def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
                 text = super().value(cell, column, read)
                 if column.field == "rate" and not text.endswith("%"):
                     msg = f"{text!r} is no percent"
@@ -2390,7 +2372,7 @@ class TestHtml:
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class Wrong(fr.Html):
             @typing.override
-            def value(self, cell: Element, column: Column, read: fr.ReadContext) -> str:
+            def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
                 msg = "declared wrong"
                 raise LayoutError(msg)
 
@@ -2486,7 +2468,7 @@ class TestHtmlRecords:
                 return cell_text(element) != "May"
 
             @typing.override
-            def value(self, cell: Element, column: Column, read: fr.ReadContext) -> str:
+            def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
                 return super().value(cell, column, read).upper()
 
         stage = NoMay(record="div.meeting", heading="h4", heading_pattern=re.compile(r"(?P<year>\d{4}) meetings"))
@@ -2526,7 +2508,7 @@ class TestHtmlRecords:
     def test_a_stage_read_with_no_struct_reads_each_cell_as_its_text(self) -> None:
         columns = {"title": Column("title", "File", str, None, None, None)}
         body = b'<table><tr><th>File</th></tr><tr><td><a href="/a">A</a></td></tr></table>'
-        grid = fr.Html().grid(io.BytesIO(body), fr.ReadContext(body, columns=columns))
+        grid = fr.Html().grid(io.BytesIO(body), fx.ReadContext(body, columns=columns))
         assert grid.text.rows() == [("A",)]
 
 

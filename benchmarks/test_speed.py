@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from pytest_codspeed import BenchmarkFixture
 
+    from flatread.next import extend as fx
     from flatread.pdf import PdfLine
 
 
@@ -233,7 +234,7 @@ NEXT_OBSERVATIONS = fr.Reader(
 
 class _NextTrades:
     def records(
-        self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fr.ReadContext
+        self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fx.ReadContext
     ) -> list[Mapping[str, str]]:
         del read
         assert layout is not None  # noqa: S101 (the reader's)

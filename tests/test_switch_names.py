@@ -22,6 +22,8 @@ def _pieces() -> list[type]:
     found: list[type] = []
     for info in pkgutil.iter_modules(flatread.__path__, "flatread."):
         module = importlib.import_module(info.name)
+        if not (module.__file__ or "").endswith(".py"):  # the native core, whose classes have no Python source
+            continue
         found += [cls for cls in vars(module).values() if inspect.isclass(cls) and cls.__module__ == info.name]
     return found
 

@@ -1,0 +1,104 @@
+# A native core and the 1.0 API
+
+Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, 2026-11-27.
+
+## Intent
+
+flatread 1.0 has one public API and two outputs. `reader.frame(body)` returns a polars DataFrame of the row struct's
+fields, and `reader.rows(body)` returns a list of the struct. A reader is built from values, as `flatread.next` builds
+one. Internally, its hot paths are Rust, held cell for cell to the Python they replace.
+
+## What exists today (0.5.0, `47f9ccf`)
+
+- Two APIs side by side. The 7.x readers are a class per quirk (`flatread.delimited`, `flatread.sheets`, ...). The
+  `flatread.next` preview builds a reader from values: `Reader(Row, Csv(...), table=Trailer(...))`. The README already
+  says 1.0 is when `next` replaces 7.x.
+- No Rust of its own. polars, msgspec and calamine are native, and flatread drives them from Python.
+- Measured on an M4 Max, best of 7, with the bodies from `benchmarks/test_speed.py`:
+
+  | read | time | where it goes |
+  |---|---:|---|
+  | `next` CSV, 3.1 MB, `frame` | 13.7 ms | polars' own `read_csv` is 5.5 ms; the rest is 20 to 40 separate `collect`s of checks |
+  | `next` CSV, `rows` | 25 ms | plus about 11 ms of Python building 100k structs |
+  | `next` CSV, `misquoted=True` or the grid fallback | 137 to 265 ms | pure-Python `csv.reader`, plus building rows |
+  | `next` SDMX, 1.5 MB | 38 ms | a Python loop over the observations |
+  | PDF | 25 ms | pdfminer, pure Python: out of scope |
+
+- The CSV format reads a body four ways (`_parsed`, `_spanning`, `_split`, `_whole`), plus a typed fast path
+  (`typed`, with a regex row check run in a thread). Each way is a heuristic that makes polars agree with
+  `csv.reader`, and each falls back to the next: about 350 lines.
+
+## Goals
+
+1. **The public API, smallest and complete.** `import flatread as fr` gives the reader and every stage. A reader has
+   two public methods, `frame` and `rows`. Field markers live in `flatread.fields`, errors in `flatread.errors`, and
+   the protocols for writing a stage of your own in one module of their own. Internals such as the engine, the read
+   context and the grids are not part of the reader-author's surface.
+2. **Rust where the time is.** One tokenizer for delimited text with `csv.reader`'s exact semantics replaces all four
+   CSV readings and the typed fast path. One pass types plain text columns. Structs are built from the frame in Rust.
+3. **Nothing read differently.** Each kernel is held to an oracle in the test suite: Python's `csv` module for the
+   tokenizer, and the polars expressions it replaces for the typer. Hypothesis tests compare the two on generated
+   bodies.
+
+## Non-goals
+
+- A third output (an iterator, a lazy frame, an Arrow table). The two outputs are the API.
+- Rewriting what is already native: polars' date parsing (chrono), calamine's sheet load, zlib's inflate.
+- PDF in Rust. pdfminer is the cost, and a PDF parser is its own project.
+
+## Approaches
+
+- **A. A Rust extension inside flatread (chosen).** A PyO3 module `flatread._native`, built by maturin, in the same
+  style as fnquant-kernels: edition 2024, `unsafe_code = "forbid"`, release profile. Columns cross into polars as Arrow
+  arrays through the Arrow PyCapsule interface (`pyo3-arrow`), so flatread depends on no polars crate and no polars
+  version.
+- **B. pyo3-polars, typing inside a polars plugin.** It would put the kernels in polars expressions, but it ties
+  every wheel to polars' Rust ABI and version, and builds the polars crate (minutes per build).
+- **C. Keep Python and merge the collects.** This is cheapest and gains perhaps 1.5x on the fast path. It does
+  nothing for the grid paths, which are where the 10x is.
+
+## The design
+
+### Native core (`src/lib.rs` → `flatread._native`)
+
+- `split_csv(body, separator, quote, strict)` returns one Arrow record batch: the cell columns `0..w` (Utf8View, an
+  empty cell null, a short row padded with nulls), and `width`, `raw` and `number` per row. A row is what
+  `csv.reader` reads from the body's lines split at LF: CRLF ends a line, and a lone CR is cell text. A quoted cell
+  may span lines, and a doubled quote is one quote. In strict mode, a character after a closing quote other than the
+  separator or a line end raises; in loose mode (`misquoted`), it is text, and a quoted cell open at the end runs to
+  the end. The errors carry `csv`'s own wording, so messages do not change.
+- `type_plain(frame, fields, null_values, exact)`: one pass over each text column for an `int`, `float`, `bool` or
+  `str` field, with null words, exact mode and underflow, the columns over a thread a core past 50,000 cells. A
+  column holding a cell its field refuses comes back refused, and the engine types it again in polars to name the cell.
+- A panic is caught at the boundary and raised as `ReadError`, as polars' and calamine's already are.
+
+### Public API (1.0)
+
+- `flatread` exports `Reader` and the stages; `flatread.next` becomes the top level, and 7.x's modules go once
+  `next` reads everything they read (fixed width `Span`, `Joined`, `Cell`, XML).
+- `Reader.read` (the frame plus its `ReadContext`) is no longer public: a stage reads the context through the
+  protocol it implements.
+- `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `ReadContext`, `HtmlRows` and the protocols move to
+  `flatread.next.extend` (`flatread.extend` at 1.0), the module for writing a stage; `Engine` is private.
+- `AsWritten` moves to `flatread.fields`, beside the other markers, and replaces `Reader(as_written=...)`: one way to
+  say a field's cells are their text as written.
+- A table finder's `stated` and `vouches` are the finder's own constants, not constructor arguments.
+
+## Constraints
+
+- Python 3.14 only. One abi3 wheel per platform is not available below 3.14's stable ABI, so it builds per platform.
+- A git install now needs a Rust toolchain. Consumers pin tags, so none breaks before upgrading. Shipping wheels
+  (a release workflow, as fnquant-kernels has) is a separate step, and publishing needs the owner's go-ahead.
+- CI's runners have Rust installed. Every job that installs flatread builds the extension.
+
+## Order of work
+
+1. Packaging (maturin), `split_csv`, and the CSV format rebuilt on it; the four readings deleted. (Done.)
+2. `type_plain`, its columns over a thread a core, and the CSV typed path deleted. (Done.) `build_rows` was measured
+   and dropped: `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per
+   100k rows), which Rust would have to do as well.
+3. The API moves above. (Done.)
+4. Porting the 7.x readers `next` still lacks (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
+   `flatread.next` to the top level: 1.0. This is its own project.
+5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
+   read) and the SDMX grid (a Python loop over lxml's events).
