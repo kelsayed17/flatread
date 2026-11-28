@@ -79,6 +79,14 @@ both kinds reads each by its own library. Each cell is of the kind xlrd reads (a
 error cell is its code as text, `#N/A`), its text as fastexcel would write it, under every table finder: `Cut` is
 7.x's `BiffSheet`'s cut. xlrd stays in the `excel` extra.
 
+`flatread.next`'s `Sheet` says what an empty row inside its table is with `blank_rows`, as 7.x's `_blank_rows` does:
+`"refuse"` (the default, as before) raises; `"drop"` reads it as no row; `"keep"`, a row of no values. It holds under
+every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Noted`, `Headerless`,
+and `Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name
+the sheet's own row. `Cut` and `Found` drop their empty rows, as before. A sheet's `Headerless` table now refuses an
+empty row too, as 7.x's does, where it read a row of no values: `Sheet(blank_rows="keep")` reads it so. The grid
+carries the rule (`Cells.blank_rows`, in `flatread.next.extend`).
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

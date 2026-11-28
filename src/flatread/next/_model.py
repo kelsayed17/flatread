@@ -94,7 +94,9 @@ class Cells:
     document's records); *floats* a number cell's value and *moments* a moment cell's, null elsewhere. *raw* is each
     row's text, its cells joined by tabs up to its last filled one (what a title matches), *numbers* each row's number
     in the file. A format that knows its table's labels (a document's records, an SDMX message's attributes) names
-    them as *header*: then every row is a row.
+    them as *header*: then every row is a row. *blank_rows* is what an empty row inside a table is, which a finder
+    that reads a table's rows to its end holds it to: ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of
+    no values (``Sheet(blank_rows=...)``).
     """
 
     text: pl.DataFrame
@@ -104,6 +106,7 @@ class Cells:
     floats: pl.DataFrame | None = None
     moments: pl.DataFrame | None = None
     header: Sequence[str] | None = None
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
     @property
     def height(self) -> int:

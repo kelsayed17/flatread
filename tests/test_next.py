@@ -3818,3 +3818,87 @@ class TestABiffWorkbook:
 
         with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
             fr.Reader(_WhereName, fr.Sheet()).rows(_biff3())
+
+
+class TestASheetsBlankRows:
+    """``Sheet(blank_rows=...)``: an empty row inside a table refused, dropped or kept, as 7.x's ``_blank_rows``."""
+
+    class Day(msgspec.Struct, frozen=True, gc=False):
+        row: int
+        day: Annotated[dt.date | None, Label("Date")]
+        close: Annotated[float | None, Label("Close")]
+
+    class OfTheSheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Day` as 7.x's reader reads it: its ``row`` the sheet's (``_numbered``)."""
+
+        row: int
+        day: Annotated[dt.date | None, Label("Date")]
+        close: Annotated[float | None, Label("Close")]
+
+    _BODY = workbook(
+        {
+            "S": [
+                ["Disclaimer"],
+                ["Date", "Close"],
+                [dt.date(1999, 12, 31), 24.6],
+                [None, None],
+                [dt.date(2000, 1, 3), 2],
+            ]
+        }
+    )
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[typing.Any]], body: bytes) -> object:
+        try:
+            return [tuple(msgspec.structs.astuple(row)) for row in read(body)]
+        except ReadError as e:
+            return type(e)
+
+    @pytest.mark.parametrize("blank_rows", ["refuse", "drop", "keep"])
+    def test_a_blank_row_reads_as_sheet_file_reads_it(self, blank_rows: Literal["refuse", "drop", "keep"]) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestASheetsBlankRows.OfTheSheet]):
+            _blank_rows = blank_rows
+            _numbered = "row"
+
+        reader = fr.Reader(
+            self.Day,
+            fr.Sheet(blank_rows=blank_rows),
+            table=fr.Header(header_row=2),
+            shape=fr.Numbered("row", of="file"),
+        )
+        seven = Seven(self.OfTheSheet, sheet="S", header_row=2)
+        expected = {
+            "refuse": ReadError,
+            "drop": [(3, dt.date(1999, 12, 31), 24.6), (5, dt.date(2000, 1, 3), 2.0)],
+            "keep": [(3, dt.date(1999, 12, 31), 24.6), (4, None, None), (5, dt.date(2000, 1, 3), 2.0)],
+        }[blank_rows]
+        assert self._outcome(reader.rows, self._BODY) == self._outcome(seven.rows, self._BODY) == expected
+
+    @pytest.mark.parametrize("blank_rows", ["refuse", "drop"])
+    def test_a_headerless_or_preamble_table_holds_its_sheet_s_rule(self, blank_rows: Literal["refuse", "drop"]) -> None:
+        from flatread.sheets import PreambleSheet, SheetFile  # noqa: PLC0415 (the 7.x readers it replaces)
+
+        class Terms(SheetFile[_WhereName]):
+            _header = False
+            _blank_rows = blank_rows
+
+        class Found(PreambleSheet[_WhereName]):
+            _blank_rows = blank_rows
+
+        body = workbook({"S": [["A note"], [None], ["Name"], ["a"], [None], ["b"]]})
+        sheet = fr.Sheet(blank_rows=blank_rows)
+        headerless = fr.Reader(_WhereName, sheet, table=fr.Headerless())
+        preamble = fr.Reader(_WhereName, sheet, table=fr.Preamble())
+        dropped = blank_rows == "drop"
+        terms = [("A note",), ("Name",), ("a",), ("b",)] if dropped else ReadError
+        seven = Terms(_WhereName, sheet="S", header_row=0)
+        assert self._outcome(headerless.rows, body) == self._outcome(seven.rows, body) == terms
+        found = [("a",), ("b",)] if dropped else ReadError
+        assert self._outcome(preamble.rows, body) == self._outcome(Found(_WhereName, sheet="S").rows, body) == found
+
+    def test_a_rule_of_another_word_is_refused_when_built(self) -> None:
+        skip: typing.Any = "skip"
+        with pytest.raises(LayoutError, match=r"^a sheet's blank row is refused, dropped or kept, not 'skip'$"):
+            fr.Sheet(blank_rows=skip)

@@ -438,7 +438,13 @@ class Sheet:
     Its grid is a rectangle of the sheet's cells from row 1, each row numbered as Excel numbers it: a cell is text, a
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
-    :class:`Titled` title matches.
+    :class:`Titled` title matches. *blank_rows* is what an empty row inside the table is, under every finder that
+    reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Trailer`,
+    :class:`Noted`, :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
+    ``"drop"``, a gap no row stands for (Cboe's VXO archive, between two days); ``"keep"``, a row of no values (a table
+    whose rows keep their places, CFTC's Swaps Report), as 7.x's ``_blank_rows`` reads it. Each row keeps its number,
+    so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Cut` and a :class:`Found` drop
+    their empty rows whatever it says.
 
     fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
     which calamine cannot open: xlrd reads it, as 7.x's ``BiffSheet`` does, each cell of the kind xlrd reads and its
@@ -452,9 +458,13 @@ class Sheet:
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
     #: read as its text's number, strictly (7.x's ``TextNumbersSheet``; with ``cells=[Padded()]``, its ``PaddedSheet``).
     text_numbers: bool = False
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
     every: bool = False
 
     def __post_init__(self) -> None:
+        if self.blank_rows not in ("refuse", "drop", "keep"):
+            msg = f"a sheet's blank row is refused, dropped or kept, not {self.blank_rows!r}"
+            raise LayoutError(msg)
         if isinstance(self.sheet, bool) or (isinstance(self.sheet, int) and self.sheet < 0):
             msg = f"a sheet's place in its workbook counts from 0, not {self.sheet!r}"
             raise LayoutError(msg)
@@ -650,6 +660,7 @@ class Sheet:
             kinds=kinds,
             floats=floats,
             moments=moments,
+            blank_rows=self.blank_rows,
         )
         return _stating(cells, places, read)
 
@@ -684,7 +695,9 @@ class Sheet:
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(sheet.nrows), numbers=_numbered(sheet.nrows)), places, read)
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
-        cells = Cells(text, raw.alias("raw"), _numbered(text.height), kinds=kinds, floats=floats, moments=moments)
+        cells = Cells(
+            text, raw.alias("raw"), _numbered(text.height), kinds, floats, moments, blank_rows=self.blank_rows
+        )
         return _stating(cells, places, read)
 
 
@@ -1028,13 +1041,24 @@ def _header_table(grid: Grid) -> Table:
         msg = f"row {row} holds a cell right of the header's last, column {width}"
         raise RaggedRowError(msg, row=row)
     kept = rows.text.columns[:width]
-    empty = rows.text.select(pl.all_horizontal(pl.col(kept).is_null())).to_series() if kept else None
-    if empty is not None and (at := empty.arg_true()).len():
-        row = int(rows.numbers[int(at[0])])
+    _check_header(header)
+    return _blanks(_named(rows, kept, _unique(header)), grid.blank_rows)
+
+
+def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) -> Table:
+    """Return a grid's *table* with its empty rows as *blank_rows* says: refused (naming the first), dropped or kept."""
+    if blank_rows == "keep" or not table.cells.width:
+        return table
+    empty = table.cells.select(pl.all_horizontal(pl.all().is_null())).to_series()
+    if not (at := empty.arg_true()).len():
+        return table
+    if blank_rows == "refuse":
+        row = int(table.numbers[int(at[0])])
         msg = f"row {row} is empty, and a table's rows run to its end"
         raise ReadError(msg, row=row)
-    _check_header(header)
-    return _named(rows, kept, _unique(header))
+    return table.with_frames(
+        [None if f is None else f.filter(~empty) for f in table.frames()], table.numbers.filter(~empty)
+    )
 
 
 def _named(grid: Cells, kept: Sequence[str], labels: Sequence[str]) -> Table:
@@ -1079,7 +1103,8 @@ class Header:
     """The table is the grid: its first row the header, every row below it a row.
 
     A line's row is as wide as the header; a sheet's header runs to its last filled cell, and a row of the sheet must
-    hold no cell right of it and some cell under it. The header is the struct's labels in order, unless a *header*
+    hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s
+    *blank_rows*). The header is the struct's labels in order, unless a *header*
     rule reads it (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first
     (from 1) drops the rows above it unread (a title, a source): the grid's table starts there.
     """
@@ -1225,7 +1250,8 @@ class Headerless:
 
     *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states, in the struct's
     order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
-    the table's last column, and its columns are the sheet's first.
+    the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
+    sheet's *blank_rows* says.
     """
 
     fields: Sequence[str] | None = None
@@ -1273,7 +1299,7 @@ class Headerless:
             )
             text = typing.cast("pl.DataFrame", text)
             grid = dataclasses.replace(grid, text=text, kinds=kinds, floats=floats, moments=moments)
-        return _named(grid, [str(at) for at in range(width)], labels)
+        return _blanks(_named(grid, [str(at) for at in range(width)], labels), grid.blank_rows)
 
 
 @dataclasses.dataclass(frozen=True)
