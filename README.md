@@ -205,7 +205,9 @@ the file (`of="table"`, its place in the table). A text field's pattern is msgsp
 every read checks, in place of 7.x's `Shape`: searched, as msgspec searches it (anchor it, `^...$`, to match the whole
 cell), by polars' regex engine, which has no look-around. A stage of a format's own implements one of the protocols in
 `flatread.next.extend` (`Source`, `Parser`, `TableFinder`, `HeaderRule`, `Shaper`, `Cleaner`, `Records`), handed the
-read's `ReadContext`; one built on another reader reads it through `frame_and_context(reader, body)`.
+read's `ReadContext`; one built on another reader reads it through `frame_and_context(reader, body)`. A zip too large
+to hold is read beside the reader, as its download arrives: `stream_zip(chunks, member=...)` yields the member's bytes
+as they inflate and checks its CRC-32 at its end, for a reader of the member or of its blocks of whole lines.
 
 ## Install
 

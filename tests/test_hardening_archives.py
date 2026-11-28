@@ -19,6 +19,7 @@ from flatread.errors import LayoutError, ReadError
 from flatread.fields import Label
 from flatread.markup import NestedXml, XmlFile, parse_xml
 from flatread.sdmx import SdmxCsv, SdmxObservations
+from tests.support.zips import zipped
 from tests.test_sdmx import _GOOD, _TWO, _Data, _message, _Obs, _ObsOf, _one, _Zipped
 
 if typing.TYPE_CHECKING:
@@ -168,11 +169,14 @@ async def _streamed(body: bytes, zip_: StreamedZip | None = None) -> bytes:
 
 
 def _local(name: str, data: bytes, *, crc: int | None = None) -> bytes:
-    """Return a stored member's local header and data: all a forward read needs."""
+    """Return a zip of one stored member: its local header and data, then its directory's signature.
+
+    That is all a forward read needs: the signature shows the member's sizes were its own.
+    """
     crc = zlib.crc32(data) if crc is None else crc
     encoded = name.encode()
     header = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0, crc, len(data), len(data), len(encoded), 0)
-    return header + encoded + data
+    return header + encoded + data + b"PK\x01\x02"
 
 
 class _Nested(StreamedZip):
@@ -188,21 +192,14 @@ async def test_a_streamed_name_not_its_flag_s_utf8_raises() -> None:
         await _streamed(_bad_name())
 
 
-@pytest.mark.parametrize("seekable", [True, False], ids=["sized", "described"])
-@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED], ids=["stored", "deflated"])
-async def test_a_zip64_member_raises_before_any_text(method: int, *, seekable: bool) -> None:
-    class _Stream(io.BytesIO):
-        @typing.override
-        def seekable(self) -> bool:
-            return seekable
-
-    out = _Stream()
-    with zipfile.ZipFile(out, "w", compression=method) as archive, archive.open("x.csv", "w", force_zip64=True) as f:
-        f.write(_CSV)
-    texts: list[bytes] = []
-    with pytest.raises(ReadError, match=r"^the zip's 'x\.csv' is a zip64 member, which is not read$"):
-        texts.extend([text async for text in StreamedZip(re.compile(r"x\.csv")).inflated(_chunks(out.getvalue()))])
-    assert texts == []
+@pytest.mark.parametrize(
+    ("method", "described"),
+    [(zipfile.ZIP_STORED, False), (zipfile.ZIP_DEFLATED, False), (zipfile.ZIP_DEFLATED, True)],
+    ids=["stored", "deflated", "deflated-described"],
+)
+async def test_a_zip64_member_reads_by_its_zip64_record_or_its_descriptor(method: int, *, described: bool) -> None:
+    """A stored one whose size its descriptor alone states is refused, its end no forward read can find: elsewhere."""
+    assert await _streamed(zipped(("x.csv", _CSV, method), described=described, zip64=True)) == _CSV
 
 
 async def test_a_zip_in_the_stored_zip_raises() -> None:

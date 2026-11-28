@@ -301,6 +301,70 @@ when the reader is built, where each such cell read as no value. A shape may che
 built, as a format may: `Observations` over a struct with no column of its period, value or status (an `Sdmx`'s
 series) raises `LayoutError` then, where every read raised polars' `ColumnNotFoundError`.
 
+`flatread.next.stream_zip(chunks, member=...)` reads one member of a zip too large to hold as its async download
+arrives, as 7.x's `StreamedZip` does, its switches `_alone` and `_nested` as `alone=` and `nested=`: an async iterator
+of the member's bytes as they inflate, a MiB at most a step, the member's CRC-32 and size checked once it ends, the rest
+of the zip never fetched. It is a function beside the reader, not a source, as a reader's finders need the whole table:
+a caller joins the bytes for a reader of the member alone, or cuts them into blocks of whole lines and reads each. A
+*member* that is no compiled pattern of `str` raises `LayoutError` at the call, and `Zip`'s when the stage is built: a
+`str` raised `AttributeError`, and a bytes pattern `TypeError`, reading a zip, and a `bare` one read a body that is no
+zip, so such a reader that read only bare bodies is now refused when built.
+
+The forward read that `stream_zip` and 7.x's `StreamedZip` share changed in four ways:
+
+- **It reads more.** A zip64 member is read by its zip64 record's sizes, or its descriptor's 8-byte ones, where it was
+  refused. A member past 4 GiB as java.util.zip writes one, its descriptor's sizes 8 bytes with no zip64 record, is
+  read, where it was read whole and then called damaged: a descriptor is read as the layout, of either width, signed
+  or not, that states the sizes the member's data has, and of two, the one a zip record follows. A member with a
+  descriptor whose header states its sizes too (Info-ZIP's streamed members) is read by them, where a stored one was
+  refused, and one before the one read is passed by them, an encrypted one too, as one without a descriptor was. A
+  member before the one read compressed by another method is passed by its size, where it was refused. With
+  `nested`, every zip stored in the zip is looked through in turn, and the zip's own members too, where only the first
+  stored zip was: a `.ZIP` as well as a `.zip`, and one Info-ZIP streams, its size beside its descriptor. A `.zip`
+  member that opens as no zip, is encrypted, or is empty, is passed as any other member. A member's name and sizes
+  are read as `zipfile` reads them: by Info-ZIP's Unicode Path record (one that is no UTF-8 raising `EncodingError`,
+  as `zipfile` refuses it), and to a NUL, where the name was the header's bytes alone, and by a zip64 record only where the header's size is `0xFFFFFFFF`, so a zip copied from one past
+  4 GiB, which keeps the record beside its real sizes, reads, where it was refused as zip64. A deflated member of no
+  data is empty, where it would not inflate; a member whose header states its sizes beside a descriptor's flag is
+  read by them where no descriptor follows; and a mark a zip written to be split opens with is passed, where the zip
+  was no zip.
+- **It refuses what it accepted.** A member must be followed by the next member's local header or the central
+  directory, or the sizes its header states are not its own: a stored member whose header stated sizes of 0 read as
+  empty, and now raises `CorruptArchiveError`, as does an end record right after the member, which `alone` called a
+  second member (`UnknownLayoutError`), and a zip that ends right after the member raises `TruncatedFileError`, where
+  without `alone` it was read. A deflated member's data is read no further than its header states, beside a
+  descriptor too, where a stream that never ended was read without end. Sizes of `0xFFFFFFFF` in a header with no
+  zip64 record raise `CorruptArchiveError`, where the member was refused as zip64 (`ReadError`), as does a stored
+  member whose header states two sizes, where its data's size was taken, so a stored zip before the member whose data
+  size was zeroed no longer passes for the next member and its own. The member read with
+  a descriptor is checked against its data's size there too, as a stored zip under `nested` is against both sizes its
+  header states, where its data's alone was. A stored member whose size only its descriptor states is refused, an
+  empty one too, where it was "compressed by method 0": read forward, data that opens as an empty member's descriptor
+  would could pass for one, and a member planted after it be read in another's place. An encrypted member is refused
+  as encrypted (`ReadError`), before its method is looked at, where it would not inflate (`CorruptArchiveError`): one
+  flagged encrypted over data in the clear, which was read, too. A member before the one read whose header
+  central-directory encryption masks is refused as encrypted.
+- **It names what it refused.** A member before the one read whose header states other sizes than its own raises
+  `CorruptArchiveError`, where the zip was said to hold no member matching (`UnknownLayoutError`), and one whose
+  descriptor states another data size, so too; damage within its data that leaves its size its own does not matter,
+  as before, as it is not read. A zip of no member, its end record alone, zip64's too, holds no member matching
+  (`UnknownLayoutError`), as `Zip` says, where it was no zip (`CorruptArchiveError`). A zip stored in the zip cut short
+  is damaged (`CorruptArchiveError`), not a download cut. A deflated member that will not inflate is named, and an
+  error of one member names it as `ReadError.member` too, a header cut inside its extra field included.
+- **It yields in even steps.** A stored member is yielded a MiB at most a step, as a deflated one is, however large
+  its chunks. A giant chunk is inflated a MiB of its data at a time, where its rest was copied at every step, and
+  many small members in one chunk read in time linear in it, where each member's descriptor moved the rest of it. A
+  member whose last step filled its MiB while zlib held more yields its last bytes at once, where it waited for the
+  next chunk. The read stops once the signature of the record after the member has arrived, after its descriptor
+  where it has one: where the member ends a chunk, that is one chunk more than 7.x fetched without `alone`.
+
+As before, the first member matching is the one read: a forward read stops at it and never sees a later one, which
+`alone` refuses; and of a zip set before another one, in one body, the first is read, where `zipfile` reads the last. The read takes a member's local header at its word where the next member's local header or the
+central directory follows the member: damage that leaves a header consistent goes unseen, as where a stored member's
+CRC-32 and sizes are all zeroed and its data is itself a zip, whose first record then passes for the next member's;
+`alone` refuses that too, where the data opens with a local header. A deflated member whose header overstates its data's size reads as before, its data ending
+where its stream does where one of those records follows the stream.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being
