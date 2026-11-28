@@ -3642,6 +3642,27 @@ class TestAWorkbookOfParts:
         expected = [self.Yearly(2026, "b", 2), self.Yearly(2026, "c", None), self.Yearly(2025, "a", 1)]
         assert self._outcomes(body) == (expected, expected)
 
+    def test_the_workbook_opens_once_keeping_one_sheet_s_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from flatread import sheets  # noqa: PLC0415 (the workbook's opener, which next's Sheet loads with)
+
+        opened, kept = [], []
+        opener, forget = sheets._workbook, sheets._BoundedXlsx.forget
+
+        def counted(body: bytes) -> object:
+            opened.append(book := opener(body))
+            return book
+
+        def forgotten(book: sheets._BoundedXlsx) -> None:
+            kept.append(sorted(book._kept))
+            forget(book)
+
+        monkeypatch.setattr(sheets, "_workbook", counted)
+        monkeypatch.setattr(sheets._BoundedXlsx, "forget", forgotten)
+        body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2024, 2025, 2026)})
+        assert [row.count for row in self._READER.rows(body)] == [2024, 2025, 2026]
+        assert len(opened) == 1
+        assert kept == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
+
     def test_a_sheet_of_another_name_raises(self) -> None:
         body = workbook({"stats 2026": [["Name", "Count"], ["b", 2]], "Notes": [["Name", "Count"]]})
         assert self._outcomes(body) == (UnknownLayoutError,) * 2

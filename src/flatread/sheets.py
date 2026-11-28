@@ -552,6 +552,10 @@ class _BoundedXlsx(fastexcel.ExcelReader):
             self._referenced |= _check_xlsx_span(self._body, unbounded, self._kept)
             self._unbounded.difference_update(unbounded)
 
+    def forget(self) -> None:
+        """Drop the text kept for the sheets bounded so far: a read sheet by sheet keeps one sheet's at a time."""
+        self._kept.clear()
+
     def unnumbered(self, sheet: str, columns: Collection[int]) -> pl.DataFrame | None:
         """Return the cells of *columns* (``A`` is 0) on loaded *sheet* that are no number cells, as its part writes.
 

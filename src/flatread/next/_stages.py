@@ -460,6 +460,8 @@ class Sheet:
     text_numbers: bool = False
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
     every: bool = False
+    #: The workbook a read sheet by sheet opened once (:meth:`each`), which each of its sheets' parts reads from.
+    _book: typing.Any = dataclasses.field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.blank_rows not in ("refuse", "drop", "keep"):
@@ -479,16 +481,22 @@ class Sheet:
 
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
         """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
-        from flatread.sheets import _biff_book, _workbook  # noqa: PLC0415 (the excel extra)
+        from flatread.sheets import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
 
         pattern = typing.cast("re.Pattern[str]", self.sheet)
-        names = _biff_book(body).sheet_names() if _biff(body) else _workbook(body).sheet_names
+        biff = _biff(body)
+        book = _biff_book(body) if biff else _workbook(body)
+        names = book.sheet_names() if biff else book.sheet_names
         matched = [match for match in map(pattern.fullmatch, names) if match is not None]
         if not names or len(matched) != len(names):
             msg = f"the workbook holds the sheets {names[:5]!r}, not one or more, each matching {pattern.pattern!r}"
             raise UnknownLayoutError(msg)
         for match in matched:
-            yield match, dataclasses.replace(self, sheet=match.string, every=False)
+            part = dataclasses.replace(self, sheet=match.string, every=False)
+            object.__setattr__(part, "_book", book)  # opened once, as 7.x's EverySheet opens it, each sheet bounded
+            yield match, part
+            if isinstance(book, _BoundedXlsx):  # the sheet is read: its text kept for its scans is not needed again
+                book.forget()
 
     def _name(self, names: Sequence[str]) -> str:
         """Return the name of the sheet read, of the workbook's sheets *names* in order, or raise for none."""
@@ -526,7 +534,7 @@ class Sheet:
         from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
         from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
 
-        workbook = _workbook(body)
+        workbook = _workbook(body) if self._book is None else self._book
         name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):
             with _loading(f"the workbook's {name!r} sheet will not load"):
@@ -573,7 +581,7 @@ class Sheet:
         body = stream.read()
         if _biff(body):
             return self._biff_grid(body, read)
-        workbook = _workbook(body)
+        workbook = _workbook(body) if self._book is None else self._book
         name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
             with _loading(f"the workbook's {name!r} sheet will not load"):
@@ -670,7 +678,7 @@ class Sheet:
 
         from flatread.sheets import _biff_book, _biff_text  # noqa: PLC0415
 
-        book = _biff_book(body)
+        book = _biff_book(body) if self._book is None else self._book
         sheet = book.sheet_by_name(self._name(book.sheet_names()))
         empty = {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}
         first = next((at for at in range(sheet.ncols) if set(sheet.col_types(at)) - empty), sheet.ncols)
