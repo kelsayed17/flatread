@@ -29,14 +29,14 @@ if typing.TYPE_CHECKING:
 __all__ = [
     "Cells",
     "Cleaner",
-    "Format",
     "Grid",
     "HeaderRule",
     "Kind",
     "Lines",
+    "Parser",
     "ReadContext",
     "Records",
-    "Shape",
+    "Shaper",
     "Source",
     "Stream",
     "Table",
@@ -198,8 +198,8 @@ class Source(typing.Protocol):
         ...
 
 
-class Format(typing.Protocol):
-    """Reads a file into its grid."""
+class Parser(typing.Protocol):
+    """Reads a file into its grid: a format (``Csv``, ``Sheet``), what a reader's *format* takes."""
 
     def grid(self, stream: Stream, read: ReadContext) -> Grid:
         """Return the file's rows, read from *stream*, or raise ``ReadError``."""
@@ -252,8 +252,8 @@ class HeaderRule(typing.Protocol):
         ...
 
 
-class Shape(typing.Protocol):
-    """Reshapes a table into its row struct's columns (a wide table read long)."""
+class Shaper(typing.Protocol):
+    """Reshapes a table into its row struct's columns (a wide table read long), what a reader's *shape* takes."""
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* as the struct's *columns*' labels, or raise ``ReadError``."""

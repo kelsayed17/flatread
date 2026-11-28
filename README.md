@@ -197,8 +197,8 @@ A row number is the row as the file numbers it: its line in a text file (the hea
 
 A reader has two outputs, `reader.frame(body)` and `reader.rows(body)`, and nothing else public. Its stages are
 `flatread.next`'s names; a field marked `AsWritten()` (`flatread.fields`) keeps every cell exactly as the file writes
-it. A stage of a format's own implements one of the protocols in `flatread.next.extend` (`Source`, `Format`,
-`TableFinder`, `HeaderRule`, `Shape`, `Cleaner`, `Records`), handed the read's `ReadContext`.
+it. A stage of a format's own implements one of the protocols in `flatread.next.extend` (`Source`, `Parser`,
+`TableFinder`, `HeaderRule`, `Shaper`, `Cleaner`, `Records`), handed the read's `ReadContext`.
 
 ## Install
 

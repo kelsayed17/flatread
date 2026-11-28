@@ -12,7 +12,7 @@ import polars as pl
 from flatread.core import Column, _panicked
 from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread.next._engine import Engine
-from flatread.next._model import Cleaner, Format, ReadContext, Shape, Source, Stream, TableFinder
+from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder
 
 __all__ = ["Reader"]
 
@@ -52,10 +52,10 @@ class Reader[RowT: msgspec.Struct]:
     def __init__(  # noqa: PLR0913 (a reader's stages)
         self,
         row: type[RowT],
-        format: Format,  # noqa: A002 (the stage's name)
+        format: Parser,  # noqa: A002 (the stage's name)
         *,
         table: TableFinder | None = None,
-        shape: Shape | None = None,
+        shape: Shaper | None = None,
         cells: Sequence[Cleaner] = (),
         source: Source | None = None,
         null_values: Collection[str] = (),
@@ -201,7 +201,7 @@ class Reader[RowT: msgspec.Struct]:
 
     def _each(
         self, body: bytes, read: ReadContext
-    ) -> Generator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream], Format]]:
+    ) -> Generator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream], Parser]]:
         """Yield each part's match, its stream's opener and its format: a source's members, or the file's own parts."""
         if self._parted is self._source:
             members = typing.cast("_Parts[contextlib.AbstractContextManager[Stream]]", self._source.each(body))  # ty: ignore[unresolved-attribute]
@@ -211,7 +211,7 @@ class Reader[RowT: msgspec.Struct]:
             return
         with self._opened(body, read) as stream:  # the one file, its parts read from it in turn (a workbook's sheets)
             data = stream.read()
-        formats = typing.cast("_Parts[Format]", self._format.each(data))  # ty: ignore[unresolved-attribute] (every's)
+        formats = typing.cast("_Parts[Parser]", self._format.each(data))  # ty: ignore[unresolved-attribute] (every's)
         with contextlib.closing(formats) as each:
             for match, format in each:  # noqa: A001 (the part's format)
                 yield match, contextlib.nullcontext(io.BytesIO(data)), format
@@ -230,7 +230,7 @@ class Reader[RowT: msgspec.Struct]:
         self,
         opened: contextlib.AbstractContextManager[Stream],
         read: ReadContext,
-        format: Format,  # noqa: A002 (the part's format)
+        format: Parser,  # noqa: A002 (the part's format)
         *,
         empty: bool,
     ) -> pl.DataFrame:
@@ -250,7 +250,7 @@ class Reader[RowT: msgspec.Struct]:
         self,
         opened: contextlib.AbstractContextManager[Stream],
         read: ReadContext,
-        format: Format,  # noqa: A002 (the part's format)
+        format: Parser,  # noqa: A002 (the part's format)
     ) -> pl.DataFrame:
         with opened as stream:
             if self._typed is None:
@@ -265,7 +265,7 @@ class Reader[RowT: msgspec.Struct]:
             table = self._shape.shape(table, self._engine.columns, read)
         return self._engine.frame(table, read, self._cells)
 
-    def _direct(self, data: bytes, read: ReadContext, format: Format) -> pl.DataFrame | None:  # noqa: A002
+    def _direct(self, data: bytes, read: ReadContext, format: Parser) -> pl.DataFrame | None:  # noqa: A002
         """Return *data* read by *format*'s typed read, where it reads it and the engine takes its table."""
         assert self._typed is not None  # noqa: S101 (a reader that reads directly)
         table = format.typed(data, self._typed, self._null_values)  # ty: ignore[unresolved-attribute] (a Sheet)

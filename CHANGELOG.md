@@ -179,6 +179,11 @@ In the `flatread` readers: `TitledCsv` refuses a blank line below its titles, wh
 In both, a body of CRLF lines that ends in a CR alone raises `TruncatedFileError`: it was cut between the CR and the
 LF, and `final_line_ending=True` took the CR for a whole line ending.
 
+`flatread.next.extend`'s protocols for a format and a shape of one's own are `Parser` and `Shaper`, not `Format` and
+`Shape`: each of those names was a field marker's too (`flatread.fields.Format`, a date's format; `Shape`, a text
+field's regex), so a reader's two kinds of value shared a name. A stage that subclassed or annotated with the old names
+uses the new ones; the protocols are otherwise unchanged.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being
