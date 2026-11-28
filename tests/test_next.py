@@ -3439,8 +3439,9 @@ class TestANumberedField:
             (Annotated[int, fr.Numbered(of="sheet")], "by the file or the table, not 'sheet'"),  # ty: ignore[invalid-argument-type]
             (Annotated[int, fr.Numbered(of="file"), fr.Numbered(of="table")], "Numbered 2 times"),
             (Annotated[int, fr.Numbered(of="table", start=1.5)], r"from a whole number, not 1\.5"),  # ty: ignore[invalid-argument-type]
+            (Annotated[int, fr.Numbered(of="file"), fr.Spilled()], "no cell holds it and it takes no Spilled"),
         ],
-        ids=["a str", "an optional int", "a label", "a start", "neither", "twice", "a start of no int"],
+        ids=["a str", "an optional int", "a label", "a start", "neither", "twice", "a start of no int", "spilled"],
     )
     def test_a_numbered_field_declared_wrong_is_refused_when_built(self, annotation: object, words: str) -> None:
         row = msgspec.defstruct("Row", [("row", annotation), ("name", str)])
@@ -3525,6 +3526,54 @@ def _any(stage: object) -> typing.Any:  # noqa: ANN401 (a stage of another kind,
 class _Counted(msgspec.Struct, frozen=True, gc=False):
     name: Annotated[str, Label("Name")]
     count: Annotated[int, Label("Count")]
+
+
+class TestAWrappedFinder:
+    """A finder that wraps another (``Given``, ``Beside``, ``Sectioned``) shows the reader its finder's header rule."""
+
+    class Titled(msgspec.Struct, frozen=True, gc=False):
+        table: str
+        name: Annotated[str, Label("Name", ("Title",))]  # an alternative a header read by name takes
+        count: Annotated[int, Label("Count")]
+
+    @staticmethod
+    def _wrapped(inner: fx.TableFinder) -> list[fx.TableFinder]:
+        return [
+            fr.Given({"table": "T"}, table=inner),
+            fr.Given({"table": "T"}, table=fr.Beside(table=inner)),
+            fr.Given({"table": "T"}, table=fr.Sectioned(re.compile("Count"), table=inner)),
+        ]
+
+    def test_a_label_s_alternative_is_read_through_it(self) -> None:
+        body = workbook({"S": [["Count", "Title"], [1, "a"]]})  # a sheet's, as Beside reads one
+        for finder in self._wrapped(fr.Header(header=fr.Named())):
+            assert fr.Reader(self.Titled, fr.Sheet(), table=finder).rows(body) == [self.Titled("T", "a", 1)]
+
+    def test_its_finder_s_rule_is_checked_when_the_reader_is_built(self) -> None:
+        for finder in self._wrapped(fr.Header(header=fr.Named(required=["nope"]))):
+            with pytest.raises(LayoutError, match=r"^the required fields \['nope'\] are no fields read from a column$"):
+                fr.Reader(self.Titled, fr.Csv(), table=finder)
+
+    def test_a_finder_that_reads_by_name_reads_so_through_it(self) -> None:
+        class Filer(msgspec.Struct, frozen=True, gc=False):
+            table: str
+            cik: Annotated[str, Label("CIK", alternatives=("Cik",))]
+            n: Annotated[int | None, Label("N")]
+
+        for finder in (
+            fr.Given({"table": "T"}, table=fr.Found(key="cik")),
+            fr.Given({"table": "T"}, table=fr.Sectioned(re.compile("Title"), table=fr.Found(key="cik"))),
+        ):
+            assert fr.Reader(Filer, fr.Csv(), table=finder).rows(b"Title\nCik,N\n1,2\n") == [Filer("T", "1", 2)]
+        beside = fr.Reader(
+            Filer, fr.Sheet(), table=fr.Given({"table": "T"}, table=fr.Beside(table=fr.Found(key="cik")))
+        )
+        assert beside.rows(workbook({"S": [["Title"], ["Cik", "N"], ["1", 2]]})) == [Filer("T", "1", 2)]
+
+    def test_its_finder_s_rule_takes_no_shape(self) -> None:
+        for finder in self._wrapped(fr.Header(header=fr.Headers())):
+            with pytest.raises(LayoutError, match="a reader takes one"):
+                fr.Reader(self.Titled, fr.Csv(), table=finder, shape=fr.Long(keys=re.compile(r"\d{4}")))
 
 
 class TestAReaderStages:

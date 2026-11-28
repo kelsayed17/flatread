@@ -100,7 +100,7 @@ install loads no HTML, PDF, XML or workbook library (the import-linter contracts
 
 | Module | Reads | Extra |
 |---|---|---|
-| `flatread.fields` | a row field's markers: `Label`, `Format`, `Flag`, `Joined`, `Shape`, `Span`, `Cell`, `Link`, `NonFinite`, `NumberText`, `Carried`, `Spilled` | |
+| `flatread.fields` | a row field's markers: `Label`, `Format`, `Flag`, `Joined`, `Shape`, `Span`, `Cell`, `Link`, `NonFinite`, `NumberText`, `Carried`, `Spilled`, `AsWritten`, `Numbered` | |
 | `flatread.errors` | `ReadError` (`EmptyBodyError`, `RaggedRowError`, `TruncatedFileError`, `ControlTotalError`, `UnknownLayoutError`, `CorruptArchiveError`, `EncodingError`) and `LayoutError` | |
 | `flatread.core` | `File`, the base every reader composes on; `TextFile`; `Thousands`, `Carried`, `Reshaped` | |
 | `flatread.grids` | a table cut from a grid of text cells: `GridFile`, `TitledGrid`, `FilledHeader`, `BlankEnded`, `BesideGrid` | |

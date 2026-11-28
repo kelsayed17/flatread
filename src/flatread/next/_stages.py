@@ -1435,6 +1435,16 @@ class Given:
         return self.table.vouches
 
     @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
+
+    @property
     def spills(self) -> bool:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
@@ -1479,6 +1489,16 @@ class Beside:
     def vouches(self) -> bool:
         """Whether the table's own finder vouches for a table of no rows."""
         return self.table.vouches
+
+    @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table found in the grid's table columns alone."""
@@ -1534,6 +1554,7 @@ class Sectioned:
         if not 0 <= self.at < self.count:
             msg = f"the file's {self.count} tables have no table {self.at}"
             raise LayoutError(msg)
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
 
     @property
     def stated(self) -> frozenset[str]:
@@ -1544,6 +1565,16 @@ class Sectioned:
     def vouches(self) -> bool:
         """Whether the table's own finder vouches for a table of no rows."""
         return self.table.vouches
+
+    @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
 
     @property
     def spills(self) -> bool:

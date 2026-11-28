@@ -248,6 +248,11 @@ its grid, from row *n*, as it always meant to. The one-load read also skipped th
 fastexcel does by default, so it took a header under empty rows for row 1's and numbered its rows from 2, where the
 grid refuses it; it now reads the sheet from its first row, as the grid does.
 
+`flatread.next`'s `Given`, `Beside` and `Sectioned` show the reader their own finder's header rule and whether it
+finds a column by its label. A reader of a `Label` with alternatives under `Given(table=Header(header=Named()))`, or
+over a `Found`, was refused when built as though no header read by name; the rule's own check (`Named(required=...)`)
+now runs when the reader is built, and a rule beside a shape is refused through them as it is without them.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being
