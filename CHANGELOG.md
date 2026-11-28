@@ -13,6 +13,12 @@ one `Joined` names, its two cells joined by the separator and read as one text b
 as its text). Both cells hold a value or neither; one alone raises `ReadError`. A header rule and a found table find
 the second column by its label, and a header lacking the field lacks both columns.
 
+`flatread.next` reads the `Cell` marker, as 7.x does: a sheet field that one cell states for every row (`Cell("I1")`),
+read from the whole sheet before its table is found and typed by its kind as a cell of its column would be. A cell
+outside the sheet is empty. The field takes no column, so no header names it. A `Cell` under any format but `Sheet`,
+or an address Excel does not write, raises `LayoutError` when the reader is built. As for every sheet cell in
+`flatread.next`, a text field's number cell needs `AsWritten()` and a bare date reads ISO 8601 text too.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

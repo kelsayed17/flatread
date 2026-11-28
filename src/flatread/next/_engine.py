@@ -26,6 +26,7 @@ from flatread.core import (
     _MOMENTS,
     _NUL,
     Column,
+    _address,
     _bare,
     _check_markers,
     _flagged,
@@ -86,7 +87,7 @@ class Engine[RowT: msgspec.Struct]:
         # A label two fields share is two columns, by place (a header writes ``%`` twice): the later ones are named
         # as a finder names a repeated heading's later columns, by the label, a NUL and their count.
         seen: dict[str, int] = {}
-        own = [_column(row, field, moments=moments) for field in fields]
+        own = [_column(field, moments=moments) for field in fields]
         #: Each field's column; a ``Joined`` field's is two, its own and its second's, each read as text.
         self.columns = []
         for column in (part for field in own for part in _parts(field)):
@@ -147,9 +148,12 @@ class Engine[RowT: msgspec.Struct]:
                 typed.append(fused[column.field])
             elif column.label in table.cells.columns:
                 typed.append(self._typed(column, table, cleaners, numbers))
-            else:  # a field the file states once, for every row (a trailer's stamp)
-                text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                value = self._from_text(column, self._blanked(column, text, cleaners), 1)
+            else:  # a field the file states once, for every row (a trailer's stamp, a sheet's Cell)
+                if (cell := read.cells.get(column.field)) is not None:  # typed by its kind, as its column's cell
+                    value = self._typed(column, cell, cleaners, cell.numbers)
+                else:
+                    text = pl.Series(column.label, [read.stated[column.field]], pl.String)
+                    value = self._from_text(column, self._blanked(column, text, cleaners), 1)
                 typed.append(value.new_from_index(0, table.cells.height))
         frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
@@ -394,17 +398,16 @@ def _shown(label: str) -> str:
     return label.partition(_NUL)[0]
 
 
-def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Column:
+def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Column:
     """Return *field*'s column: its label (its own name, where it names no ``Label``), type and markers.
 
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
-    is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``.
+    is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
+    whose address is no cell as Excel names one.
     """
     metadata = _metadata(field.type)
-    if _marker(metadata, Cell) is not None:
-        msg = f"the field {row.__name__}.{field.name} is a Cell's, which flatread.next lacks"
-        raise LayoutError(msg)
+    cell = _marker(metadata, Cell)
     joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
     try:
@@ -427,6 +430,7 @@ def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, mome
         _marker(metadata, Span),
         aliases=() if named is None else tuple(named.alternatives),
         joined=joined,
+        cell=None if cell is None else _address(cell.address),
         shape=_marker(metadata, Shape),
         literal=_literal(field.type),
     )

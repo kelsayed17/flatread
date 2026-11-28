@@ -164,8 +164,10 @@ class ReadContext:
     """What one read of one body has learned so far, for the stages after the one that learned it.
 
     A reader makes one per read, so a stage never keeps a read's state on itself and one reader serves every thread.
-    *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field; *matches* the
-    regex matches a stage found (``matches["trailer"]``); *member* the name of the zip member opened, if one was.
+    *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field; *cells* the
+    stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind kept, typed as a cell
+    of its column would be. *matches* holds the regex matches a stage found (``matches["trailer"]``); *member* the name
+    of the zip member opened, if one was.
     *columns* are the row struct's columns, by field, and *row* the struct: a format with no header (a document's
     records, an SDMX message's attributes) lays its cells out by them. *required* are the fields that hold a value on
     every row (none admits ``None`` or has a default), whose column every header names; *null_values* the reader's words
@@ -175,6 +177,7 @@ class ReadContext:
 
     body: bytes
     stated: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    cells: dict[str, Table] = dataclasses.field(default_factory=dict)
     matches: dict[str, re.Match[str]] = dataclasses.field(default_factory=dict)
     member: str | None = None
     columns: Mapping[str, Column] = dataclasses.field(default_factory=dict)

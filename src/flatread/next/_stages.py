@@ -435,8 +435,11 @@ class Sheet:
         return Table(pl.DataFrame(typed), pl.int_range(2, frame.height + 2, eager=True).alias("number"))
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four."""
-        del read
+        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four.
+
+        Each ``Cell`` field's cell is noted on *read*, from the whole sheet, before any finder cuts it: a cell outside
+        the sheet is an empty one.
+        """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
         from flatread.sheets import _BoundedXlsx, _loading, _sheet_named, _workbook  # noqa: PLC0415
@@ -463,7 +466,7 @@ class Sheet:
                 text = sheet.to_polars()
             floats, bools = (future.result() for future in loading)
         if not text.width:
-            return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height))
+            return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
         names = [str(at) for at in range(text.width)]
         for kind, frame in (("text", text), ("float", floats), ("boolean", bools)):
             if frame.shape != (text.height, len(places)):
@@ -522,7 +525,7 @@ class Sheet:
                 for c in timed
             )
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
-        return Cells(
+        cells = Cells(
             text=text,
             raw=raw.alias("raw"),
             numbers=_numbered(text.height),
@@ -530,6 +533,29 @@ class Sheet:
             floats=floats,
             moments=moments,
         )
+        return _stating(cells, places, read)
+
+
+def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
+    """Return a sheet's *grid*, each ``Cell`` field's cell in it noted on *read*: its text, and its kind kept.
+
+    *places* are the grid's columns' places on the sheet (``A`` is 0); a cell past its rows or columns is empty.
+    """
+    for column in read.columns.values():
+        if column.cell is None:
+            continue
+        row, at = column.cell
+        name = str(places.index(at)) if at in places and row <= grid.height else None
+        one = [
+            pl.Series(column.label, [None], dtype)
+            if name is None or frame is None
+            else frame[name].slice(row - 1, 1).alias(column.label)
+            for frame, dtype in zip((grid.text, grid.kinds, grid.floats, grid.moments), _LACKED, strict=True)
+        ]
+        read.stated[column.field] = one[0][0]
+        text, kinds, floats, moments = (series.to_frame() for series in one)
+        read.cells[column.field] = Table(text, pl.Series("number", [row]), kinds, floats, moments)
+    return grid
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -1159,7 +1185,9 @@ class Beside:
         if isinstance(grid, Lines):
             msg = "a table beside others is a sheet's, whose columns stand apart"
             raise LayoutError(msg)
-        places = list(range(len(read.columns.keys() - self.stated)) if self.at is None else self.at)
+        places = list(
+            range(len(read.columns.keys() - self.stated - read.stated.keys())) if self.at is None else self.at
+        )
         if wanting := [place for place in places if place >= grid.text.width]:
             msg = f"the sheet has {grid.text.width} columns, and the table's column {wanting[0]} is not one of them"
             raise UnknownLayoutError(msg)
