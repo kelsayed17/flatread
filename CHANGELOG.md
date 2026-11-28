@@ -283,6 +283,13 @@ written as text, ` 01/13/2026 `, beside starred figures, `1,234*`). A date cell 
 `AsWritten()`, as its text (`2026-01-02 00:00:00`), which no cleaner rewrites: a `Derived` reader rewrites the frame
 of one that reads it so (`2026-01-02`), and its `rows()` are the struct's.
 
+`flatread.next`'s `Spilled` field's column is found as the header rule finds it, by its label or an alternative, each
+heading folded by the rule's `heading`, and only where a line is wider than the header: a header its rule reads
+without the column, or under another of its words, was refused on every read. A finder of one's own whose grid holds
+no separator raises `LayoutError` on a wide line, where it failed an assertion. A field a stage states for every row
+(a finder's group, a given value, a part's name's) is none of `ReadContext.columns`, so a format that lays its cells
+out by the struct (`XmlRecords`) lays out none for it: such a reader built, then refused every read.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being
