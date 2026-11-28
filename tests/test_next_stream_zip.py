@@ -98,8 +98,9 @@ async def test_a_descriptor_of_8_byte_sizes_reads(*, signed: bool) -> None:
     member = _local("x.csv", data, _D, flags=_DESCRIBED) + _descriptor(_TEXT, data, signed=signed, wide=True)
     before = _local("a.txt", data, _D, flags=_DESCRIBED) + _descriptor(_TEXT, data, signed=signed, wide=True)
     assert await _read(before + member + _DIRECTORY) == _TEXT
-    empty = _local("empty.txt", b"", _S, flags=_DESCRIBED) + _descriptor(b"", b"", signed=signed, wide=True)
-    assert await _read(empty + member + _DIRECTORY) == _TEXT  # its 0s are 4-byte sizes too: what follows says not
+    nothing = _deflated(b"")
+    empty = _local("empty.txt", nothing, _D, flags=_DESCRIBED) + _descriptor(b"", nothing, signed=signed, wide=True)
+    assert await _read(empty + member + _DIRECTORY) == _TEXT  # its sizes, 2 and 0, read as 4-byte ones too: not so
 
 
 @pytest.mark.parametrize("method", [_S, _D], ids=["stored", "deflated"])
@@ -108,13 +109,32 @@ async def test_a_zip64_member_reads(method: int) -> None:
     assert await _read(zipped(("x.csv", _TEXT, _D), described=True, zip64=True)) == _TEXT  # its descriptor's, wide
 
 
-async def test_a_stored_member_with_a_descriptor_reads_where_its_header_states_its_size() -> None:
-    """As Info-ZIP streams a stored member, its size in its header and its descriptor; an empty one's is 0 in both."""
-    stated = (zlib.crc32(_TEXT), len(_TEXT), len(_TEXT))
-    body = _local("x.csv", _TEXT, _S, flags=_DESCRIBED, sizes=stated)
-    assert await _read(body + _descriptor(_TEXT, _TEXT, signed=True, wide=False) + _DIRECTORY) == _TEXT
-    assert await _read(zipped(("empty.txt", b"", _S), ("x.csv", _TEXT, _D), described=True)) == _TEXT
-    assert await _read(zipped(("x.csv", b"", _S), described=True)) == b""
+@pytest.mark.parametrize("method", [_S, _D], ids=["stored", "deflated"])
+async def test_a_member_with_a_descriptor_reads_by_the_sizes_its_header_states_beside_it(method: int) -> None:
+    """As Info-ZIP streams one, its sizes in its header and its descriptor.
+
+    A stored one whose header states none is refused, below, an empty one too: read forward, its data may open as an
+    empty member's descriptor would.
+    """
+    data = _TEXT if method == _S else _deflated(_TEXT)
+    body = _local("x.csv", data, method, flags=_DESCRIBED, sizes=(zlib.crc32(_TEXT), len(data), len(_TEXT)))
+    assert await _read(body + _descriptor(_TEXT, data, signed=True, wide=False) + _DIRECTORY) == _TEXT
+
+
+@pytest.mark.parametrize("signed", [True, False], ids=["signed", "unsigned"])
+async def test_a_descriptor_and_the_next_record_s_signature_are_all_a_read_waits_for(*, signed: bool) -> None:
+    """The read stops once they arrive: the next chunk, past them, is never fetched."""
+    data = _deflated(_TEXT)
+    member = _local("x.csv", data, _D, flags=_DESCRIBED) + _descriptor(_TEXT, data, signed=signed, wide=False)
+    body, fetched = member + _DIRECTORY, 0
+
+    async def download() -> AsyncIterator[bytes]:
+        nonlocal fetched
+        for chunk in (body[: len(member) + 4], body[len(member) + 4 :]):
+            fetched += 1
+            yield chunk
+
+    assert (b"".join([text async for text in stream_zip(download(), member=_CSV)]), fetched) == (_TEXT, 1)
 
 
 async def test_an_encrypted_member_before_it_is_passed_by_its_size() -> None:
@@ -234,6 +254,13 @@ async def test_with_nested_each_zip_stored_in_the_zip_is_read_in_its_place() -> 
     body = zipped(("a.zip", other, _S), ("B.ZIP", _INNER, _S), ("c.zip", other, _S))
     assert await _read(body, nested=True) == _TEXT
     assert await _read(zipped(("a.zip", other, _S), ("x.csv", _TEXT, _D)), alone=True, nested=True) == _TEXT
+    assert await _read(zipped(("notes.zip", b"not a zip", _S), ("x.csv", _TEXT, _D)), nested=True) == _TEXT
+    assert await _read(zipped(("tiny.zip", b"PK", _S), ("x.csv", _TEXT, _D)), nested=True) == _TEXT  # too short
+    sizes = (zlib.crc32(_INNER), len(_INNER), len(_INNER))  # Info-ZIP's, streamed: its size beside its descriptor
+    piped = _local("amex.zip", _INNER, _S, flags=_DESCRIBED, sizes=sizes) + _descriptor(
+        _INNER, _INNER, signed=True, wide=False
+    )
+    assert await _read(piped + _DIRECTORY, nested=True) == _TEXT
 
 
 @pytest.mark.parametrize(
@@ -242,9 +269,10 @@ async def test_with_nested_each_zip_stored_in_the_zip_is_read_in_its_place() -> 
         (damaged(_INNER, 14, bytes(4)), "x.csv"),
         (damaged(zipped(("a.txt", b"skip" * 99, _D), ("x.csv", _TEXT, _D), described=True), 6, b"\x09\x00"), "a.txt"),
         (zipped(("x.csv", b"x", _S))[: 30 + 5 + 1], "x.csv"),
+        (_INNER[:40], "x.csv"),
         (zipped(("y.csv", _TEXT, _D)), None),
     ],
-    ids=["the-member", "one-before-it", "cut-after-it", "none"],
+    ids=["the-member", "one-before-it", "cut-after-it", "cut-inside-it", "none"],
 )
 async def test_an_error_of_one_member_names_it(body: bytes, member: str | None) -> None:
     with pytest.raises(ReadError) as raised:
@@ -268,6 +296,11 @@ _NESTED: typing.Final = {"nested": True}
 _BOTH: typing.Final = {"alone": True, "nested": True}
 _DESCRIBED_INNER = zipped(("x.csv", _TEXT, _D), described=True)
 _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
+#: An empty zip64 zip: its zip64 end record, that record's locator, and its end record.
+_EMPTY64 = b"PK\x06\x06" + bytes(52) + b"PK\x06\x07" + bytes(16) + b"PK\x05\x06" + bytes(18)
+#: A stored member's data that opens as an empty member's descriptor would, then a member planted after it.
+_PLANTED = b"\x01\x02\x03\x04" + bytes(8) + _local("x.csv", b"planted\n", _S, sizes=(zlib.crc32(b"planted\n"), 8, 8))
+_A_MIB = _deflated(bytes(1 << 20))
 
 
 @pytest.mark.parametrize(
@@ -276,6 +309,7 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
         (b"<html>", {}, CorruptArchiveError, _NO_ZIP),
         (b"", {}, CorruptArchiveError, _NO_ZIP),
         (zipped(), {}, UnknownLayoutError, _NO_X),  # its end record alone
+        (_EMPTY64, {}, UnknownLayoutError, _NO_X),
         (zipped(("y.csv", _TEXT, _D)), {}, UnknownLayoutError, _NO_X),
         (
             zipped(("x.csv", _TEXT, zipfile.ZIP_BZIP2)),
@@ -284,6 +318,12 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
             r"^the zip's 'x\.csv' is compressed by method 12, which is not read$",
         ),
         (damaged(_INNER, 6, b"\x01\x00"), {}, ReadError, r"^the zip's 'x\.csv' is encrypted, which is not read$"),
+        (
+            damaged(zipped(("a.txt", b"skip" * 99, _D), ("x.csv", _TEXT, _D)), 6, b"\x00\x20"),
+            {},
+            ReadError,
+            r"^the zip's 'a\.txt' is encrypted, which is not read$",  # bit 13: its header masked, its sizes no guide
+        ),
         (
             damaged(zipped(("a.txt", b"skip" * 99, _D), ("x.csv", _TEXT, _D), described=True), 6, b"\x09\x00"),
             {},
@@ -297,6 +337,25 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
             "'a.txt'" + _STORED_DESCRIBED,
         ),
         (zipped(("x.csv", _TEXT, _S), described=True, zip64=True), {}, ReadError, "'x.csv'" + _STORED_DESCRIBED),
+        (
+            zipped(("e.txt", b"", _S), ("x.csv", _TEXT, _D), described=True),
+            {},
+            ReadError,
+            "'e.txt'" + _STORED_DESCRIBED,
+        ),
+        (zipped(("x.csv", b"", _S), described=True), {}, ReadError, "'x.csv'" + _STORED_DESCRIBED),
+        (
+            zipped(("x.csv", bytes(12) + b"PK\x03\x04" + bytes(26), _S), described=True),
+            {},
+            ReadError,
+            "'x.csv'" + _STORED_DESCRIBED,  # its data opens as an empty member's descriptor and a record would
+        ),
+        (
+            zipped(("a.bin", _PLANTED, _S), ("x.csv", _TEXT, _D), described=True),
+            {},
+            ReadError,
+            "'a.bin'" + _STORED_DESCRIBED,
+        ),
         (
             damaged(damaged(_INNER, 6, b"\x00\x08"), 30, b"\xff.csv"),  # bit 11: its name is UTF-8
             {},
@@ -320,6 +379,14 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
             r"^the zip's 'x\.csv' inflates past the 0 bytes it states: it is damaged$",
         ),
         (damaged(_INNER, 24, b"\x01"), {}, CorruptArchiveError, _X_DAMAGED),
+        (
+            _local("x.csv", _A_MIB, _D, flags=_DESCRIBED, sizes=(0, len(_A_MIB), 100))
+            + _descriptor(bytes(1 << 20), _A_MIB, signed=True, wide=False)
+            + _DIRECTORY,
+            {},
+            CorruptArchiveError,
+            r"^the zip's 'x\.csv' inflates past the 100 bytes it states: it is damaged$",  # beside its descriptor
+        ),
         (
             damaged(_INNER, 18, (5).to_bytes(4, "little")),  # of its 15
             {},
@@ -350,10 +417,19 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
         (zipped(("x.csv", b"x", _S))[: 30 + 5 + 3], _ALONE, TruncatedFileError, _CUT_AFTER),
         (zipped(("x.csv", _TEXT, _D), ("y.csv", b"", _D)), _ALONE, UnknownLayoutError, _MORE),
         (zipped(("old/x.csv", b"old\n", _D), ("new/x.csv", b"new\n", _D)), _ALONE, UnknownLayoutError, _MORE),
+        (damaged(zipped(("x.csv", _INNER, _S)), 14, bytes(12)), _ALONE, UnknownLayoutError, _MORE),  # read short
         (zipped(("amex.zip", _INNER, _S)), {}, UnknownLayoutError, _NO_X),
         (zipped(("amex.zip", _INNER, _D)), _NESTED, UnknownLayoutError, _NO_X),
         (zipped(("amex.zip", zipped(("y.csv", b"", _D)), _S)), _NESTED, UnknownLayoutError, _NO_X),
         (zipped(("amex.zip", zipped(), _S)), _NESTED, UnknownLayoutError, _NO_X),
+        (zipped(("amex.zip", _EMPTY64, _S)), _NESTED, UnknownLayoutError, _NO_X),
+        (
+            zipped(("amex.zip", _INNER[:40], _S)),
+            _NESTED,
+            CorruptArchiveError,
+            r"^the zip's 'amex\.zip' is a zip cut short: it is damaged$",  # the download was whole
+        ),
+        (zipped(("amex.zip", _INNER, _S))[: 30 + 8 + 40], _NESTED, TruncatedFileError, _CUT_INSIDE),  # it was not
         (
             zipped(("all.zip", zipped(("amex.zip", _INNER, _S)), _S)),
             _NESTED,
@@ -378,12 +454,18 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
         "not-zip",
         "empty",
         "empty-zip",
+        "empty-zip64",
         "no-member",
         "bzip2",
         "encrypted",
+        "masked-before",
         "encrypted-described-before",
         "stored-with-descriptor",
         "stored-zip64-with-descriptor",
+        "stored-with-descriptor-empty-before",
+        "stored-with-descriptor-empty",
+        "stored-with-descriptor-planted",
+        "stored-with-descriptor-planted-before",
         "name-not-utf8",
         "stored-crc",
         "stored-sizes-zeroed",
@@ -392,6 +474,7 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
         "size-before-wrong",
         "size-past",
         "size-short",
+        "described-past-its-stated-size",
         "deflated-past-its-size",
         "deflated-short-of-its-size",
         "descriptor-size",
@@ -407,10 +490,14 @@ _DESCRIPTOR_AT = _DESCRIBED_INNER.index(b"PK\x07\x08")
         "alone-cut-in-central",
         "alone-two",
         "alone-two-matching",
+        "alone-read-short",
         "stored-zip-not-nested",
         "nested-deflated-zip",
         "nested-no-member",
         "nested-empty-zip",
+        "nested-empty-zip64",
+        "nested-cut-short",
+        "nested-download-cut",
         "nested-twice",
         "nested-stored-crc",
         "both-inner-two",
