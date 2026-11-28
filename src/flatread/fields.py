@@ -7,14 +7,14 @@ Label("WK_RPX_CNT")]``), and, for a date or a time, :class:`Format`, the ``strpt
 written across two columns (a month's name and its year) names the second with :class:`Joined`. A file whose labels a
 format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-width file's field gives
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
-from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``). msgspec ignores the metadata: the struct's JSON
-keys stay its field names.
+from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
+:class:`NonFinite`. msgspec ignores the metadata: the struct's JSON keys stay its field names.
 """
 
 import dataclasses
 from typing import NamedTuple
 
-__all__ = ["AsWritten", "Cell", "Flag", "Format", "Joined", "Label", "Link", "Shape", "Span"]
+__all__ = ["AsWritten", "Cell", "Flag", "Format", "Joined", "Label", "Link", "NonFinite", "Shape", "Span"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -27,6 +27,16 @@ class AsWritten:
     its leading zeros unnoticed.
 
     A dataclass where the other markers are tuples: a tuple of no fields would equal ``Link()``, and ``()``.
+    """
+
+
+@dataclasses.dataclass(frozen=True)
+class NonFinite:
+    """A float field whose cells may be NaN or an infinity (``flatread.next``'s readers): an SDMX value, a ratio.
+
+    Its text is read as polars reads a float: ``nan`` and ``inf`` or ``infinity`` in any case, signed or not, and a
+    number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row. A
+    field that is no float raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
     """
 
 

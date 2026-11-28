@@ -28,7 +28,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.fields import AsWritten, Flag, Format, Joined, Label, Link, Span
+from flatread.fields import AsWritten, Flag, Format, Joined, Label, Link, NonFinite, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
 from flatread.fixed import FixedWidthFile
@@ -3062,3 +3062,79 @@ class TestACellField:
         body = workbook({"S": [["As of", _DAY], ["At", dt.time(16)], ["Name", "Count"], ["a", 1], ["b", 2]]})
         reader = fr.Reader(self.Over, fr.Sheet(), table=fr.Header(header_row=3))
         assert reader.rows(body) == SheetFile(self.Over, sheet="S", header_row=3).rows(body)
+
+
+class TestANonFiniteField:
+    """A float field that holds NaN and the infinities (``NonFinite``), as 7.x's ``_non_finite`` names one."""
+
+    class Ratio(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("name")]
+        value: Annotated[float | None, Label("value"), NonFinite()]
+
+    class Plain(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("name")]
+        value: Annotated[float | None, Label("value")]
+
+    _TEXTS: typing.ClassVar = ["nan", "NaN", "-nan", "inf", "-inf", "+inf", "Infinity", "-Infinity", "1e999", "-1e999"]
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[], object]) -> object:
+        try:
+            return repr(read())  # NaN is no NaN's equal, but its repr is
+        except ReadError as e:
+            return type(e)
+
+    @pytest.mark.parametrize("text", [*_TEXTS, "infinite", "1e-400", " inf", "1.5", ""])
+    def test_a_csv_reads_or_refuses_its_text_as_7x_csv_file_does(self, text: str) -> None:
+        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(CsvFile[TestANonFiniteField.Ratio]):
+            _non_finite = ("value",)
+
+        body = f"name,value\na,{text}\nb,2\n".encode()
+        seven = self._outcome(lambda: Seven(self.Ratio).rows(body))
+        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Csv()).rows(body)) == seven
+        # typed in polars, not natively: a cleaner reads the column whole
+        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Csv(), cells=[fr.Thousands()]).rows(body)) == seven
+
+    @pytest.mark.parametrize("text", _TEXTS)
+    def test_every_other_float_field_still_refuses_them_naming_the_row(self, text: str) -> None:
+        with pytest.raises(ReadError, match=r"^the \['value'\] column holds NaN or an infinity, .*: row 2$"):
+            fr.Reader(self.Plain, fr.Csv()).rows(f"name,value\na,{text}\n".encode())
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            [["a", float("inf")], ["b", 2.0]],
+            [["a", float("-inf")], ["b", "x"]],
+            *([["a", text], ["b", 2.0]] for text in ["nan", "inf", "1e999", "Infinity"]),
+        ],
+    )
+    def test_a_sheet_reads_an_infinite_number_cell_and_refuses_text_as_7x_sheet_file_does(
+        self, rows: list[list[Cell]]
+    ) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestANonFiniteField.Ratio]):
+            _non_finite = ("value",)
+
+        body = workbook({"S": [["name", "value"], *rows]})
+        seven = self._outcome(lambda: Seven(self.Ratio, sheet="S").rows(body))
+        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Sheet()).rows(body)) == seven
+        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Sheet(text_numbers=True)).rows(body)) == seven
+
+    def test_a_sheet_s_number_cell_of_nan_is_nan_where_7x_took_it_for_text(self) -> None:
+        body = workbook({"S": [["name", "value"], ["a", float("nan")]]})
+        assert repr(fr.Reader(self.Ratio, fr.Sheet()).rows(body)) == repr([self.Ratio("a", float("nan"))])
+        with pytest.raises(ReadError, match=r"^the \['value'\] column holds NaN"):
+            fr.Reader(self.Plain, fr.Sheet()).rows(body)
+
+    @pytest.mark.parametrize(
+        "kind",
+        [Annotated[int, NonFinite()], Annotated[str, NonFinite()], Annotated[dt.date | None, NonFinite()]],
+        ids=["int", "str", "date"],
+    )
+    def test_a_field_that_is_no_float_refuses_it_when_built(self, kind: object) -> None:
+        row = msgspec.defstruct("Row", [("value", kind)], frozen=True)
+        with pytest.raises(LayoutError, match=r"^the field 'value' is no float, so it takes no NonFinite$"):
+            fr.Reader(row, fr.Csv())

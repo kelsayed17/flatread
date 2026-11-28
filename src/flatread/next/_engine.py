@@ -42,7 +42,7 @@ from flatread.core import (
     _typed,
 )
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import AsWritten, Cell, Flag, Format, Joined, Label, Shape, Span
+from flatread.fields import AsWritten, Cell, Flag, Format, Joined, Label, NonFinite, Shape, Span
 from flatread.next._model import Cleaner, ReadContext, Table
 
 __all__ = ["Engine"]
@@ -105,6 +105,10 @@ class Engine[RowT: msgspec.Struct]:
         #: The fields marked ``AsWritten()``: each cell its text, exactly as the file writes it.
         self.as_written = frozenset(
             field.name for field in fields if any(isinstance(meta, AsWritten) for meta in _metadata(field.type))
+        )
+        #: The float fields marked ``NonFinite()``: NaN and the infinities are values there, refused everywhere else.
+        self.non_finite = frozenset(
+            field.name for field in fields if any(isinstance(meta, NonFinite) for meta in _metadata(field.type))
         )
         self._rows_required = rows_required
         self._exact = exact
@@ -361,7 +365,11 @@ class Engine[RowT: msgspec.Struct]:
             raise EmptyBodyError(msg)
         labels = {column.field: _shown(column.label) for column in self._own}
         for name, dtype in frame.schema.items():
-            if dtype == pl.Float64 and (found := _found(~frame[name].is_finite().fill_null(value=True), numbers)):
+            if (
+                dtype == pl.Float64
+                and name not in self.non_finite
+                and (found := _found(~frame[name].is_finite().fill_null(value=True), numbers))
+            ):
                 msg = f"the [{labels[name]!r}] column holds NaN or an infinity, which is no number here: row {found[1]}"
                 raise ReadError(msg, row=found[1], label=labels[name])
         empty = {labels[name]: found[1] for name in self._required if (found := _found(frame[name].is_null(), numbers))}
@@ -404,7 +412,7 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
-    whose address is no cell as Excel names one.
+    whose address is no cell as Excel names one, or a ``NonFinite`` field that is no float.
     """
     metadata = _metadata(field.type)
     cell = _marker(metadata, Cell)
@@ -415,6 +423,9 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     except LayoutError as e:
         msg = f"the field {field.name!r}: {e}"
         raise LayoutError(msg) from e
+    if _marker(metadata, NonFinite) is not None and scalar is not float:
+        msg = f"the field {field.name!r} is no float, so it takes no NonFinite"
+        raise LayoutError(msg)
     written = _marker(metadata, Format)
     if written is None and scalar is dt.date and joined is None:
         written = _ISO_DATE  # flatread.next: a bare date is ISO 8601's, exactly

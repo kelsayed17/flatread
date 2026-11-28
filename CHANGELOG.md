@@ -27,6 +27,11 @@ are records, each a run of leaf elements the struct's labels name, in order. `Xm
 root, as 7.x's `_namespaces_of` override was (the root then named with no prefix). A table of no records is an
 answer under `Reader(empty=True)`.
 
+`flatread.next` reads the `NonFinite` marker (`flatread.fields`), 7.x's `_non_finite` as a field's own: a float field
+marked `NonFinite()` takes NaN, the infinities and a number past a float's range as polars reads them (`nan`, `inf`,
+`-Infinity`, `1e999`), where every other float field still refuses them. On a field that is no float it raises
+`LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

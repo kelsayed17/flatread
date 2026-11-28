@@ -391,11 +391,12 @@ class Sheet:
         column it loads as its field's kind (``Float64`` a number's, ``Boolean`` a boolean's, ``String`` a text's)
         holds cells of that kind alone, as :meth:`grid`'s kinds would find. ``None`` where the sheet may be anything
         else: another header, a cell right of it, a column of another kind or of mixed kinds, a number not whole in an
-        integer's column (or past 64 bits), any empty cell (a cell the load reads as none though it may hold an error
-        or a word for none), or a row the grid finds empty (each of its cells empty text or spaces); :meth:`grid`'s
-        reading then reads it, and names what is wrong. So is a read with *null_values*: a sheet that writes a word for
-        none writes it among numbers, which the load refuses, so it is the grid's to read from the start. The sheet is
-        bounded first, as every load of it is; its text columns are left to the engine, which blanks them.
+        integer's column (or past 64 bits), a NaN (the load's reading of a text cell ``nan``), any empty cell (a cell
+        the load reads as none though it may hold an error or a word for none), or a row the grid finds empty (each of
+        its cells empty text or spaces); :meth:`grid`'s reading then reads it, and names what is wrong. So is a read
+        with *null_values*: a sheet that writes a word for none writes it among numbers, which the load refuses, so it
+        is the grid's to read from the start. The sheet is bounded first, as every load of it is; its text columns are
+        left to the engine, which blanks them.
         """
         if null_values:  # a sheet that writes a word for none mixes kinds where it does: the grid's loads read it
             return None
@@ -425,6 +426,8 @@ class Sheet:
                     return None
                 column = column.cast(pl.Int64)
             if column.dtype != dtype:  # a column of another kind than its field's: the grid's to refuse or read
+                return None
+            if dtype == pl.Float64 and column.is_nan().any():  # the load reads a text nan so: the grid's to tell
                 return None
             typed.append(column)
         # A row of text cells each of spaces alone, or empty text, is a row the grid finds empty (and refuses).
