@@ -115,6 +115,17 @@ row whose value is `None`, and so refused where the value field admits no `None`
 `Cut` matches one, so a padded word that only a `Padded()` cleaner strips is still a row of no value, where 7.x's
 `PaddedCsv` dropped it.
 
+`flatread.next` reads one table of a file of several one after another, as 7.x's `SectionedCsv` does (EIA's WPSR
+tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where `pattern`, a `str`
+regex, matches at the start of its raw text; the grid opens with one and holds `count`; and table `at` (from 0), its
+rows up to the next table's, is handed to `table` (`Header()` by default), as `Beside` and `Given` hand theirs on. A
+grid of another count, or one opening otherwise, raises `UnknownLayoutError`; an `at` that is no table of `count`, or a
+pattern compiled from bytes (as 7.x's `_section` may be), raises `LayoutError` when built. A sheet's tables are found
+by their rows' raw text too, as `Titled` reads them. Three reads differ from 7.x's: a row keeps its number in the file,
+where 7.x numbered a table's rows from its own header, so an error names the file's line; a line inside a quoted cell
+is no row's start, so it opens no table, where 7.x matched it and so counted one table more; and a body opening with a
+byte order mark is read, `Csv` dropping the mark first, where 7.x found no table at its first byte.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

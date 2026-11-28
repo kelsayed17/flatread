@@ -15,8 +15,9 @@ too, beside the stages that read them (defined in :mod:`flatread.fields`); a rea
   :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`, :class:`XmlRecords`, and
   :class:`Derived` (a file another reader reads first);
 * table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
-  :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`;
-  a finder's header rule: :class:`Headers`, :class:`Named`;
+  :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Sectioned` (one of several tables one after another),
+  :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`; a finder's header rule: :class:`Headers`,
+  :class:`Named`;
 * shapes: :class:`Long`, :class:`Keyed`, :class:`Observations`;
 * cleaners: :class:`Padded`, :class:`Thousands`.
 
@@ -60,6 +61,7 @@ from flatread.next._stages import (
     Pdf,
     Preamble,
     Sdmx,
+    Sectioned,
     Sheet,
     Thousands,
     Titled,
@@ -104,6 +106,7 @@ __all__ = [
     "Reader",
     "Report",
     "Sdmx",
+    "Sectioned",
     "Sheet",
     "Span",
     "Text",

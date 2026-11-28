@@ -37,6 +37,7 @@ from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
+from tests.test_flat_stacks import _DASH, _WPSR, _Stub, _Wpsr, _wpsr
 from tests.test_hardening_archives import _HOSTILE
 from tests.test_native import _reference as _by_csv
 
@@ -4273,6 +4274,145 @@ class TestANumberTextField:
         ids=["no number", "no sheet"],
     )
     def test_a_field_no_sheet_reads_so_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
+
+
+class TestASectionedFile:
+    """``Sectioned(pattern, at=..., count=...)``: one table of a file of several, as 7.x's ``SectionedCsv`` reads it."""
+
+    _STUB = re.compile(r'"?STUB_1"?,')
+
+    @classmethod
+    def _wpsr(cls, at: int, count: int = 2, pattern: re.Pattern[str] | None = None) -> fr.Reader[_Stub]:
+        """Return EIA's ``_Table`` as next's stages (``tests.test_flat_stacks._Wpsr`` is 7.x's): its table *at*."""
+        long = fr.Long(
+            keys=re.compile(r"(?!STUB_)\s*(?P<heading>.*?)\s*", re.DOTALL),
+            key_count=2,
+            repeats=True,
+            empty_cells="drop",
+            needs_rows=True,
+        )
+        return fr.Reader(
+            _Stub,
+            fr.Csv(final_line_ending=True),
+            source=fr.Transcoded(["cp1252"], eof=b"\x1a"),
+            table=fr.Sectioned(cls._STUB if pattern is None else pattern, at=at, count=count),
+            shape=long,
+            cells=[fr.Padded(), fr.Thousands()],
+            null_values=[_DASH, f"{_DASH} {_DASH}"],
+            empty=True,
+        )
+
+    @staticmethod
+    def _seven(reader: type[_Wpsr] = _Wpsr, count: int = 2) -> _Wpsr:
+        return reader(_Stub, section=0, sections=count, null_values=(_DASH, f"{_DASH} {_DASH}"), final_line_ending=True)
+
+    @pytest.mark.parametrize(
+        ("at", "expected"),
+        [
+            (
+                0,
+                [
+                    _Stub("Crude", 1, "Week", 1234.5),
+                    _Stub("Crude", 3, "Difference", -12.0),
+                    _Stub("Café", 1, "Week", 7.0),
+                    _Stub("Café", 3, "Difference", 1000.0),
+                ],
+            ),
+            (1, [_Stub("Total", 1, "Year", 5.0)]),
+        ],
+    )
+    def test_each_of_eia_s_tables_reads_as_7x_sectioned_csv_reads_it(self, at: int, expected: list[_Stub]) -> None:
+        assert self._wpsr(at).rows(_WPSR) == _wpsr(at).rows(_WPSR) == expected
+
+    def test_a_row_keeps_its_number_in_the_file_where_7x_numbered_it_from_its_table_s_header(self) -> None:
+        body = _WPSR.replace(b'"Total","5"', b'"Total","x"')
+        with pytest.raises(ReadError, match=r"^the 'value' cell 'x' is not a number: row 5$") as caught:
+            self._wpsr(1).rows(body)
+        assert caught.value.row == 5
+        with pytest.raises(ReadError, match=r"'x' is not a number: row 1$"):
+            _wpsr(1).rows(body)
+
+        class Line(msgspec.Struct, frozen=True, gc=False):
+            row: Annotated[int, fr.Numbered(of="file")]
+            name: Annotated[str, Label("LINE")]
+
+        reader = fr.Reader(Line, fr.Csv(), table=fr.Sectioned(re.compile("LINE$"), at=1, count=2))
+        assert reader.rows(b"LINE\na\nLINE\nb\nc\n") == [Line(4, "b"), Line(5, "c")]
+
+    @pytest.mark.parametrize(
+        ("body", "count", "words"),
+        [
+            (_WPSR, 3, r"2 tables, at rows \[1, 4\], not 3"),
+            (_WPSR.split(b'"STUB_1","Year"')[0], 2, r"1 tables, at rows \[1\], not 2"),
+            (b"junk\r\n" + _WPSR, 2, r"2 tables, at rows \[2, 5\], not 2"),
+        ],
+        ids=["another count", "one table of two", "a line above the first"],
+    )
+    def test_a_body_of_another_count_or_not_opening_with_a_table_is_refused_as_7x_refuses_it(
+        self, body: bytes, count: int, words: str
+    ) -> None:
+        with pytest.raises(UnknownLayoutError, match=rf"^the body has {words} from its first row$"):
+            self._wpsr(0, count).rows(body)
+        with pytest.raises(UnknownLayoutError):
+            self._seven(count=count).rows(body)
+
+    def test_a_pattern_matching_no_row_finds_no_table_as_7x_finds_none(self) -> None:
+        class Nowhere(_Wpsr):
+            _section = re.compile(rb"NOPE")
+
+        with pytest.raises(
+            UnknownLayoutError, match=r"^the body has 0 tables, at rows \[\], not 2 from its first row$"
+        ):
+            self._wpsr(0, pattern=re.compile("NOPE")).rows(_WPSR)
+        with pytest.raises(UnknownLayoutError, match="the body has 0 tables"):
+            self._seven(Nowhere).rows(_WPSR)
+
+    def test_a_line_in_a_quoted_cell_or_a_byte_order_mark_opens_no_table_where_7x_refuses_the_body(self) -> None:
+        from flatread.delimited import SectionedCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SectionedCsv[_WhereName]):
+            _section = re.compile(r"Name$", re.MULTILINE)
+
+        reader = fr.Reader(_WhereName, fr.Csv(), table=fr.Sectioned(re.compile("Name$"), at=1, count=2))
+        for body in (b'Name\n"a\nName\n"\nName\nb\n', b"\xef\xbb\xbfName\na\nName\nb\n"):
+            assert reader.rows(body) == [_WhereName("b")]
+            with pytest.raises(UnknownLayoutError, match=r"^the body has \d tables, at bytes"):
+                Seven(_WhereName, section=1, sections=2).rows(body)
+
+    def test_a_sheet_s_tables_are_found_by_their_rows_text(self) -> None:
+        body = workbook({"S": [["Name"], ["a"], ["Name"], ["b"], [None], ["c"]]})
+        reader = fr.Reader(_WhereName, fr.Sheet(), table=fr.Sectioned(re.compile("Name$"), at=1, count=2))
+        with pytest.raises(ReadError, match=r"^row 5 is empty, and a table's rows run to its end$"):
+            reader.rows(body)
+        assert reader.rows(workbook({"S": [["Name"], ["a"], ["Name"], ["b"]]})) == [_WhereName("b")]
+
+    def test_a_table_s_own_finder_states_and_vouches_for_it(self) -> None:
+        trailer = fr.Trailer(re.compile(r"as of (?P<stamp>\d{8})"))
+        sectioned = fr.Sectioned(re.compile("symbol$"), at=1, count=2, table=trailer)
+        assert (sectioned.stated, sectioned.vouches) == (frozenset({"stamp"}), True)
+        reader = fr.Reader(_Stamped, fr.Csv(), table=sectioned)
+        assert reader.rows(b"symbol\nACME\nas of 20261116\nsymbol\nBETA\nas of 20261117\n") == [
+            _Stamped("BETA", dt.date(2026, 11, 17))
+        ]
+        assert reader.rows(b"symbol\nACME\nas of 20261116\nsymbol\nas of 20261117\n") == []
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (lambda: fr.Sectioned(re.compile("x"), at=2, count=2), r"^the file's 2 tables have no table 2$"),
+            (lambda: fr.Sectioned(re.compile("x"), at=-1), r"^the file's 1 tables have no table -1$"),
+            (
+                lambda: fr.Sectioned(re.compile(rb"x")),  # ty: ignore[invalid-argument-type] (7.x's _section may be)
+                r"^a table's header line is matched by a regex compiled from str, not re\.compile\(b'x'\)$",
+            ),
+        ],
+        ids=["past its count", "below 0", "of bytes"],
+    )
+    def test_a_table_the_file_has_not_or_a_pattern_of_bytes_is_refused_when_built(
         self, build: typing.Callable[[], object], words: str
     ) -> None:
         with pytest.raises(LayoutError, match=words):

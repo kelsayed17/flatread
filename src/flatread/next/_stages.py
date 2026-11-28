@@ -64,6 +64,7 @@ __all__ = [
     "Padded",
     "Pdf",
     "Sdmx",
+    "Sectioned",
     "Sheet",
     "Titled",
     "Trailer",
@@ -1425,6 +1426,51 @@ class Beside:
             moments=cut(grid.moments),
         )
         return self.table.find(cells, read)
+
+
+@dataclasses.dataclass(frozen=True)
+class Sectioned:
+    """A file of several tables one after another (EIA's ``table1.csv``), each opening with its own header line.
+
+    A row opens a table where *pattern* matches at the start of its raw text (a CSV's line, a sheet's cells joined by
+    tabs, as :class:`Titled` reads them); the grid opens with one and holds *count* of them, or raises
+    ``UnknownLayoutError``. Table *at* (from 0) is its rows from its header line to the next table's, in which *table*
+    (:class:`Header` by default) finds the table. Its rows keep their numbers in the file, where 7.x's
+    ``SectionedCsv`` numbered them from the table's own header. Raises ``LayoutError`` when built for a pattern not
+    compiled from ``str``, or an *at* that is no table of *count*.
+    """
+
+    pattern: re.Pattern[str]
+    at: int = 0
+    count: int = 1
+    table: TableFinder = dataclasses.field(default_factory=Header)
+
+    def __post_init__(self) -> None:
+        if not (isinstance(self.pattern, re.Pattern) and isinstance(self.pattern.pattern, str)):
+            msg = f"a table's header line is matched by a regex compiled from str, not {self.pattern!r}"
+            raise LayoutError(msg)
+        if not 0 <= self.at < self.count:
+            msg = f"the file's {self.count} tables have no table {self.at}"
+            raise LayoutError(msg)
+
+    @property
+    def stated(self) -> frozenset[str]:
+        """The fields the table's own finder states."""
+        return self.table.stated
+
+    @property
+    def vouches(self) -> bool:
+        """Whether the table's own finder vouches for a table of no rows."""
+        return self.table.vouches
+
+    def find(self, grid: Grid, read: ReadContext) -> Table:
+        """Return the table its finder finds in table *at*'s rows."""
+        starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.match(raw)]
+        if starts[:1] != [0] or len(starts) != self.count:
+            rows = grid.numbers.gather(starts).to_list()
+            msg = f"the body has {len(starts)} tables, at rows {rows}, not {self.count} from its first row"
+            raise UnknownLayoutError(msg)
+        return self.table.find(grid.slice(starts[self.at], (*starts, grid.height)[self.at + 1]), read)
 
 
 @dataclasses.dataclass(frozen=True)
