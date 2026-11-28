@@ -42,7 +42,7 @@ from flatread.core import (
     _typed,
 )
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, NonFinite, Shape, Span
+from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, NonFinite, NumberText, Shape, Span
 from flatread.next._model import Cleaner, ReadContext, Table
 
 __all__ = ["Engine"]
@@ -108,6 +108,10 @@ class Engine[RowT: msgspec.Struct]:
         #: The float fields marked ``NonFinite()``: NaN and the infinities are values there, refused everywhere else.
         self.non_finite = frozenset(
             field.name for field in fields if any(isinstance(meta, NonFinite) for meta in _metadata(field.type))
+        )
+        #: The number fields marked ``NumberText()``: a sheet's text cell there is its text's number.
+        self.number_text = frozenset(
+            field.name for field in fields if any(isinstance(meta, NumberText) for meta in _metadata(field.type))
         )
         #: The fields marked ``Carried()``: an empty cell is the one above it, once cleaned, before it is typed.
         self.carried = frozenset(
@@ -331,12 +335,14 @@ class Engine[RowT: msgspec.Struct]:
         """Return a number field's values from a sheet's cells: its number cells, and its text ones if it writes them.
 
         A number cell that is one of the file's words for none (a stored NaN, written ``NaN``) holds none. Where the
-        format reads numbers written as text (``Sheet(text_numbers=True)``), a text cell is its text's number, strictly:
+        format reads numbers written as text (``Sheet(text_numbers=True)``), or the field is marked ``NumberText()``, a
+        text cell is its text's number, strictly:
         an int's is digits after an optional ``-``, of 64 bits, read digit for digit; a float's a decimal (``-1.03``,
         ``.5``; no exponent, ``nan`` or ``inf``).
         """
         stored = (kinds == "number").fill_null(value=False)
-        written = text.is_not_null() & ~stored & (kinds.is_null() | (kinds == "text")) if self._text_numbers else None
+        texts = self._text_numbers or column.field in self.number_text
+        written = text.is_not_null() & ~stored & (kinds.is_null() | (kinds == "text")) if texts else None
         other = text.is_not_null() & ~stored if written is None else text.is_not_null() & ~stored & ~written
         _refuse(other, text, column, "number cell", numbers)
         floats = pl.select(pl.when(text.is_not_null() & stored).then(floats)).to_series().alias(floats.name)
@@ -417,7 +423,8 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
-    whose address is no cell as Excel names one, a ``NonFinite`` field that is no float, or a carried ``Cell``.
+    whose address is no cell as Excel names one, a ``NonFinite`` field that is no float, a ``NumberText`` one that is
+    no number, or a carried ``Cell``.
     """
     metadata = _metadata(field.type)
     cell = _marker(metadata, Cell)
@@ -433,6 +440,9 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         raise LayoutError(msg)
     if _marker(metadata, NonFinite) is not None and scalar is not float:
         msg = f"the field {field.name!r} is no float, so it takes no NonFinite"
+        raise LayoutError(msg)
+    if _marker(metadata, NumberText) is not None and scalar not in (int, float):
+        msg = f"the field {field.name!r} is no int or float, so it takes no NumberText"
         raise LayoutError(msg)
     written = _marker(metadata, Format)
     if written is None and scalar is dt.date and joined is None:

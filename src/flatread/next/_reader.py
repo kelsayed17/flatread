@@ -105,8 +105,13 @@ class Reader[RowT: msgspec.Struct]:
                 raise LayoutError(msg)
         # A Cell field takes no column: one sheet cell states it (Sheet.grid notes it), so no header names it.
         celled = [column.field for column in self._engine.columns if column.cell is not None]
-        if celled and not isinstance(format, Sheet):
-            msg = f"the field {celled[0]!r} is a Cell's, which only a sheet's reader reads"
+        # A NumberText field's text cells are told from its number cells by their kind, which only a sheet stores.
+        if (celled or self._engine.number_text) and not isinstance(format, Sheet):
+            msg = (
+                f"the field {celled[0]!r} is a Cell's, which only a sheet's reader reads"
+                if celled
+                else f"the fields {sorted(self._engine.number_text)} are NumberText, whose cells only a sheet stores"
+            )
             raise LayoutError(msg)
         # A format that lays its cells out by the struct (Fixed's spans, XmlRecords' paths) checks it when built.
         if (check := getattr(format, "check", None)) is not None:

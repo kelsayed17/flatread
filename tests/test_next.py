@@ -28,7 +28,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, Span
+from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
 from flatread.fixed import FixedWidthFile
@@ -3983,3 +3983,72 @@ class TestAHeaderlessTableBelowRows:
     def test_a_count_below_none_is_refused_when_built(self) -> None:
         with pytest.raises(LayoutError, match=r"^a headerless table skips no rows or some above it, not -1$"):
             fr.Headerless(skip=-1)
+
+
+class TestANumberTextField:
+    """``NumberText()``: a number field whose cells a sheet may store as text, as 7.x's ``_number_text`` set reads."""
+
+    class Day(msgspec.Struct, frozen=True, gc=False):
+        open: Annotated[float, Label("Open")]
+        close: Annotated[float | None, Label("Close"), NumberText()]
+        volume: Annotated[int | None, Label("Volume"), NumberText()] = None
+
+    class OfTheSheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Day` as 7.x reads it: its text fields named by ``_number_text``."""
+
+        open: Annotated[float, Label("Open")]
+        close: Annotated[float | None, Label("Close")]
+        volume: Annotated[int | None, Label("Volume")] = None
+
+    @staticmethod
+    def _outcomes(*rows: list[Cell]) -> tuple[object, object]:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestANumberTextField.OfTheSheet]):
+            _number_text = ("close", "volume")
+
+        body = workbook({"S": [["Open", "Close", "Volume"], *rows]})
+
+        def outcome(read: typing.Callable[[bytes], list[typing.Any]]) -> object:
+            try:
+                return [tuple(msgspec.structs.astuple(row)) for row in read(body)]
+            except ReadError as e:
+                return type(e)
+
+        reader = fr.Reader(TestANumberTextField.Day, fr.Sheet())
+        return outcome(reader.rows), outcome(Seven(TestANumberTextField.OfTheSheet, sheet="S").rows)
+
+    def test_its_text_cells_are_their_numbers_beside_its_number_cells(self) -> None:
+        expected = [(24.5, 32.5, 1200), (25.0, 26.25, 7)]
+        assert self._outcomes([24.5, "32.5", "1200"], [25.0, 26.25, 7]) == (expected, expected)
+
+    def test_another_number_field_s_text_cell_is_refused(self) -> None:
+        assert self._outcomes(["24.5", 32.5, 1]) == (ReadError,) * 2
+        with pytest.raises(ReadError, match=r"'Open' cell '24\.5' is not a number cell: row 2"):
+            fr.Reader(self.Day, fr.Sheet()).rows(workbook({"S": [["Open", "Close", "Volume"], ["24.5", 32.5, 1]]}))
+
+    @pytest.mark.parametrize("cell", ["1e3", "32.5x"])
+    def test_a_text_cell_that_is_no_number_is_refused(self, cell: str) -> None:
+        assert self._outcomes([24.5, cell, 1]) == (ReadError,) * 2
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Reader(
+                    msgspec.defstruct("Coded", [("code", Annotated[str, NumberText()])], frozen=True), fr.Sheet()
+                ),
+                r"^the field 'code' is no int or float, so it takes no NumberText$",
+            ),
+            (
+                lambda: fr.Reader(TestANumberTextField.Day, fr.Csv()),
+                r"^the fields \['close', 'volume'\] are NumberText, whose cells only a sheet stores$",
+            ),
+        ],
+        ids=["no number", "no sheet"],
+    )
+    def test_a_field_no_sheet_reads_so_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()

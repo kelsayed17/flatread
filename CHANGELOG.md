@@ -96,6 +96,13 @@ heading its text and a repeated one twice.
 `header_row=n` with no `_header` does (GDPNow's ticker map, under an empty row 1): the first *n* rows are dropped
 unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
 
+`flatread.next` reads the `NumberText` marker (`flatread.fields`), 7.x's `_number_text` set as a field's own: a number
+field marked `NumberText()` reads a sheet's text cell as its text's number, strictly, as `Sheet(text_numbers=True)`
+reads every number field's, where each other number field still refuses one. `Sheet(text_numbers=True)` stays the
+sheet-wide switch. On a field that is no int or float, or under a format other than `Sheet` (only a sheet stores a
+cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a field's text by the format's own
+`_value`, or as fastexcel coerced it; `flatread.next` reads it strictly, as `text_numbers` does.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
