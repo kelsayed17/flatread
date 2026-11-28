@@ -30,7 +30,14 @@ answer under `Reader(empty=True)`.
 `flatread.next` reads the `NonFinite` marker (`flatread.fields`), 7.x's `_non_finite` as a field's own: a float field
 marked `NonFinite()` takes NaN, the infinities and a number past a float's range as polars reads them (`nan`, `inf`,
 `-Infinity`, `1e999`), where every other float field still refuses them. On a field that is no float it raises
-`LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell.
+`LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell. A file that writes them in
+words of its own names them, as a `Flag` names a boolean's: `NonFinite(nan="NaN", inf="INF", minus_inf="-INF")` is
+SDMX-CSV's `OBS_VALUE`, as 7.x's `SdmxCsv` checks it. Each word is read as its value, and any other text read as NaN or
+an infinity (`inf`, `1e999`), or one the field names no word for, is refused as no number, naming the row, whether the
+column is typed natively or in polars. A word polars reads as no value of its own (`nan="INF"`, `nan="NA"`, a padded
+one), or words under `Sheet`, which stores its numbers, raise `LayoutError` when the reader is built. Two reads differ
+from 7.x's `SdmxCsv`: `+INF`, which its check took, is none of SDMX's three words, so it is refused; and a refused cell
+names its row in the file (the header is line 1), where 7.x's check numbered the rows below the header from 1.
 
 `flatread.next` reads the `Carried` marker (`flatread.fields`), 7.x's `Carried` piece as a field's own: a group's label
 written on its first row alone, each empty cell taking the one above it once cleaned and shaped, before it is typed (a

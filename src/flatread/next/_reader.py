@@ -317,9 +317,10 @@ def _cleaners(cells: object) -> tuple[Cleaner, ...]:
 def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engine: Engine[typing.Any]) -> list[str]:  # noqa: A002
     """Raise ``LayoutError`` for a struct the stages cannot read as declared; return its ``Cell`` fields.
 
-    A ``Cell`` or ``NumberText`` field needs a sheet; a ``Span`` needs ``Fixed``; a format that lays its cells out by
-    the struct checks it (``Fixed``'s spans, ``XmlRecords``' paths); a header rule takes no shape; a carried field
-    takes no long table out of the wide table's order; a ``Label``'s alternatives need a header read by name.
+    A ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes text; a
+    ``Span`` needs ``Fixed``; a format that lays its cells out by the struct checks it (``Fixed``'s spans,
+    ``XmlRecords``' paths); a header rule takes no shape; a carried field takes no long table out of the wide table's
+    order; a ``Label``'s alternatives need a header read by name.
     """
     from flatread.next._stages import Fixed, Long, Sheet  # noqa: PLC0415 (built on this module)
 
@@ -336,6 +337,10 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
             if celled
             else f"the fields {sorted(engine.number_text)} are NumberText, whose cells only a sheet stores"
         )
+        raise LayoutError(msg)
+    # A sheet stores a NaN or an infinity as a number cell's value, and reads no text as one: it writes no word for it.
+    if engine.non_finite_words and isinstance(format, Sheet):
+        msg = f"the fields {sorted(engine.non_finite_words)} name NonFinite's words, and a sheet stores its numbers"
         raise LayoutError(msg)
     if (check := getattr(format, "check", None)) is not None:
         check(held, table)

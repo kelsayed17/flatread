@@ -12,6 +12,7 @@ text without a word.
 
 import datetime as dt
 import inspect
+import math
 import types
 import typing
 from collections.abc import Collection, Sequence
@@ -134,6 +135,12 @@ class Engine[RowT: msgspec.Struct]:
         self.non_finite = frozenset(
             field.name for field in fields if any(isinstance(meta, NonFinite) for meta in _metadata(field.type))
         )
+        #: The ``NonFinite`` fields that name the file's words for them: each NaN or infinity is written so, or refused.
+        self.non_finite_words = {
+            field.name: marker
+            for field in fields
+            if (marker := _marker(_metadata(field.type), NonFinite)) is not None and marker != NonFinite()
+        }
         #: The number fields marked ``NumberText()``: a sheet's text cell there is its text's number.
         self.number_text = frozenset(
             field.name for field in fields if any(isinstance(meta, NumberText) for meta in _metadata(field.type))
@@ -280,7 +287,15 @@ class Engine[RowT: msgspec.Struct]:
             self._exact,
         )
         typed = pl.DataFrame(stream)
-        return {column.field: typed[column.field] for column in plain if column.field not in refused}
+        # A NaN or an infinity a NonFinite field's words do not write is refused too, for _typed to name.
+        misworded = {
+            column.field
+            for column in plain
+            if column.field in self.non_finite_words
+            and column.field not in refused
+            and _misworded(table.cells[column.label], typed[column.field], self.non_finite_words[column.field]).any()
+        }
+        return {column.field: typed[column.field] for column in plain if column.field not in {*refused, *misworded}}
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
         """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value."""
@@ -331,6 +346,8 @@ class Engine[RowT: msgspec.Struct]:
         if number and column.scalar is float and pl.select(_any_underflowed(pl.lit(text), pl.lit(values))).item():
             under = (values == 0) & text.str.contains(_DIGIT)
             _refuse(under, text, column, "number a float holds: it underflows to 0.0", numbers)
+        if (words := self.non_finite_words.get(column.field)) is not None:
+            _refuse(_misworded(text, values, words), text, column, what, numbers)
         return values
 
     def _typed(self, column: Column, table: Table, cleaners: Sequence[Cleaner], numbers: pl.Series) -> pl.Series:
@@ -479,9 +496,9 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
-    whose address is no cell as Excel names one, a ``NonFinite`` field that is no float, a ``NumberText`` one that is
-    no number, a carried ``Cell``, a ``Numbered`` field that is no int or takes another marker, or a ``Spilled`` one
-    that is no text or a ``Cell``'s.
+    whose address is no cell as Excel names one, a ``NonFinite`` field that is no float or a word of it that polars
+    reads as no value of its, a ``NumberText`` one that is no number, a carried ``Cell``, a ``Numbered`` field that is
+    no int or takes another marker, or a ``Spilled`` one that is no text or a ``Cell``'s.
     """
     metadata = _metadata(field.type)
     cell = _marker(metadata, Cell)
@@ -497,9 +514,8 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     if cell is not None and _marker(metadata, Carried) is not None:
         msg = f"the field {field.name!r} is a Cell's, one cell for every row, so it carries nothing down"
         raise LayoutError(msg)
-    if _marker(metadata, NonFinite) is not None and scalar is not float:
-        msg = f"the field {field.name!r} is no float, so it takes no NonFinite"
-        raise LayoutError(msg)
+    if (non_finite := _marker(metadata, NonFinite)) is not None:
+        _check_non_finite(field.name, scalar, non_finite)
     if _marker(metadata, NumberText) is not None and scalar not in (int, float):
         msg = f"the field {field.name!r} is no int or float, so it takes no NumberText"
         raise LayoutError(msg)
@@ -549,6 +565,44 @@ _CELL_MARKERS: typing.Final = (
     Span,
     Spilled,
 )
+
+
+#: Each of a ``NonFinite``'s words: its keyword, the value it writes, and how an error names that value.
+_NON_FINITE_WORDS: typing.Final = (
+    ("nan", math.nan, "NaN"),
+    ("inf", math.inf, "positive infinity"),
+    ("minus_inf", -math.inf, "negative infinity"),
+)
+
+
+def _check_non_finite(name: str, scalar: object, marker: NonFinite) -> None:
+    """Raise ``LayoutError`` for a ``NonFinite`` field that is no float, or a word polars reads as no value of its."""
+    if scalar is not float:
+        msg = f"the field {name!r} is no float, so it takes no NonFinite"
+        raise LayoutError(msg)
+    for keyword, value, what in _NON_FINITE_WORDS:
+        if (word := getattr(marker, keyword)) is None:
+            continue
+        read = pl.Series([word], dtype=pl.String).cast(pl.Float64, strict=False)[0] if isinstance(word, str) else None
+        if read is None or str(read) != str(value):  # str, as nan is no nan's equal: 'nan', 'inf', '-inf'
+            shown = "no number" if read is None else read
+            msg = f"the field {name!r}'s NonFinite writes {what} as {word!r}, which polars reads as {shown}"
+            raise LayoutError(msg)
+
+
+def _misworded(text: pl.Series, values: pl.Series, words: NonFinite) -> pl.Series:
+    """Return where *values*, read from *text*, holds NaN or an infinity not written in *words*' word for it.
+
+    A value *words* names no word for is never written. *text* is compared as a number is read from it, trimmed.
+    """
+    word = (
+        pl.when(values.is_nan())  # first: polars orders NaN above every number
+        .then(pl.lit(words.nan, pl.String))
+        .when(values > 0)
+        .then(pl.lit(words.inf, pl.String))
+        .otherwise(pl.lit(words.minus_inf, pl.String))
+    )
+    return pl.select(~values.is_finite() & (text.str.strip_chars() != word).fill_null(value=True)).to_series()
 
 
 def _check_numbered(field: msgspec.structs.FieldInfo, scalar: object, metadata: tuple[object, ...]) -> None:

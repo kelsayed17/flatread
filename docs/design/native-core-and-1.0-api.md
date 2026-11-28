@@ -111,15 +111,13 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 An audit of every 7.x reader class, switch and hook against `next`'s stages (2026-11-27) found more than the four
 ports above. 7.x cannot be deleted until each of these has a `next` stage or option, or is consciously dropped:
 
-1. **`SdmxCsv`'s strict `OBS_VALUE` check**: SDMX's own `NaN`, `INF` and `-INF` alone, not every text polars reads as
-   a float.
-2. **`SdmxSeries`**: an `Sdmx` mode reading one row per series (its attributes, then its annotations by type).
-3. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
+1. **`SdmxSeries`**: an `Sdmx` mode reading one row per series (its attributes, then its annotations by type).
+2. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
    forward-only stream, a change to the reader's input of its own.
-4. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
-5. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
+3. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
+4. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
    by key is refused, where 7.x filled it in the wide table, before reading it long.
-6. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+5. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
    `Column` is part of `next`'s protocols, so it stays public.
 
@@ -142,6 +140,9 @@ Numbered(of="file")]` beside `shape=Long(keys=...)`). On `claude/flatread-next-c
 several (the `Sectioned(pattern, at=, count=)` finder, for `SectionedCsv`: table *at* of *count*, each opening where a
 row's raw text opens with the pattern, its rows numbered by the file), and a text field that takes a wide row's surplus
 cells (the `Spilled` marker, for `SpilledCsv`: joined back by the finder that cuts the table below its header line).
+On `claude/flatread-next-sdmx`: SDMX-CSV's strict `OBS_VALUE` check (`NonFinite(nan="NaN", inf="INF",
+minus_inf="-INF")`, for `SdmxCsv._check`: each of the file's words read as its value, any other text read as NaN or an
+infinity refused, natively and in polars; `+INF`, which 7.x took, is refused).
 
 Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
 (`CsvFile._check`), and a check per part of a zip (`ZippedFiles._part`). The struct is the schema: a field states its

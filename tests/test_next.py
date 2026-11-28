@@ -3,6 +3,7 @@
 import dataclasses
 import datetime as dt
 import io
+import math
 import pickle
 import re
 import types
@@ -3208,6 +3209,102 @@ class TestANonFiniteField:
         row = msgspec.defstruct("Row", [("value", kind)], frozen=True)
         with pytest.raises(LayoutError, match=r"^the field 'value' is no float, so it takes no NonFinite$"):
             fr.Reader(row, fr.Csv())
+
+    class Observation(msgspec.Struct, frozen=True, gc=False):
+        """An SDMX-CSV observation: an ``OBS_VALUE`` of NaN or an infinity in SDMX's words alone (7.x's ``SdmxCsv``)."""
+
+        key: Annotated[str, Label("KEY")]
+        obs_value: Annotated[float | None, Label("OBS_VALUE"), NonFinite(nan="NaN", inf="INF", minus_inf="-INF")]
+        action: Annotated[str | None, Label("ACTION")] = None
+
+    @staticmethod
+    def _sdmx_csv(cells: Sequence[fx.Cleaner] = ()) -> fr.Reader[TestANonFiniteField.Observation]:
+        """Return 7.x's ``SdmxCsv`` as ``flatread.next`` builds it: every line ended, ``ACTION`` there only at times."""
+        table = fr.Header(header=fr.Headers(lacking=((), ("action",))))
+        return fr.Reader(
+            TestANonFiniteField.Observation, fr.Csv(final_line_ending=True), table=table, cells=cells, empty=True
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        ["NaN", "INF", "-INF", "-1.5e-3", ".5", "1.", "", "nan", "inf", "-nan", "Infinity", "1e400", "-1e400", "1.5 "],
+    )
+    @pytest.mark.parametrize("action", [b"", b",ACTION"])
+    def test_an_sdmx_csv_reads_or_refuses_its_obs_value_as_7x_sdmx_csv_does(self, text: str, action: bytes) -> None:
+        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        rows = [b"K," + text.encode() + action.replace(b"ACTION", b"I"), b"K,2" + action.replace(b"ACTION", b"I")]
+        body = b"\r\n".join([b"KEY,OBS_VALUE" + action, *rows, b""])
+        seven = self._outcome(lambda: SdmxCsv(self.Observation).rows(body))
+        assert self._outcome(lambda: self._sdmx_csv().rows(body)) == seven
+        # typed in polars, not natively: a cleaner reads the column whole
+        assert self._outcome(lambda: self._sdmx_csv([fr.Thousands()]).rows(body)) == seven
+
+    def test_an_sdmx_csv_s_header_alone_is_no_rows_and_a_wrong_word_names_its_row_in_the_file(self) -> None:
+        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        assert self._sdmx_csv().rows(b"KEY,OBS_VALUE\r\n") == SdmxCsv(self.Observation).rows(b"KEY,OBS_VALUE\r\n") == []
+        body = b"KEY,OBS_VALUE\r\nK,1\r\nK,inf\r\n"
+        # 7.x numbered the cell by its place among the rows (2), next by its line in the file (3)
+        with pytest.raises(ReadError, match=r"^the OBS_VALUE cell 'inf' is not a number: row 2$"):
+            SdmxCsv(self.Observation).rows(body)
+        with pytest.raises(ReadError, match=r"^the 'OBS_VALUE' cell 'inf' is not a number: row 3$") as caught:
+            self._sdmx_csv().rows(body)
+        assert caught.value.row == 3
+
+    def test_a_signed_infinity_7x_read_is_no_word_of_sdmx_s(self) -> None:
+        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = b"KEY,OBS_VALUE\r\nK,+INF\r\n"
+        assert SdmxCsv(self.Observation).rows(body) == [self.Observation("K", math.inf)]
+        for reader in (self._sdmx_csv(), self._sdmx_csv([fr.Thousands()])):
+            with pytest.raises(ReadError, match=r"^the 'OBS_VALUE' cell '\+INF' is not a number: row 2$"):
+                reader.rows(body)
+
+    class Rate(msgspec.Struct, frozen=True, gc=False):
+        value: Annotated[float | None, NonFinite(nan="NaN")]
+
+    @pytest.mark.parametrize("cells", [(), (fr.Thousands(),)], ids=["native", "polars"])
+    def test_a_value_its_words_do_not_name_is_never_written(self, cells: Sequence[fx.Cleaner]) -> None:
+        reader = fr.Reader(self.Rate, fr.Csv(), cells=cells)
+        assert repr(reader.rows(b"value\nNaN\n1\n")) == repr([self.Rate(math.nan), self.Rate(1.0)])
+        with pytest.raises(ReadError, match=r"^the 'value' cell 'INF' is not a number: row 3$"):
+            reader.rows(b"value\nNaN\nINF\n")
+
+    def test_a_word_is_read_trimmed_where_its_format_trims_a_number(self) -> None:
+        def derived(*cells: str) -> fr.Reader[TestANonFiniteField.Rate]:
+            """Return a reader of *cells*, read in a format that trims a number (``Derived``'s, a text table's)."""
+            frame = pl.DataFrame({"value": list(cells)})
+            return fr.Reader(self.Rate, fr.Derived(fr.Reader(self.Rate, fr.Csv()), lambda _, __: frame))
+
+        body = b"value\n1\n"
+        assert repr(derived(" NaN ", " 1.5").rows(body)) == repr([self.Rate(math.nan), self.Rate(1.5)])
+        with pytest.raises(ReadError, match=r"^the 'value' cell '\\tinf' is not a number: row 2$"):
+            derived(" NaN ", "\tinf").rows(body)
+
+    @pytest.mark.parametrize(
+        ("words", "message"),
+        [
+            ({"nan": "INF"}, r"writes NaN as 'INF', which polars reads as inf$"),
+            ({"inf": "-INF"}, r"writes positive infinity as '-INF', which polars reads as -inf$"),
+            ({"minus_inf": "INF"}, r"writes negative infinity as 'INF', which polars reads as inf$"),
+            ({"nan": "NA"}, r"writes NaN as 'NA', which polars reads as no number$"),
+            ({"nan": " NaN"}, r"writes NaN as ' NaN', which polars reads as no number$"),
+            ({"nan": ""}, r"writes NaN as '', which polars reads as no number$"),
+            ({"inf": 1}, r"writes positive infinity as 1, which polars reads as no number$"),
+        ],
+    )
+    def test_a_word_that_is_none_of_its_value_s_is_refused_when_built(
+        self, words: dict[str, typing.Any], message: str
+    ) -> None:
+        row = msgspec.defstruct("Row", [("value", Annotated[float, NonFinite(**words)])], frozen=True)
+        with pytest.raises(LayoutError, match=r"^the field 'value''s NonFinite " + message):
+            fr.Reader(row, fr.Csv())
+
+    def test_a_sheet_storing_its_numbers_writes_no_word_and_refuses_them_when_built(self) -> None:
+        with pytest.raises(LayoutError, match=r"^the fields \['obs_value'\] name NonFinite's words, and a sheet"):
+            fr.Reader(self.Observation, fr.Sheet())
+        fr.Reader(TestANonFiniteField.Ratio, fr.Sheet())  # NonFinite() alone reads a sheet's NaN and infinities
 
 
 class TestACarriedField:
