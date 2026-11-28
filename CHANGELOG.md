@@ -6,6 +6,10 @@ in the README, under "Versions".
 
 ## Unreleased
 
+A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
+smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
+from `pyproject.toml`'s version, releases nothing.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

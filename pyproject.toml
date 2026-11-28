@@ -140,6 +140,8 @@ ban-relative-imports = "all"
 "src/**" = ["TC001", "TC002", "TC003"]
 # A benchmark's name says what it times; pytest collects the directory without a package.
 "benchmarks/**" = ["D1", "INP001"]
+# The wheel smoke test (.github/workflows/release.yml) runs as a script: its checks are asserts, its result a print.
+"scripts/**" = ["INP001", "S101", "PLR2004", "T201"]
 "tests/**" = [
     # Docstrings are required in src; a test's name says what it checks.
     "D1", "D205",
