@@ -654,11 +654,16 @@ def test_a_sheet_s_header_runs_to_its_last_filled_cell() -> None:
     ]
 
 
+def _member(name: str) -> zipfile.ZipInfo:
+    """Return the entry of a test zip's member *name*, written at one time: the zip's bytes are the same every run."""
+    return zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+
+
 def _zipped(members: dict[str, bytes]) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in members.items():
-            archive.writestr(name, data)
+            archive.writestr(_member(name), data, compress_type=zipfile.ZIP_DEFLATED)
     return out.getvalue()
 
 
@@ -1131,7 +1136,7 @@ class TestWhereAReadWentWrong:
     def test_a_zip_members_cell_names_the_member(self) -> None:
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w") as archive:
-            archive.writestr("days.csv", b"Day\n1/2/2026\n")
+            archive.writestr(_member("days.csv"), b"Day\n1/2/2026\n")
         with pytest.raises(ReadError) as caught:
             fr.Reader(_WhereDay, fr.Csv(), source=fr.Zip(re.compile(r".*\.csv"))).rows(out.getvalue())
         assert (caught.value.row, caught.value.label, caught.value.member) == (2, "Day", "days.csv")
@@ -1211,7 +1216,7 @@ class TestThousandsZippedOrBareAndTranscoded:
     def _zip(name: str, data: bytes) -> bytes:
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w") as archive:
-            archive.writestr(name, data)
+            archive.writestr(_member(name), data)
         return out.getvalue()
 
     def test_a_bare_zip_source_reads_the_member_or_the_body(self) -> None:
@@ -3310,7 +3315,7 @@ class TestAZipOfItsCountOfMembers:
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w") as archive:
             for name, data in members.items():
-                archive.writestr(name, data)
+                archive.writestr(_member(name), data)
         return out.getvalue()
 
     _ONE = re.compile(r"x\.csv")
