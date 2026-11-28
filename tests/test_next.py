@@ -210,8 +210,8 @@ class _Wrong:
 
 def test_a_reader_holds_no_read_s_state() -> None:
     reader = fr.Reader(_Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})")))
-    _, first = reader._read(b"symbol\nACME\n20261116\n")
-    _, second = reader._read(b"symbol\nBETA\n20261117\n")
+    _, first = fx.frame_and_context(reader, b"symbol\nACME\n20261116\n")
+    _, second = fx.frame_and_context(reader, b"symbol\nBETA\n20261117\n")
     assert first.stated == {"stamp": "20261116"}
     assert second.stated == {"stamp": "20261117"}
 
@@ -670,7 +670,7 @@ def _zipped(members: dict[str, bytes]) -> bytes:
 def test_a_zip_source_streams_its_member_to_the_format_and_notes_its_name() -> None:
     reader = fr.Reader(_Price, fr.Csv(), source=fr.Zip(re.compile(r"prices_\d+\.csv")))
     body = _zipped({"readme.txt": b"x", "prices_1.csv": b"symbol,close,day\nACME,1.5,2026-11-16\n"})
-    frame, read = reader._read(body)
+    frame, read = fx.frame_and_context(reader, body)
     assert frame.height == 1
     assert read.member == "prices_1.csv"
     with pytest.raises(UnknownLayoutError, match="0 members"):

@@ -994,7 +994,8 @@ class Derived:
     """A file another reader reads first, its frame then made the row's text cells by *shape*.
 
     *shape* takes the inner reader's frame and that read's context (its trailer's match) and returns a String frame of
-    the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates).
+    the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates). The
+    inner read is :func:`flatread.next.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
     """
 
     inner: Reader[typing.Any]
@@ -1002,7 +1003,9 @@ class Derived:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
-        frame, inner = self.inner._read(stream.read())  # noqa: SLF001 (the inner read's context, no output's)
+        from flatread.next._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
+
+        frame, inner = frame_and_context(self.inner, stream.read())
         read.matches.update(inner.matches)
         return records_of(self.shape(frame, inner))
 

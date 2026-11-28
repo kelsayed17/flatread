@@ -192,6 +192,11 @@ then reads the table long, as 7.x's `LongFile` with `_numbered` does. `cells=Pad
 does not read (`Name,extra`) raised `UnknownLayoutError` without `Numbered` and read with it, the column lost. It now
 raises with it too. A `Long` after it finds its keys there.
 
+`flatread.next.extend.frame_and_context(reader, body)` reads a body as `reader.frame` does and returns the read's
+`ReadContext` beside the frame: what each stage noted (a trailer's match, the zip member read, the fields a finder
+stated). It is for a stage of one's own built on another reader, as `Derived` is, which read through the reader's
+private `_read` before. A `Reader`'s own outputs stay `frame` and `rows`.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being

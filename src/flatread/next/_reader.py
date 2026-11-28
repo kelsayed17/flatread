@@ -14,7 +14,7 @@ from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread.next._engine import Engine
 from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder
 
-__all__ = ["Reader"]
+__all__ = ["Reader", "frame_and_context"]
 
 
 class Reader[RowT: msgspec.Struct]:
@@ -271,6 +271,16 @@ class Reader[RowT: msgspec.Struct]:
         else:
             with self._source.open(body, read) as stream:
                 yield stream
+
+
+def frame_and_context(reader: Reader[typing.Any], body: bytes) -> tuple[pl.DataFrame, ReadContext]:
+    """Read *body* as ``reader.frame`` does, and return the read's context with the frame: what the read learned.
+
+    For a stage of one's own built on another reader, as :class:`~flatread.next.Derived` is: the context holds what
+    each stage noted (a trailer's match, the zip member read, the fields a finder stated). A reader's own outputs are
+    :meth:`Reader.frame` and :meth:`Reader.rows`.
+    """
+    return reader._read(body)  # noqa: SLF001 (the reader's read, its context kept)
 
 
 def _parted(
