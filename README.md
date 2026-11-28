@@ -55,7 +55,9 @@ and share it: it holds no state between reads.
 **The markers** (`flatread.fields`) go in each field's `Annotated`: `Label` (the header's text), `Format` (a date or
 time's `strptime` format, its zone, its alternatives; `%q` writes a quarter), `Flag` (a boolean's words), `Joined` (a
 date written across two columns), `Shape` (a regex every text cell fullmatches), `Span` (a fixed-width column's
-place), `Cell` (a sheet cell stating a field for every row) and `Link` (an HTML cell's `href`). A field that admits
+place), `Cell` (a sheet cell stating a field for every row) and `Link` (an HTML cell's `href`); `flatread.next`'s
+readers also read `NonFinite` (a float that holds NaN and the infinities, which every other float field refuses) and
+`Carried` (a group's label written on its first row alone, each empty cell below taking it). A field that admits
 `None` may be empty, and a field with a default takes it where its cell is empty; any other empty cell raises. A
 `Literal` field holds one of its values, typed as they are.
 
@@ -96,7 +98,7 @@ install loads no HTML, PDF, XML or workbook library (the import-linter contracts
 
 | Module | Reads | Extra |
 |---|---|---|
-| `flatread.fields` | a row field's markers: `Label`, `Format`, `Flag`, `Joined`, `Shape`, `Span`, `Cell`, `Link` | |
+| `flatread.fields` | a row field's markers: `Label`, `Format`, `Flag`, `Joined`, `Shape`, `Span`, `Cell`, `Link`, `NonFinite`, `Carried` | |
 | `flatread.errors` | `ReadError` (`EmptyBodyError`, `RaggedRowError`, `TruncatedFileError`, `ControlTotalError`, `UnknownLayoutError`, `CorruptArchiveError`, `EncodingError`) and `LayoutError` | |
 | `flatread.core` | `File`, the base every reader composes on; `TextFile`; `Thousands`, `Carried`, `Reshaped` | |
 | `flatread.grids` | a table cut from a grid of text cells: `GridFile`, `TitledGrid`, `FilledHeader`, `BlankEnded`, `BesideGrid` | |

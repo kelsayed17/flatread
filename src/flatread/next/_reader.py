@@ -57,7 +57,12 @@ class Reader[RowT: msgspec.Struct]:
         null_values: Collection[str] = (),
         empty: bool | None = None,
     ) -> None:
-        from flatread.next._stages import Fixed, Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
+        from flatread.next._stages import (  # noqa: PLC0415 (the default finder, built on this module)
+            Fixed,
+            Header,
+            Long,
+            Sheet,
+        )
 
         given: dict[str, object] = {"table": table, "shape": shape, "cells": list(cells), "source": source}
         given |= {"null_values": list(null_values), "empty": empty}
@@ -99,6 +104,13 @@ class Reader[RowT: msgspec.Struct]:
             if shape is not None:
                 msg = "a header rule reads the struct's columns and a shape the table as written: a reader takes one"
                 raise LayoutError(msg)
+        # A carried field is filled once the table is shaped, row by row: a long one's rows in the wide table's order.
+        if self._engine.carried and isinstance(shape, Long) and (shape.by_key or shape.empty_cells == "drop"):
+            msg = (
+                f"the fields {sorted(self._engine.carried)} are carried down the long table's rows, which a long table"
+                " that drops its empty cells or runs key by key holds out of the wide table's order"
+            )
+            raise LayoutError(msg)
         # A finder or rule that finds a column by its label declares it (by_name), so a Label may name alternatives.
         aliased = [column.field for column in self._engine.columns if column.aliases]
         if aliased and not (getattr(header, "by_name", False) or getattr(self._table, "by_name", False)):

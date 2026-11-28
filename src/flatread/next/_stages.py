@@ -119,16 +119,23 @@ class Zip:
     """The body is a zip; the file is its one member whose whole name fullmatches *member*, read as it inflates.
 
     A zip :mod:`flatread.archives` refuses (a name listed twice, a member that will not inflate or that inflates past
-    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``.
+    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
+    as does a zip of another count of members than *members*, where the format fixes it (``None`` takes any number).
     The member's name is noted on the read (``read.member``).
 
     With *bare*, a file published zipped or not: a body that is no zip, or a zip with no member matching (a workbook is
-    a zip of its parts), is the file itself, read whole; a zip :mod:`zipfile` opens only to fail on raises
-    ``CorruptArchiveError``.
+    a zip of its parts), is the file itself, read whole, whatever it holds; a zip :mod:`zipfile` opens only to fail on
+    raises ``CorruptArchiveError``.
     """
 
     member: re.Pattern[str]
     bare: bool = False
+    members: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.members is not None and self.members < 1:
+            msg = f"a zip holding its member holds one member or more, not {self.members}"
+            raise LayoutError(msg)
 
     @contextlib.contextmanager
     def open(self, body: bytes, read: ReadContext) -> Generator[Stream]:
@@ -136,7 +143,7 @@ class Zip:
         if self.bare and not self._zipped(body):
             yield io.BytesIO(body)
             return
-        with _unzipped(body, None) as archive:
+        with _unzipped(body, self.members) as archive:
             names = archive.namelist()
             found = [name for name in names if self.member.fullmatch(name)]
             if len(found) != 1:
@@ -391,11 +398,12 @@ class Sheet:
         column it loads as its field's kind (``Float64`` a number's, ``Boolean`` a boolean's, ``String`` a text's)
         holds cells of that kind alone, as :meth:`grid`'s kinds would find. ``None`` where the sheet may be anything
         else: another header, a cell right of it, a column of another kind or of mixed kinds, a number not whole in an
-        integer's column (or past 64 bits), any empty cell (a cell the load reads as none though it may hold an error
-        or a word for none), or a row the grid finds empty (each of its cells empty text or spaces); :meth:`grid`'s
-        reading then reads it, and names what is wrong. So is a read with *null_values*: a sheet that writes a word for
-        none writes it among numbers, which the load refuses, so it is the grid's to read from the start. The sheet is
-        bounded first, as every load of it is; its text columns are left to the engine, which blanks them.
+        integer's column (or past 64 bits), a NaN (the load's reading of a text cell ``nan``), any empty cell (a cell
+        the load reads as none though it may hold an error or a word for none), or a row the grid finds empty (each of
+        its cells empty text or spaces); :meth:`grid`'s reading then reads it, and names what is wrong. So is a read
+        with *null_values*: a sheet that writes a word for none writes it among numbers, which the load refuses, so it
+        is the grid's to read from the start. The sheet is bounded first, as every load of it is; its text columns are
+        left to the engine, which blanks them.
         """
         if null_values:  # a sheet that writes a word for none mixes kinds where it does: the grid's loads read it
             return None
@@ -425,6 +433,8 @@ class Sheet:
                     return None
                 column = column.cast(pl.Int64)
             if column.dtype != dtype:  # a column of another kind than its field's: the grid's to refuse or read
+                return None
+            if dtype == pl.Float64 and column.is_nan().any():  # the load reads a text nan so: the grid's to tell
                 return None
             typed.append(column)
         # A row of text cells each of spaces alone, or empty text, is a row the grid finds empty (and refuses).
@@ -1588,11 +1598,23 @@ def _laid_empty(read: ReadContext) -> Table:
 class Numbered:
     """A field no cell holds, each row's place in the table (from *start*), set beside the table's own columns.
 
-    The column takes the field's place among the struct's columns, so the table's columns stay in the struct's order.
+    *of* ``"file"`` numbers each row as the file does, as an error names it: its line in a text file (a row's first,
+    where a quoted cell runs over several), its row in a sheet. The column takes the field's place among the struct's
+    columns, so the table's columns stay in the struct's order. A *start* other than 1 with ``of="file"`` raises
+    ``LayoutError``: the file numbers its rows itself.
     """
 
     field: str
     start: int = 1
+    of: typing.Literal["table", "file"] = "table"
+
+    def __post_init__(self) -> None:
+        if self.of not in ("table", "file"):
+            msg = f"a row is numbered by its place in the table or in the file, not {self.of!r}"
+            raise LayoutError(msg)
+        if self.of == "file" and self.start != 1:
+            msg = f"a row numbered by the file is its own number there, which starts at no {self.start}"
+            raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* with the field's column of row places."""
@@ -1606,7 +1628,11 @@ class Numbered:
             msg = f"the numbered field {self.field!r} is a column of the table too: {label!r}"
             raise LayoutError(msg)
         height = table.cells.height
-        places = pl.int_range(self.start, self.start + height, dtype=pl.Int64, eager=True)
+        places = (
+            table.numbers.cast(pl.Int64)
+            if self.of == "file"
+            else pl.int_range(self.start, self.start + height, dtype=pl.Int64, eager=True)
+        )
         given = (
             places.cast(pl.String),
             pl.repeat("number", height, dtype=pl.String, eager=True),
