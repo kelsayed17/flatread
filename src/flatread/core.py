@@ -366,6 +366,8 @@ class Column(typing.NamedTuple):
     shape: Shape | None = None
     #: A ``Literal`` field's values, the only ones its cells hold.
     literal: tuple[object, ...] | None = None
+    #: An :class:`~flatread.fields.Annotation` field's annotation type: ``flatread.next`` reads an SDMX series' text.
+    annotation: str | None = None
 
 
 #: A directive writing a zone in the cell (``%z``, ``%:z``, ``%Z``), not a literal ``%`` before a ``z``.

@@ -44,6 +44,7 @@ from flatread.core import (
 )
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 from flatread.fields import (
+    Annotation,
     AsWritten,
     Carried,
     Cell,
@@ -504,6 +505,7 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     cell = _marker(metadata, Cell)
     joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
+    annotated = _marker(metadata, Annotation)
     try:
         scalar = _scalar_type(field.type)
     except LayoutError as e:
@@ -544,6 +546,7 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         cell=None if cell is None else _address(cell.address),
         shape=_marker(metadata, Shape),
         literal=_literal(field.type),
+        annotation=None if annotated is None else annotated.type,
     )
     _check_markers(column)
     return column
@@ -551,6 +554,7 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
 
 #: The markers a field's cells are read by, of which a numbered field, holding no cell, takes none.
 _CELL_MARKERS: typing.Final = (
+    Annotation,
     AsWritten,
     Carried,
     Cell,

@@ -10,14 +10,16 @@ its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 3
 from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
 :class:`NonFinite` (in the file's own words, where it names them), a sheet's number field whose cells may be stored as
 text, :class:`NumberText`, and a group's label written on its first row alone, :class:`Carried`; a field no cell holds,
-each row's number, :class:`Numbered`; and an unquoted file's text field that may hold its separator, :class:`Spilled`.
-msgspec ignores the metadata: the struct's JSON keys stay its field names.
+each row's number, :class:`Numbered`; an unquoted file's text field that may hold its separator, :class:`Spilled`; and
+an SDMX series' field read from its annotation of a type, :class:`Annotation`. msgspec ignores the metadata: the
+struct's JSON keys stay its field names.
 """
 
 import dataclasses
 from typing import Literal, NamedTuple
 
 __all__ = [
+    "Annotation",
     "AsWritten",
     "Carried",
     "Cell",
@@ -208,6 +210,18 @@ class Shape(NamedTuple):
     """
 
     pattern: str
+
+
+class Annotation(NamedTuple):
+    """An SDMX series' field read from its annotation of the type *type*: its ``AnnotationText`` (``flatread.next``).
+
+    ``Annotated[str, Annotation("Short Description")]``, where the series' other fields are its attributes. Only
+    ``Sdmx(rows="series")`` reads it: each series carries its struct's annotations, exactly those, in the order the
+    struct lists them. One under any other format, or ``Sdmx``'s observations, raises ``LayoutError`` when the reader
+    is built, as does one on the struct's first field, the series' key, which is an attribute.
+    """
+
+    type: str
 
 
 class Cell(NamedTuple):

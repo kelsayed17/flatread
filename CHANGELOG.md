@@ -260,6 +260,21 @@ finds a column by its label. A reader of a `Label` with alternatives under `Give
 over a `Found`, was refused when built as though no header read by name; the rule's own check (`Named(required=...)`)
 now runs when the reader is built, and a rule beside a shape is refused through them as it is without them.
 
+`flatread.next`'s `Sdmx` reads a data set's series, a row each, with `rows="series"`, as 7.x's `SdmxSeries` does
+(`rows="observations"`, the default, reads a row per observation, as before). The row's first field is the series'
+key and the others its attributes, but for a field marked `Annotation(type)`, a new marker in `flatread.fields`: the
+text of the series' annotation of that type, 7.x's `_described` as a field's own (`short_description: Annotated[str,
+Annotation("Short Description")]`). Each series carries exactly the struct's attributes, and exactly its annotations
+in the struct's order, and its key is unique within its data set, each refused in 7.x's words; the message is checked
+and streamed as the observations are. An `Annotation` under any other format or under `Sdmx`'s observations, one on
+the key or on a `Numbered` field, and `rows` of neither kind raise `LayoutError` when the reader is built. A field's
+`Column` (`flatread.core`) carries its `annotation`. An annotation is SDMX-ML 1.0's `common:Annotation`, as 7.x's
+defaults named it: its element names are no longer a format's to set. Three reads differ from 7.x's: the annotations
+are read in the struct's order, where 7.x's `_described` set the order and paired its texts with the struct's fields
+in theirs, so a mapping in another order read each text into another field; a series of a struct that names no
+annotation may write no annotations element, which 7.x required; and an empty attribute or annotation text is an
+empty cell, refused unless the field admits `None` (or keeps its text, `AsWritten()`), where 7.x read `""`.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being

@@ -36,6 +36,7 @@ from flatread.fixed import FixedWidthFile
 from flatread.next import extend as fx
 from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
+from tests import test_sdmx as _sdmx_tests
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
 from tests.test_flat_stacks import _DASH, _WPSR, _Stub, _Wpsr, _wpsr
@@ -4902,3 +4903,198 @@ class TestASpilledField:
         stages: dict[str, typing.Any] = {"format": self._PIPED, **keywords}
         with pytest.raises(LayoutError, match=rf"^the field 'name' is Spilled, .*{words}"):
             fr.Reader(self.Spills, stages.pop("format"), **stages)
+
+
+class TestAnSdmxDataSetsSeries:
+    """``Sdmx(rows="series")``: a data set's series, a row each, as 7.x's ``SdmxSeries`` reads them.
+
+    A series' attributes are its fields, and a field marked ``Annotation(type)`` the text of its annotation of the type.
+    """
+
+    class Series(msgspec.Struct, frozen=True, gc=False):
+        """7.x's ``_Series`` of ``tests/test_sdmx.py``: its ``title`` is the text of its ``Title`` annotation."""
+
+        series_name: str
+        freq: str
+        title: Annotated[str, fr.Annotation("Title")]
+
+    _SERIES: typing.ClassVar = fr.Reader(Series, dataclasses.replace(_SDMX_FORMAT, rows="series"))
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[], list[typing.Any]]) -> object:
+        try:
+            return [tuple(msgspec.structs.astuple(row)) for row in read()]
+        except ReadError as e:
+            return type(e), str(e)
+
+    def _outcomes(self, body: bytes) -> tuple[object, object]:
+        """Return *body* read by ``flatread.next`` and by 7.x's ``SdmxSeries`` (``tests/test_sdmx.py``'s)."""
+        seven = _sdmx_tests._SeriesOf(_sdmx_tests._Series, "D")
+        return self._outcome(lambda: self._SERIES.rows(body)), self._outcome(lambda: seven.rows(body))
+
+    def test_each_series_is_a_row_of_its_attributes_and_its_annotations_texts(self) -> None:
+        body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO), _sdmx_tests._one(b"S2", b""))
+        expected = [("S1", "M", "T"), ("S2", "M", "T")]
+        assert self._outcomes(body) == (expected, expected)
+
+    @pytest.mark.parametrize("note", _sdmx_tests._UNANNOTATED)
+    def test_a_series_without_exactly_its_annotations_is_refused_as_7x_refuses_it(self, note: bytes) -> None:
+        ours, seven = self._outcomes(_sdmx_tests._message(_sdmx_tests._one(b"S1", b"", note=note)))
+        assert ours == seven
+        assert ours == (
+            UnknownLayoutError,
+            "the series 'S1' of the D data set of the body lacks its annotations ['Title']",
+        )
+
+    @pytest.mark.parametrize(("body", "message"), _sdmx_tests._NOT_ITS_FORMAT)
+    def test_a_message_that_is_not_its_format_s_is_refused_as_7x_refuses_it(self, body: bytes, message: str) -> None:
+        ours, seven = self._outcomes(body)
+        assert ours == seven
+        assert isinstance(ours, tuple)
+        assert re.search(message, ours[1])
+
+    _FRB: typing.ClassVar = "http://www.federalreserve.gov/structure/compact/common"
+
+    class Release(msgspec.Struct, frozen=True, gc=False):
+        """A Federal Reserve release's series (H.15's): its codes, and the two descriptions every series carries."""
+
+        series_name: str
+        freq: str
+        unit_mult: str
+        short_description: Annotated[str, fr.Annotation("Short Description")]
+        long_description: Annotated[str, fr.Annotation("Long Description")]
+
+    def _release(self, *series: bytes) -> bytes:
+        """Return a release zip, its ``H15_data.xml`` a data set of *series* in the Board's names."""
+        message = (
+            b"<message:MessageGroup " + _M + b' xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common"'
+            b' xmlns:frb="'
+            + self._FRB.encode()
+            + b'"><frb:DataSet id="H15" xmlns:kf="urn:kf">'
+            + b"".join(series)
+            + b"</frb:DataSet></message:MessageGroup>"
+        )
+        return _zipped({"H15_data.xml": message, "H15_struct.xml": b"<message:Structure/>"})
+
+    @staticmethod
+    def _series(name: bytes, *notes: tuple[bytes, bytes]) -> bytes:
+        annotations = b"".join(
+            b"<common:Annotation><common:AnnotationType>" + kind + b"</common:AnnotationType>"
+            b"<common:AnnotationText>" + text + b"</common:AnnotationText></common:Annotation>"
+            for kind, text in notes
+        )
+        return (
+            b'<kf:Series SERIES_NAME="'
+            + name
+            + b'" FREQ="129" UNIT_MULT="1e+09"><frb:Annotations>'
+            + annotations
+            + b'</frb:Annotations><frb:Obs OBS_STATUS="A" OBS_VALUE="4.33" TIME_PERIOD="2026-01-02"/></kf:Series>'
+        )
+
+    def test_a_federal_reserve_release_s_series_stream_from_its_zip_as_7x_reads_them(self) -> None:
+        from flatread.sdmx import SdmxSeries  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        frb = self._FRB
+
+        class Seven(SdmxSeries[TestAnSdmxDataSetsSeries.Release]):
+            """A release zip's series in the Board's names, its zip's data member streamed as it inflates."""
+
+            _prefixes: typing.ClassVar = {"frb": frb}
+            _zipped_member = re.compile(r"[^/]*_data\.xml")
+            _root = "message:MessageGroup"
+            _data_set = "frb:DataSet"
+            _observation = "frb:Obs"
+            _annotations = "frb:Annotations"
+            _described: typing.ClassVar = {
+                "short_description": "Short Description",
+                "long_description": "Long Description",
+            }
+
+        format = fr.Sdmx(  # noqa: A001 (the stage's name)
+            data_set="H15",
+            root="message:MessageGroup",
+            data_set_element="frb:DataSet",
+            observation="frb:Obs",
+            annotations="frb:Annotations",
+            prefixes={"frb": frb},
+            rows="series",
+        )
+        reader = fr.Reader(self.Release, format, source=fr.Zip(re.compile(r"[^/]*_data\.xml")))
+        described = ((b"Short Description", b"1-year Treasury"), (b"Long Description", b"Market yield &amp; more"))
+        body = self._release(self._series(b"RIFLGFCY01_N.B", *described))
+        expected = [self.Release("RIFLGFCY01_N.B", "129", "1e+09", "1-year Treasury", "Market yield & more")]
+        assert reader.rows(body) == Seven(self.Release, "H15").rows(body) == expected
+        # The annotations in another order than the struct's are refused, as 7.x refuses them out of _described's.
+        swapped = self._release(self._series(b"RIFLGFCY01_N.B", *reversed(described)))
+        for read in (reader.rows, Seven(self.Release, "H15").rows):
+            with pytest.raises(UnknownLayoutError, match=r"lacks its annotations \['Short Description', 'Long De"):
+                read(swapped)
+
+    def test_a_series_of_no_annotations_may_have_no_annotations_element_where_7x_needed_one(self) -> None:
+        class Bare(msgspec.Struct, frozen=True, gc=False):
+            series_name: str
+            freq: str
+
+        reader = fr.Reader(Bare, dataclasses.replace(_SDMX_FORMAT, rows="series"))
+        for note in (b"", b"<x:Annotations/>"):
+            body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO, note=note))
+            assert reader.rows(body) == [Bare("S1", "M")]
+        with pytest.raises(UnknownLayoutError, match=r"lacks its annotations \[\]$"):
+            reader.rows(_sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO)))
+
+    def test_an_empty_text_is_an_empty_cell_where_7x_read_it_as_text(self) -> None:
+        class Written(msgspec.Struct, frozen=True, gc=False):
+            series_name: str
+            freq: Annotated[str, AsWritten()]
+            title: Annotated[str, fr.Annotation("Title"), AsWritten()]
+
+        series = _sdmx_tests._one(b"S1", b"", note=_sdmx_tests._NOTE % b"").replace(b'FREQ="M"', b'FREQ=""')
+        body = _sdmx_tests._message(series)
+        assert self._outcomes(body)[1] == [("S1", "", "")]
+        with pytest.raises(ReadError, match=r"^the \['freq', 'title'\] columns have an empty cell, .*: row 1$"):
+            self._SERIES.rows(body)
+        assert fr.Reader(Written, dataclasses.replace(_SDMX_FORMAT, rows="series")).rows(body) == [
+            Written("S1", "", "")
+        ]
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Reader(TestAnSdmxDataSetsSeries.Series, _SDMX_FORMAT),
+                r"^the fields \['title'\] read an SDMX series' Annotation, which only Sdmx\(rows='series'\) reads$",
+            ),
+            (
+                lambda: fr.Reader(TestAnSdmxDataSetsSeries.Series, fr.Csv()),
+                r"^the fields \['title'\] read an SDMX series' Annotation, which only Sdmx\(rows='series'\) reads$",
+            ),
+            (
+                lambda: fr.Reader(
+                    msgspec.defstruct("Keyed", [("name", Annotated[str, fr.Annotation("Name")])], frozen=True),
+                    dataclasses.replace(_SDMX_FORMAT, rows="series"),
+                ),
+                r"^the field 'name' is the series' key, an attribute, so it takes no Annotation$",
+            ),
+            (
+                lambda: fr.Reader(
+                    msgspec.defstruct(
+                        "Placed",
+                        [("name", str), ("n", Annotated[int, fr.Numbered(of="file"), fr.Annotation("N")])],
+                        frozen=True,
+                    ),
+                    dataclasses.replace(_SDMX_FORMAT, rows="series"),
+                ),
+                r"^the field 'n' is Numbered, so no cell holds it and it takes no Annotation$",
+            ),
+            (
+                lambda: dataclasses.replace(_SDMX_FORMAT, rows="each"),
+                r"^an Sdmx reads a row per observation or per series, not 'each'$",
+            ),
+        ],
+        ids=["observations", "a csv", "the key", "numbered", "rows"],
+    )
+    def test_what_no_series_read_reads_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
