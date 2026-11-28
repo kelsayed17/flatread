@@ -3383,7 +3383,7 @@ class TestAZipOfParts:
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w") as archive:
             for name, data in members.items():
-                archive.writestr(name, data)
+                archive.writestr(_member(name), data)
         return out.getvalue()
 
     @staticmethod
