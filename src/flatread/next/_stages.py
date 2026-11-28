@@ -420,7 +420,12 @@ class Fixed:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Sheet:
-    """A workbook's sheet (``None``: its one sheet), each cell of the kind the workbook stored, beside its text.
+    """A workbook's sheet, each cell of the kind the workbook stored, beside its text.
+
+    *sheet* names it: its name, its place in the workbook (``0`` the first, 7.x's ``FoundSheet``), the one sheet whose
+    whole name fullmatches a pattern, or ``None``, the workbook's one sheet whatever its name (7.x's ``OneSheet``). A
+    workbook without it (no sheet of the name, none or several matching, too few sheets for the place) raises
+    ``UnknownLayoutError``; a place below 0 raises ``LayoutError`` when built.
 
     Its grid is a rectangle of the sheet's cells from row 1, each row numbered as Excel numbers it: a cell is text, a
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
@@ -430,10 +435,32 @@ class Sheet:
 
     #: A sheet stores date cells, so a date-and-time or time field may name no ``Format``: it reads them alone.
     moments: typing.ClassVar[bool] = True
-    sheet: str | None = None
+    sheet: str | int | re.Pattern[str] | None = None
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
     #: read as its text's number, strictly (7.x's ``TextNumbersSheet``; with ``cells=[Padded()]``, its ``PaddedSheet``).
     text_numbers: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.sheet, bool) or (isinstance(self.sheet, int) and self.sheet < 0):
+            msg = f"a sheet's place in its workbook counts from 0, not {self.sheet!r}"
+            raise LayoutError(msg)
+
+    def _name(self, names: Sequence[str]) -> str:
+        """Return the name of the sheet read, of the workbook's sheets *names* in order, or raise for none."""
+        match self.sheet:
+            case None:
+                found, what = list(names), "one"
+            case str():
+                found, what = [name for name in names if name == self.sheet], repr(self.sheet)
+            case int():
+                found, what = list(names[self.sheet : self.sheet + 1]), f"a sheet {self.sheet} (from 0)"
+            case _:
+                found = [name for name in names if self.sheet.fullmatch(name)]
+                what = f"one matching {self.sheet.pattern!r}"
+        if len(found) != 1:
+            msg = f"the workbook holds the sheets {list(names)!r}, not {what}"
+            raise UnknownLayoutError(msg)
+        return found[0]
 
     def typed(self, body: bytes, dtypes: Mapping[str, type[pl.DataType]], null_values: Sequence[str]) -> Table | None:  # noqa: PLR0911 (a None for each doubt)
         """Return the table of a sheet that is its header of *dtypes*' labels and full rows, read typed in one load.
@@ -451,11 +478,11 @@ class Sheet:
         """
         if null_values:  # a sheet that writes a word for none mixes kinds where it does: the grid's loads read it
             return None
-        from flatread.sheets import _BoundedXlsx, _failed, _loading, _sheet_named, _workbook  # noqa: PLC0415
+        from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
         from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
 
         workbook = _workbook(body)
-        name = _sheet_named(workbook, self.sheet)
+        name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)
@@ -496,11 +523,11 @@ class Sheet:
         """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
-        from flatread.sheets import _BoundedXlsx, _loading, _sheet_named, _workbook  # noqa: PLC0415
+        from flatread.sheets import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
 
         body = stream.read()
         workbook = _workbook(body)
-        name = _sheet_named(workbook, self.sheet)
+        name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)

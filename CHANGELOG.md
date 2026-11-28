@@ -56,6 +56,13 @@ field the table finder also states, raises `LayoutError` when the reader is buil
 `Transcoded` over such a zip. 7.x's `_part`, a check per part, is not ported: a check of the read belongs after
 `frame()` or `rows()`.
 
+`flatread.next`'s `Sheet` finds its sheet by its place in the workbook too (`sheet=0`, the first, as 7.x's
+`FoundSheet` reads it) and by a pattern (`sheet=re.compile(...)`, the one sheet whose whole name fullmatches it).
+`sheet=None` stays the workbook's one sheet whatever its name (7.x's `OneSheet`). A workbook without the sheet (no sheet
+of the name, none or several matching, too few for the place) raises `UnknownLayoutError`, as 7.x does for a sheet
+it lacks; a missing name raised a plain `ReadError` from fastexcel's load before. A place below 0 raises `LayoutError`
+when built.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

@@ -3527,3 +3527,71 @@ class TestAZipOfParts:
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             build()
+
+
+class TestTheSheetRead:
+    """``Sheet(sheet=...)``: a sheet by its name, its place, a pattern or as the one, as 7.x's sheet readers find it."""
+
+    _TWO = workbook({"Data 2026": [["Name"], ["a"]], "Notes": [["Name"], ["b"]]})
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[_WhereName]], body: bytes) -> object:
+        try:
+            return read(body)
+        except ReadError as e:
+            return type(e)
+
+    def test_a_place_reads_the_sheet_there_and_the_first_as_found_sheet_does(self) -> None:
+        from flatread.sheets import FoundSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        found = fr.Reader(_WhereName, fr.Sheet(sheet=0), table=fr.Found(key="name"))
+        assert found.rows(self._TWO) == FoundSheet(_WhereName, key="name").rows(self._TWO) == [_WhereName("a")]
+        assert fr.Reader(_WhereName, fr.Sheet(sheet=1)).rows(self._TWO) == [_WhereName("b")]
+        with pytest.raises(
+            UnknownLayoutError, match=r"^the workbook holds the sheets \['Data 2026', 'Notes'\], not a sheet 2"
+        ):
+            fr.Reader(_WhereName, fr.Sheet(sheet=2)).rows(self._TWO)
+
+    @pytest.mark.parametrize("sheets", [["Data 2026"], ["Data 2026", "Notes"]], ids=["one", "two"])
+    def test_the_one_sheet_reads_or_raises_as_one_sheet_does(self, sheets: list[str]) -> None:
+        from flatread.sheets import OneSheet  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = workbook({name: [["Name"], [name]] for name in sheets})
+        reader = fr.Reader(_WhereName, fr.Sheet())
+        assert self._outcome(reader.rows, body) == self._outcome(OneSheet(_WhereName).rows, body)
+        assert self._outcome(reader.rows, body) == (
+            [_WhereName("Data 2026")] if len(sheets) == 1 else UnknownLayoutError
+        )
+
+    @pytest.mark.parametrize(
+        ("pattern", "expected"),
+        [
+            (r"Data \d{4}", [_WhereName("a")]),
+            (r"Data", UnknownLayoutError),
+            (r".+", UnknownLayoutError),
+        ],
+        ids=["one", "none", "several"],
+    )
+    def test_a_pattern_reads_the_one_sheet_it_fullmatches_as_7x_reads_a_named_one(
+        self, pattern: str, expected: object
+    ) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        named = [name for name in ("Data 2026", "Notes") if re.fullmatch(pattern, name)]
+        seven = SheetFile(_WhereName, sheet=named[0] if len(named) == 1 else "Data")
+        reader = fr.Reader(_WhereName, fr.Sheet(sheet=re.compile(pattern)))
+        assert self._outcome(reader.rows, self._TWO) == self._outcome(seven.rows, self._TWO) == expected
+
+    def test_a_name_the_workbook_lacks_raises_as_7x_does(self) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        with pytest.raises(
+            UnknownLayoutError, match=r"^the workbook holds the sheets \['Data 2026', 'Notes'\], not 'X'$"
+        ):
+            fr.Reader(_WhereName, fr.Sheet(sheet="X")).rows(self._TWO)
+        assert self._outcome(SheetFile(_WhereName, sheet="X").rows, self._TWO) is UnknownLayoutError
+
+    @pytest.mark.parametrize("sheet", [-1, True], ids=["below 0", "a boolean"])
+    def test_a_place_below_the_first_is_refused_when_built(self, sheet: int) -> None:
+        with pytest.raises(LayoutError, match=rf"^a sheet's place in its workbook counts from 0, not {sheet}$"):
+            fr.Sheet(sheet=sheet)
