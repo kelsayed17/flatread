@@ -552,6 +552,10 @@ class _BoundedXlsx(fastexcel.ExcelReader):
             self._referenced |= _check_xlsx_span(self._body, unbounded, self._kept)
             self._unbounded.difference_update(unbounded)
 
+    def forget(self) -> None:
+        """Drop the text kept for the sheets bounded so far: a read sheet by sheet keeps one sheet's at a time."""
+        self._kept.clear()
+
     def unnumbered(self, sheet: str, columns: Collection[int]) -> pl.DataFrame | None:
         """Return the cells of *columns* (``A`` is 0) on loaded *sheet* that are no number cells, as its part writes.
 
@@ -1637,16 +1641,7 @@ class BiffSheet[RowT: msgspec.Struct](SheetText[RowT]):
 
         Raises ReadError for a body that is no BIFF3 or BIFF4 workbook, one xlrd cannot read, or no such sheet.
         """
-        if int.from_bytes(body[:2], "little") not in _BIFF_BOFS:
-            msg = f"the body is not a BIFF3 or BIFF4 workbook: it opens {body[:4]!r}"
-            raise UnknownLayoutError(msg)
-        try:
-            # A workbook with no CODEPAGE record reads its text as latin-1, as Excel did; xlrd's note of it is dropped.
-            book = xlrd.open_workbook(file_contents=body, logfile=io.StringIO())
-        # xlrd's checks of a corrupt record are its own error, struct's, a lookup's, a decode's or an assert.
-        except (xlrd.XLRDError, struct.error, LookupError, ValueError, AssertionError) as e:
-            msg = f"the body is not a readable BIFF3 or BIFF4 workbook: {e!r}"
-            raise ReadError(msg) from e
+        book = _biff_book(body)
         names = book.sheet_names()
         name = self._sheet if self._sheet is not None else names[0] if len(names) == 1 else None
         if name not in names:
@@ -1672,6 +1667,20 @@ class BiffSheet[RowT: msgspec.Struct](SheetText[RowT]):
             for at in range(first, sheet.ncols)
         }
         return pl.DataFrame(columns, schema=dict.fromkeys(columns, pl.String))
+
+
+def _biff_book(body: bytes) -> typing.Any:  # noqa: ANN401 (xlrd's Book, which xlrd does not type)
+    """Return the BIFF3 or BIFF4 workbook *body*, open; raise ReadError for one that is neither or xlrd cannot read."""
+    if int.from_bytes(body[:2], "little") not in _BIFF_BOFS:
+        msg = f"the body is not a BIFF3 or BIFF4 workbook: it opens {body[:4]!r}"
+        raise UnknownLayoutError(msg)
+    try:
+        # A workbook with no CODEPAGE record reads its text as latin-1, as Excel did; xlrd's note of it is dropped.
+        return xlrd.open_workbook(file_contents=body, logfile=io.StringIO())
+    # xlrd's checks of a corrupt record are its own error, struct's, a lookup's, a decode's or an assert.
+    except (xlrd.XLRDError, struct.error, LookupError, ValueError, AssertionError) as e:
+        msg = f"the body is not a readable BIFF3 or BIFF4 workbook: {e!r}"
+        raise ReadError(msg) from e
 
 
 def _biff_text(datemode: int, kind: int, value: object, row: int, at: int) -> str | None:

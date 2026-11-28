@@ -7,14 +7,34 @@ Label("WK_RPX_CNT")]``), and, for a date or a time, :class:`Format`, the ``strpt
 written across two columns (a month's name and its year) names the second with :class:`Joined`. A file whose labels a
 format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-width file's field gives
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
-from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``). msgspec ignores the metadata: the struct's JSON
-keys stay its field names.
+from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
+:class:`NonFinite` (in the file's own words, where it names them), a sheet's number field whose cells may be stored as
+text, :class:`NumberText`, and a group's label written on its first row alone, :class:`Carried`; a field no cell holds,
+each row's number, :class:`Numbered`; an unquoted file's text field that may hold its separator, :class:`Spilled`; and
+an SDMX series' field read from its annotation of a type, :class:`Annotation`. msgspec ignores the metadata: the
+struct's JSON keys stay its field names.
 """
 
 import dataclasses
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
-__all__ = ["AsWritten", "Cell", "Flag", "Format", "Joined", "Label", "Link", "Shape", "Span"]
+__all__ = [
+    "Annotation",
+    "AsWritten",
+    "Carried",
+    "Cell",
+    "Flag",
+    "Format",
+    "Joined",
+    "Label",
+    "Link",
+    "NonFinite",
+    "NumberText",
+    "Numbered",
+    "Shape",
+    "Span",
+    "Spilled",
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -27,6 +47,83 @@ class AsWritten:
     its leading zeros unnoticed.
 
     A dataclass where the other markers are tuples: a tuple of no fields would equal ``Link()``, and ``()``.
+    """
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class NonFinite:
+    """A float field whose cells may be NaN or an infinity (``flatread.next``'s readers): an SDMX value, a ratio.
+
+    Its text is read as polars reads a float: ``nan`` and ``inf`` or ``infinity`` in any case, signed or not, and a
+    number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row.
+
+    A file that writes them in words of its own names them, as a ``Flag`` names a boolean's: *nan*, *inf* and
+    *minus_inf* are its words for NaN, the infinity and the negative one (SDMX-CSV's ``NonFinite(nan="NaN",
+    inf="INF", minus_inf="-INF")``), each read as its value, and any other text read as one of them (``inf``,
+    ``1e999``) is refused as no number, naming the row, as is one the file has no word for; such a file writes each
+    number exactly, so a cell of spaces alone, which another float field reads as no value, is refused too, unless a
+    cleaner empties it (``Padded()``). A word is a spelling polars reads as its value, exactly, and none of the
+    reader's words for no value. A field that is no float, a word that is none of its value's, or a word under
+    ``Sheet`` (a sheet stores its numbers, so it writes no word for one) raises ``LayoutError`` when the reader is
+    built. A dataclass, as :class:`AsWritten` is.
+    """
+
+    nan: str | None = None
+    inf: str | None = None
+    minus_inf: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class NumberText:
+    """A number field whose cells a sheet may store as text (``flatread.next``'s readers): ``' 1.03'`` beside ``0.60``.
+
+    Each text cell is read as its text's number, strictly, as ``Sheet(text_numbers=True)`` reads every number field's:
+    an int's is digits after an optional ``-``, of 64 bits; a float's a decimal (``-1.03``, ``.5``; no exponent,
+    ``nan`` or ``inf``). Every other number field still refuses a text cell, as 7.x's ``_number_text`` set does. A
+    field that is no int or float, or one read by a format other than ``Sheet`` (only a sheet stores a cell's kind),
+    raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    """
+
+
+@dataclasses.dataclass(frozen=True)
+class Carried:
+    """A group's label written on its first row alone (a sector over its holdings), ``flatread.next``'s readers.
+
+    Where a row leaves the field empty, it takes the value of the row above: its text is filled once cleaned and
+    shaped, before it is typed. A carried field still empty on the table's first row is refused as any empty cell
+    is, unless it admits ``None``. A ``Cell`` field, one cell for every row, carries nothing: it raises
+    ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    """
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class Numbered:
+    """A field no cell holds, each row's number (``flatread.next``'s readers): ``Annotated[int, Numbered(of="file")]``.
+
+    *of* ``"file"`` is the row's number in the file, as an error names it: its row in a sheet, as 7.x's ``_numbered``
+    numbers it, and its line in a text file, a row's first where a quoted cell runs over several (7.x numbered a CSV's
+    rows from its header line, as though no cell did). *of* ``"table"`` is its place among the table's rows as its
+    finder found them, the first *start*; a part of a table read in parts (``every``) is a table of its own. A long
+    table's rows read from one row of the file share its number and its place, whichever rows the shape drops or
+    however it orders them. The field is an ``int`` and takes no other marker, once, and a whole *start* is a table's;
+    otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    """
+
+    of: Literal["file", "table"]
+    start: int = 1
+
+
+@dataclasses.dataclass(frozen=True)
+class Spilled:
+    """A text field an unquoted file may write its separator in (SEC's ``BAM| ENTMT INC``), ``flatread.next``'s readers.
+
+    A row wider than the header holds its surplus cells in the field: the cells from the header's place of its label
+    on, one more for each the row is wider, are its text, joined back by the separator, as 7.x's ``SpilledCsv`` reads
+    them. A row as wide as the header, or narrower, reads as any row does, and a header that lacks the label raises
+    ``UnknownLayoutError``. One field of a struct spills, a ``str`` a column holds, read by a ``Csv`` that quotes
+    nothing (``quote=None``) under a finder that cuts its table below a header line (``Header``, ``Preamble``,
+    ``Titled``, ``Trailer``, ``Noted``, or a ``Given`` or ``Sectioned`` over one); otherwise the reader raises
+    ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
     """
 
 
@@ -115,6 +212,18 @@ class Shape(NamedTuple):
     """
 
     pattern: str
+
+
+class Annotation(NamedTuple):
+    """An SDMX series' field read from its annotation of the type *type*: its ``AnnotationText`` (``flatread.next``).
+
+    ``Annotated[str, Annotation("Short Description")]``, where the series' other fields are its attributes. Only
+    ``Sdmx(rows="series")`` reads it: each series carries its struct's annotations, exactly those, in the order the
+    struct lists them. One under any other format, or ``Sdmx``'s observations, raises ``LayoutError`` when the reader
+    is built, as does one on the struct's first field, the series' key, which is an attribute.
+    """
+
+    type: str
 
 
 class Cell(NamedTuple):

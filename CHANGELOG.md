@@ -10,22 +10,175 @@ A tag's GitHub release now carries a wheel for each platform and the sdist (`.gi
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
 from `pyproject.toml`'s version, releases nothing.
 
+`flatread.next` reads fixed-width text (`Fixed`), as 7.x's `FixedWidthFile` does: each field's cell at its `Span`.
+
+`flatread.next` reads the `Joined` marker, as 7.x does: a date written across two columns, the field's own and the
+one `Joined` names, its two cells joined by the separator and read as one text by its `Format` (a sheet's number cell
+as its text). Both cells hold a value or neither; one alone raises `ReadError`. A header rule and a found table find
+the second column by its label, and a header lacking the field lacks both columns.
+
+`flatread.next` reads the `Cell` marker, as 7.x does: a sheet field that one cell states for every row (`Cell("I1")`),
+read from the whole sheet before its table is found and typed by its kind as a cell of its column would be. A cell
+outside the sheet is empty. The field takes no column, so no header names it. A `Cell` under any format but `Sheet`,
+or an address Excel does not write, raises `LayoutError` when the reader is built. As for every sheet cell in
+`flatread.next`, a text field's number cell needs `AsWritten()` and a bare date reads ISO 8601 text too.
+
+`flatread.next` reads XML, as 7.x's `flatread.markup` does, both formats parsed by `parse_xml` (entities left
+unexpanded, no network, a cut body refused). `Xml(root=..., record=...)` is 7.x's `XmlFile`: a root whose children
+are records, each a run of leaf elements the struct's labels name, in order. `XmlRecords(root=..., record=...)` is
+7.x's `NestedXml`: records an XPath finds from the root, each field's `Label` an XPath from its record to one node.
+`namespaces` binds the prefixes their names and paths write; an `XmlRecords`' may be a callable given each body's
+root, as 7.x's `_namespaces_of` override was (the root then named with no prefix). A table of no records is an
+answer under `Reader(empty=True)`.
+
+`flatread.next` reads the `NonFinite` marker (`flatread.fields`), 7.x's `_non_finite` as a field's own: a float field
+marked `NonFinite()` takes NaN, the infinities and a number past a float's range as polars reads them (`nan`, `inf`,
+`-Infinity`, `1e999`), where every other float field still refuses them. On a field that is no float it raises
+`LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell. A file that writes them in
+words of its own names them, as a `Flag` names a boolean's: `NonFinite(nan="NaN", inf="INF", minus_inf="-INF")` is
+SDMX-CSV's `OBS_VALUE`, as 7.x's `SdmxCsv` checks it. Each word is read as its value, and any other text read as NaN or
+an infinity (`inf`, `1e999`), or one the field names no word for, is refused as no number, naming the row, whether the
+column is typed natively or in polars. A word polars reads as no value of its own (`nan="INF"`, `nan="NA"`, a padded
+one), or words under `Sheet`, which stores its numbers, raise `LayoutError` when the reader is built. Two reads differ
+from 7.x's `SdmxCsv`: `+INF`, which its check took, is none of SDMX's three words, so it is refused; and a refused cell
+names its row in the file (the header is line 1), where 7.x's check numbered the rows below the header from 1.
+
+`flatread.next` reads the `Carried` marker (`flatread.fields`), 7.x's `Carried` piece as a field's own: a group's label
+written on its first row alone, each empty cell taking the one above it once cleaned and shaped, before it is typed (a
+sheet's by its kind). A carried field still empty on the table's first row is refused as an empty cell. A `Cell` field
+that is carried, or a carried field under a `Long` that drops its empty cells or runs key by key, raises `LayoutError`
+when the reader is built.
+
+`flatread.next`'s `Numbered` is a field marker, not a shape: a field no cell holds, each row's number, as `Cell` is a
+field no column holds. `row: Annotated[int, Numbered(of="file")]` is the row's number in the file: its row in a
+sheet, as 7.x's `_numbered` fills it, and its line in a text file, a row's first where a quoted cell runs over several
+(7.x numbered a CSV's rows from its header line, as though no cell did, so a CSV's row after a cell over two lines is
+one more than 7.x's). `Numbered(of="table", start=1)` is its place among the table's rows as its finder found them,
+what `shape=Numbered("row")` read; a part of a table read in parts is a table of its own. Holding
+no column, it composes with any shape: under a `Long`, a long table's rows read from one row of the file share its
+number and its place, as 7.x's `LongFile` with `_numbered` reads them, and the header's own order is checked as it is
+without it (`Numbered` reordered the table's columns into the struct's, so a header `Count,Name` read under it where a
+reader without it refused it, and a column the struct does not read was dropped). A numbered field that is no int,
+takes another marker or a second `Numbered`, has a `start` with `of="file"` or one of no whole number, or that a
+finder states (a trailer's group, a given value) or a part's name names raises `LayoutError` when the reader is
+built; a stage of one's own that states one on a read raises it there.
+
+`flatread.next`'s `Zip` takes `members`, the count of members the zip holds where the format fixes it, as 7.x's
+`ZippedFile._members` does: a zip of another count raises `UnknownLayoutError`, naming its members. Under `bare=True`
+a body that is no zip, or a zip with no member matching, is the file itself, whatever it holds.
+
+`flatread.next`'s `Zip` reads a table published in parts with `every=True`, as 7.x's `ZippedFiles` does: every member's
+whole name fullmatches `member`, and each is read in name order as a file of its own, by the reader's format, table
+finder, shape and cleaners, the typed parts concatenated and one member inflating at a time. A group of `member` named
+for a field states that field on its member's rows, typed as the field, as a `Trailer`'s groups do. A zip of no member,
+or of one of another name, raises `UnknownLayoutError`; an error inside a member names it (`ReadError.member`). A part
+of no rows is an answer, and a table of none follows the reader's `empty`. A group naming no field of the struct, or a
+field the table finder also states, raises `LayoutError` when the reader is built, as do `every` with `bare` and a
+`Transcoded` over such a zip. 7.x's `_part`, a check per part, is not ported: a check of the read belongs after
+`frame()` or `rows()`.
+
+`flatread.next`'s `Sheet` finds its sheet by its place in the workbook too (`sheet=0`, the first, as 7.x's
+`FoundSheet` reads it) and by a pattern (`sheet=re.compile(...)`, the one sheet whose whole name fullmatches it).
+`sheet=None` stays the workbook's one sheet whatever its name (7.x's `OneSheet`). A workbook without the sheet (no sheet
+of the name, none or several matching, too few for the place) raises `UnknownLayoutError`, as 7.x does for a sheet
+it lacks; a missing name raised a plain `ReadError` from fastexcel's load before. A place below 0 raises `LayoutError`
+when built.
+
+`flatread.next`'s `Sheet` reads a table published a sheet a part with `every=True`, as 7.x's `EverySheet` does: every
+sheet's whole name fullmatches the pattern `sheet`, and each is read in workbook order as a file of its own, by the
+reader's table finder, shape and cleaners, the typed parts concatenated, as `Zip(every=True)` reads a zip's members. A
+group of `sheet` named for a field states that field on its sheet's rows. A workbook of no sheet, or of one of another
+name, raises `UnknownLayoutError`; an error inside a sheet names it in `ReadError.member`, where 7.x's opened its
+message with it. A part of no rows is an answer, and a table of none follows the reader's `empty`, as a whole: 7.x's
+reader of each sheet held its own rule. A group naming no field, or a field the table finder also states, raises
+`LayoutError` when the reader is built, as do `every` with a sheet that is no pattern and a reader whose source and
+format both read in parts.
+
+`flatread.next`'s `Sheet` reads a BIFF3 or BIFF4 workbook (Excel 3 and 4), which calamine cannot open, through xlrd,
+as 7.x's `BiffSheet` does: it is known by the record it opens with, so no option asks for it, and a zip of workbooks of
+both kinds reads each by its own library. Each cell is of the kind xlrd reads (a number, a date, a boolean, text; an
+error cell is its code as text, `#N/A`), its text as fastexcel would write it, under every table finder: `Cut` is
+7.x's `BiffSheet`'s cut. xlrd stays in the `excel` extra.
+
+`flatread.next`'s `Sheet` says what an empty row inside its table is with `blank_rows`, as 7.x's `_blank_rows` does:
+`"refuse"` (the default, as before) raises; `"drop"` reads it as no row; `"keep"`, a row of no values. It holds under
+every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Noted`, `Headerless`,
+and `Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name
+the sheet's own row. `Cut` and `Found` drop their empty rows, as before. A sheet's `Headerless` table now refuses an
+empty row too, as 7.x's does, where it read a row of no values: `Sheet(blank_rows="keep")` reads it so. The grid
+carries the rule (`Cells.blank_rows`, in `flatread.next.extend`).
+
+`flatread.next`'s `Header` reads each header cell stripped of its whitespace with `strip=True`, as 7.x's `_strip`
+does: a positional header of padded headings (EIA's) matches the struct's labels, a header rule reads the stripped
+cells, and a `Long` shape's keys are them. A sheet's header was already read from its own row, a date or boolean
+heading its text and a repeated one twice.
+
+`flatread.next`'s `Headerless` reads a table of rows alone below rows it does not read with `skip=n`, as 7.x's
+`header_row=n` with no `_header` does (GDPNow's ticker map, under an empty row 1): the first *n* rows are dropped
+unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
+
+`flatread.next` reads the `NumberText` marker (`flatread.fields`), 7.x's `_number_text` set as a field's own: a number
+field marked `NumberText()` reads a sheet's text cell as its text's number, strictly, as `Sheet(text_numbers=True)`
+reads every number field's, where each other number field still refuses one. `Sheet(text_numbers=True)` stays the
+sheet-wide switch. On a field that is no int or float, or under a format other than `Sheet` (only a sheet stores a
+cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a field's text by the format's own
+`_value`, or as fastexcel coerced it; `flatread.next` reads it strictly, as `text_numbers` does.
+
+`flatread.next`'s `Long` reads a value cell that is one of the reader's words for no value as empty, as 7.x's
+`LongFile` does (it typed the wide table first): under `empty_cells="drop"` it is no row (EIA's dashes), where it was a
+row whose value is `None`, and so refused where the value field admits no `None`. A word is matched as written, as
+`Cut` matches one, so a padded word that only a `Padded()` cleaner strips is still a row of no value, where 7.x's
+`PaddedCsv` dropped it.
+
+`flatread.next` reads one table of a file of several one after another, as 7.x's `SectionedCsv` does (EIA's WPSR
+tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where `pattern`, a `str`
+regex, matches at the start of its raw text; the grid opens with one and holds `count`; and table `at` (from 0), its
+rows up to the next table's, is handed to `table` (`Header()` by default), as `Beside` and `Given` hand theirs on. A
+grid of another count, or one opening otherwise, raises `UnknownLayoutError`; an `at` that is no table of `count`, or a
+pattern compiled from bytes (as 7.x's `_section` may be), raises `LayoutError` when built. A sheet's tables are found
+by their rows' raw text too, as `Titled` reads them. Three reads differ from 7.x's: a row keeps its number in the file,
+where 7.x numbered a table's rows from its own header, so an error names the file's line; a line inside a quoted cell
+is no row's start, so it opens no table, where 7.x matched it and so counted one table more; and a body opening with a
+byte order mark is read, `Csv` dropping the mark first, where 7.x found no table at its first byte.
+
+`flatread.next` reads the `Spilled` marker (`flatread.fields`), 7.x's `SpilledCsv` as a field's own: in a clean,
+unquoted file whose one text field may write its separator (SEC's `BAM| ENTMT INC`), a row wider than the header holds
+its surplus cells in the field marked `Spilled()`, the cells from the header's place of its label on joined back by the
+separator. A row as wide as the header, or narrower, reads as any row does, and a header that lacks the label raises
+`UnknownLayoutError`. The finder joins them, as it cuts a text table below its header line: `Header`, `Preamble`,
+`Titled`, `Trailer`, `Noted`, and a `Given` or `Sectioned` over one each say so (`spills`), as a finder of one's own
+that hands its grid to one of them may. Two spilled fields, one that is no `str`, a `Cell`'s or a `Numbered` one, one
+a stage states, a format other than a `Csv` that quotes nothing (`quote=None`), or a finder that does not spill
+(`Headerless`, `Cut`, `Found`, `Report`, `Beside`) raise `LayoutError` when the reader is built. In
+`flatread.next.extend`, a `Lines` grid holds the `separator` its cells were split at, and a `ReadContext` the `spilled`
+field. Two reads differ from 7.x's: a header in another order than the struct's reads under `Header(header=Named())`,
+as any `flatread.next` header does, where 7.x's `CsvFile` read it by its labels; and a body holding every character
+7.x carried the separator by while polars read it (U+001C to U+001F) is read, where 7.x refused it.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
   the reader's parts (`row`, `format`, `table`, `shape`, `cells`, `source`, `empty`, `engine`) are private: keep a
   stage that two readers share as a value of its own. A reader shows itself as it was built (`repr`).
+- `Numbered` is a field marker (above), not a shape: `shape=Numbered("row")` is `row: Annotated[int,
+  Numbered(of="table")]` on the struct, and `shape=Numbered("row", start=0)` is `Numbered(of="table", start=0)`.
 - `Reader(as_written=[...])` is gone; mark the field `AsWritten()` instead, now in `flatread.fields`, beside the other
   markers (it was `flatread.next.AsWritten`). The marker means both what each meant: a cell is its text exactly as the
   file writes it, none blanked or trimmed, and a sheet's number, boolean or moment cell is read as its text. So a
   field marked `AsWritten()` for a sheet's numbers alone now keeps a word for no value and a cell of spaces as their
   text: `Annotated[str | None, AsWritten()]` read with `null_values=["N/A"]` reads `"N/A"`, where 0.5.0 read `None`.
-- The protocols and grids a stage of a format's own implements (`Source`, `Format`, `TableFinder`, `HeaderRule`,
-  `Shape`, `Cleaner`, `Records`, `ReadContext`, `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `HtmlRows`) are in
-  `flatread.next.extend`, not `flatread.next`; `Engine` is no longer exported.
+- The protocols and grids a stage of a format's own implements (`Source`, `Parser`, `TableFinder`, `HeaderRule`,
+  `Shaper`, `Cleaner`, `Records`, `ReadContext`, `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `HtmlRows`) are in
+  `flatread.next.extend`, not `flatread.next`; `Engine` is no longer exported. The format and shape protocols,
+  `flatread.next.Format` and `flatread.next.Shape` in 0.5.0, are `Parser` and `Shaper`: each name was a field marker's
+  too (`flatread.fields.Format`, a date's format; `Shape`, a text field's regex). `flatread.next.Format` is now that
+  date-format marker, so a stage that subclassed it subclasses `extend.Parser`. A reader whose stage is none of its
+  kind (a marker as its format, a list as its shape) raises `LayoutError` when it is built, not on its first read.
+  `extend.frame_and_context(reader, body)` returns a read's `ReadContext` beside its frame, for a stage built on
+  another reader, as `Derived` is (a read in parts returns its last part's).
 - A table finder takes no `stated` or `vouches` argument (`Header`, `Headerless`, `Noted`, `Preamble`, `Titled`,
-  `Trailer`, `Cut`, `Found`, `Report`): each is the finder's own, and `Reader(empty=...)` says whether a table of no rows
-  is an answer.
+  `Trailer`, `Cut`, `Found`, `Report`): each is the finder's own, and `Reader(empty=...)` says whether a table of no
+  rows is an answer.
 
 flatread has a native core, `flatread._native`, built from Rust (`Cargo.toml`, `rust/`) by maturin. Installing from git
 now needs a Rust toolchain (1.88 or later). `flatread.next`'s `Csv` splits every body there, as `csv.reader` reads the
@@ -76,8 +229,8 @@ columns are kept (the first, one a field, or those `at` names), and `table` find
 `Beside(table=Noted())` reads a table with notes under it and more beside it.
 
 `Headerless(fields=...)` reads a file of rows with no header, each row's cells the fields' columns in order;
-`Given(values, table=...)` states fields the reader knows for every row of a file (the table it is of); and the
-`Numbered(field)` shape sets each row's place in the table as a field no cell holds.
+`Given(values, table=...)` states fields the reader knows for every row of a file (the table it is of); and a field
+marked `Numbered` (below) is each row's number, which no cell holds.
 
 `Long(by_key=True)` writes a long table key by key, a series' rows together, as 7.x's `_by_key` does; and
 `Preamble()`'s header opens with the first column no stage states, so it composes with `Given`.
@@ -85,6 +238,68 @@ columns are kept (the first, one a field, or those `at` names), and `table` find
 In the `flatread` readers: `TitledCsv` refuses a blank line below its titles, where polars skipped it before the header.
 In both, a body of CRLF lines that ends in a CR alone raises `TruncatedFileError`: it was cut between the CR and the
 LF, and `final_line_ending=True` took the CR for a whole line ending.
+
+`flatread.next`'s `Reader(cells=...)` takes one cleaner or a sequence of them, in order: `cells=Padded()` is
+`cells=[Padded()]`. A set or a mapping, which has no order, or an item that is no cleaner raises `LayoutError` when
+the reader is built; `cells=None`, as `shape=None`, is none.
+
+`flatread.next` exports the field markers beside its stages (`Label`, `Format`, `AsWritten`, `Flag`, `Joined`, `Span`,
+`Cell`, `Link`, `NonFinite`, `NumberText`, `Carried`, `Numbered`), so one import builds a reader: `fr.Label("Date")`.
+They are the `flatread.fields` classes themselves, which 7.x keeps importing. `Shape` is not exported: a text field's
+pattern is msgspec's own `Meta(pattern=...)`, which every `flatread.next` read checks (a CSV's, a sheet's one-load
+read too). It is searched, as msgspec searches it, so `Shape(r"X")` is `Meta(pattern=r"^(?:X)$")`, and read by
+polars' regex engine, which has no look-around and whose `$` is the cell's very end: a pattern polars cannot compile
+raises `LayoutError` when the reader is built, where it raised polars' `ComputeError` on every read. `next` still reads
+a `Shape` on a struct 7.x shares. A cell a pattern refuses is now "not a match for '...'", not "not matching '...'".
+
+`flatread.next`'s `Sheet` read a header below the sheet's first row, `Header(header_row=n)`, through its one-load
+read whenever the sheet's first row also wrote the struct's labels, so the rows above the header were read as data:
+a sheet repeating its header on row 1 and row 3 read row 2 and row 3's header as rows. It reads such a header through
+its grid, from row *n*, as it always meant to. The one-load read also skipped the sheet's leading empty rows, as
+fastexcel does by default, so it took a header under empty rows for row 1's and numbered its rows from 2, where the
+grid refuses it; it now reads the sheet from its first row, as the grid does.
+
+`flatread.next`'s `Given`, `Beside` and `Sectioned` show the reader their own finder's header rule and whether it
+finds a column by its label. A reader of a `Label` with alternatives under `Given(table=Header(header=Named()))`, or
+over a `Found`, was refused when built as though no header read by name; the rule's own check (`Named(required=...)`)
+now runs when the reader is built, and a rule beside a shape is refused through them as it is without them.
+
+`flatread.next`'s `Sdmx` reads a data set's series, a row each, with `rows="series"`, as 7.x's `SdmxSeries` does
+(`rows="observations"`, the default, reads a row per observation, as before). The row's first field is the series'
+key and the others its attributes, but for a field marked `Annotation(type)`, a new marker in `flatread.fields`: the
+text of the series' annotation of that type, 7.x's `_described` as a field's own (`short_description: Annotated[str,
+Annotation("Short Description")]`). Each series carries exactly the struct's attributes, and exactly its annotations
+in the struct's order, and its key is unique within its data set, each refused in 7.x's words; the message is checked
+and streamed as the observations are. An `Annotation` under any other format or under `Sdmx`'s observations, one on
+the key or on a `Numbered` field, and `rows` of neither kind raise `LayoutError` when the reader is built. A field's
+`Column` (`flatread.core`) carries its `annotation`. An annotation is SDMX-ML 1.0's `common:Annotation`, as 7.x's
+defaults named it: its element names are no longer a format's to set. Three reads differ from 7.x's: the annotations
+are read in the struct's order, where 7.x's `_described` set the order and paired its texts with the struct's fields
+in theirs, so a mapping in another order read each text into another field; a series of a struct that names no
+annotation may write no annotations element, which 7.x required; and an empty attribute or annotation text is an
+empty cell, refused unless the field admits `None` (or keeps its text, `AsWritten()`), where 7.x read `""`.
+
+7.x's `SheetFile._value`, a sheet cell's value hook, is not ported to `flatread.next`: a `Cleaner` of one's own
+(`cells=`), which sees each column's text and its `Column`, with `NumberText()` for a number field whose cells may be
+text, reads what it read (a close and its change in one cell, `13.25 (+0.75)`, as its first number; a known erratum
+in a first cell as no value, refused once it is gone; a text column's `2026-01-02 00:00:00` as `2026-01-02`; dates
+written as text, ` 01/13/2026 `, beside starred figures, `1,234*`). A date cell in a text field is read only
+`AsWritten()`, as its text (`2026-01-02 00:00:00`), which no cleaner rewrites: a `Derived` reader rewrites the frame
+of one that reads it so (`2026-01-02`), and its `rows()` are the struct's.
+
+`flatread.next`'s `Spilled` field's column is found as the header rule finds it, by its label or an alternative, each
+heading folded by the rule's `heading`, and only where a line is wider than the header: a header its rule reads
+without the column, or under another of its words, was refused on every read. A finder of one's own whose grid holds
+no separator raises `LayoutError` on a wide line, where it failed an assertion. A field a stage states for every row
+(a finder's group, a given value, a part's name's) is none of `ReadContext.columns`, so a format that lays its cells
+out by the struct (`XmlRecords`) lays out none for it: such a reader built, then refused every read.
+
+`flatread.next`'s `NonFinite` of words refuses a cell of spaces alone, as 7.x's `SdmxCsv` refused an `OBS_VALUE` of
+them, where it read no value: a file that names its words writes each number exactly, unless a cleaner empties the
+cell (`Padded()`). A `Flag`'s or a `NonFinite`'s word that is one of the reader's `null_values` raises `LayoutError`
+when the reader is built, where each such cell read as no value. A shape may check the struct when the reader is
+built, as a format may: `Observations` over a struct with no column of its period, value or status (an `Sdmx`'s
+series) raises `LayoutError` then, where every read raised polars' `ColumnNotFoundError`.
 
 ## 0.5.0
 
@@ -137,31 +352,6 @@ Also in 0.5.0:
   as one text run, and fields sharing a cell each their own way. A format of its own subclasses either, overriding
   `tables`, `rows` (returning `HtmlRows`), `records`, `is_record` or `value`. A header cell no field reads is text,
   for a header rule to drop, or, with `unread_cells="value"`, one text run, for `Long` to type.
-
-## 0.5.0
-
-Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being
-found, so their numbers record that search, not stability. flatread stays at 0.x until its API holds still, and any
-0.x minor may change it. A version resolver orders 7.2.0 above 0.5.0, so pin a tag (`@v0.5.0`), not a range.
-The tags v1.0.0 through v7.2.0 stay as they are.
-
-The `flatread` readers read every file as 7.2.0 does but two, each below: a sheet's `int` field refuses a number cell
-at or past 2\*\*53, and a workbook whose zip lists a name twice is refused. New:
-
-- `flatread.next`, a preview: a reader is `Reader(Row, format, table=..., shape=..., cells=[...], source=...)`, a
-  pipeline of frozen stage values instead of a class per quirk (README, "flatread.next (preview)"). Its formats are
-  `Csv`, `Sheet`, `Layout` (fixed width), `Pdf` and `Sdmx`, and its stages are `Header`, `Titled`, `Trailer`, `Long`,
-  `Observations`, `Derived`, `Padded` and `Zip`. One engine types every format's cells, and a reader checks msgspec
-  `Meta` constraints itself.
-- `flatread.next` numbers a row as its file does (a text file's line, a sheet's row), not from the first data row.
-- Its fast paths: a CSV whose fields are all plain text, numbers or booleans is typed by polars directly, its rows
-  counted by one regex over the body and checked against what polars read; a sheet of such fields loads once. Either
-  path gives way to the general one on anything it cannot vouch for, so both read every body the general path does.
-- A whole number past 64 bits in an int field is refused as a `ReadError`, where the general path raised polars'
-  `InvalidOperationError`.
-
-Also in 0.5.0:
-
 - **A sheet's number cell in an `int` field must hold a whole number below 2\*\*53**, and one at or past it raises
   `ReadError`. A number cell is a double, so `9007199254740993` written in a workbook loaded as `9007199254740992`
   and read with no error; 7.2.0 read every whole double up to 2\*\*63. Excel holds 15 digits, so no workbook

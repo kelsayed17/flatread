@@ -2,31 +2,38 @@
 
 import contextlib
 import io
+import re
 import typing
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 
 import msgspec
 import polars as pl
 
 from flatread.core import Column, _panicked
-from flatread.errors import LayoutError, ReadError
+from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread.next._engine import Engine
-from flatread.next._model import Cleaner, Format, ReadContext, Shape, Source, Stream, TableFinder
+from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder, _check_stage
 
-__all__ = ["Reader"]
+__all__ = ["Reader", "frame_and_context"]
 
 
 class Reader[RowT: msgspec.Struct]:
     """Reads a body into rows of *row*: opened by *source*, read by *format*, its table found, shaped, cleaned, typed.
 
     *row* is the schema: each field's column is its ``Label``, or its own name where it has none, and its markers
-    (:mod:`flatread.fields`) say how its cells are written. *source* opens the body as a stream (``Zip(member=...)``;
-    by default the body as it is); *format* reads it into a grid (``Csv(separator="|")``, ``Sheet(sheet="DATA")``);
-    *table* finds the table in it (the first row its header, unless another finder is given: ``Trailer(...)``,
-    ``Titled(...)``); *shape* reshapes it (``Long(keys=...)``); *cells* cleans each column's text, in order
-    (``[Padded()]``). The engine then types every cell by its field, strictly: *null_values* are the file's words for
-    no value. *empty* is whether a table of no rows is an answer; ``None`` leaves it to the table stage (a trailer
-    vouches for one, a header does not).
+    (``Label``, ``Format``, ...: :mod:`flatread.next` exports them) say how its cells are written. *source* opens the
+    body as a stream (``Zip(member=...)``; by default the body as it is); *format* reads it into a grid
+    (``Csv(separator="|")``, ``Sheet(sheet="DATA")``); *table* finds the table in it (the first row its header, unless
+    another finder is given: ``Trailer(...)``, ``Titled(...)``); *shape* reshapes it (``Long(keys=...)``); *cells*
+    cleans each column's text (``Padded()``, or a sequence of cleaners, in order). The engine then types every cell by
+    its field, strictly: *null_values* are the file's words for no value, and a ``Numbered`` field, which no cell
+    holds, is each row's number. *empty* is whether a table of no rows is an answer; ``None`` leaves it to the table
+    stage (a trailer vouches for one, a header does not). A source or a format read part by part (``Zip(member=...,
+    every=True)``, ``Sheet(sheet=re.compile(...), every=True)``) has each part read so, as a file of its own, and the
+    typed parts concatenated: *empty* is then the whole table's rule. A reader reads in parts by one of the two, not
+    both. A stage that is none of its kind (a format with no ``grid()``, a cleaner with no ``clean()``) raises
+    ``LayoutError`` when the reader is built.
 
     A read has two outputs: :meth:`frame`, a DataFrame of the struct's fields, and :meth:`rows`, a list of the struct.
     A reader is immutable and holds no read's state: one serves every body and every thread.
@@ -39,8 +46,10 @@ class Reader[RowT: msgspec.Struct]:
         "_format",
         "_given",
         "_null_values",
+        "_parted",
         "_shape",
         "_source",
+        "_stated",
         "_table",
         "_typed",
     )
@@ -48,61 +57,76 @@ class Reader[RowT: msgspec.Struct]:
     def __init__(  # noqa: PLR0913 (a reader's stages)
         self,
         row: type[RowT],
-        format: Format,  # noqa: A002 (the stage's name)
+        format: Parser,  # noqa: A002 (the stage's name)
         *,
         table: TableFinder | None = None,
-        shape: Shape | None = None,
-        cells: Sequence[Cleaner] = (),
+        shape: Shaper | None = None,
+        cells: Cleaner | Iterable[Cleaner] | None = (),
         source: Source | None = None,
         null_values: Collection[str] = (),
         empty: bool | None = None,
     ) -> None:
         from flatread.next._stages import Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
 
-        given: dict[str, object] = {"table": table, "shape": shape, "cells": list(cells), "source": source}
+        if format is None:
+            msg = "a reader reads its body by a format (Csv(), Sheet(), ...), not None"
+            raise LayoutError(msg)
+        _stage(format, "grid", "format", Parser)
+        _stage(table, "find", "table finder", TableFinder, ("stated", "vouches"))
+        _stage(shape, "shape", "shape", Shaper)
+        _stage(source, "open", "source", Source)
+        cleaners = _cleaners(cells)
+        given: dict[str, object] = {"table": table, "shape": shape, "source": source}
+        given |= {"cells": cells if len(cleaners) == 1 and cleaners[0] is cells else list(cleaners)}
         given |= {"null_values": list(null_values), "empty": empty}
         self._given = {name: value for name, value in given.items() if value is not None and value != []}
         self._format = format
         self._table: TableFinder = Header() if table is None else table
         self._shape = shape
-        self._cells = tuple(cells)
+        self._cells = cleaners
         self._source = source
         self._empty = self._table.vouches if empty is None else empty
         self._null_values = tuple(null_values)
         self._engine = Engine(
             row,
             null_values=null_values,
-            rows_required=not self._empty,
             exact=getattr(format, "exact", False),
             moments=getattr(format, "moments", False),
             text_numbers=getattr(format, "text_numbers", False),
         )
-        header = getattr(self._table, "header", None)  # a finder's header rule, which a finder of its own may lack
-        if header is not None:
-            header.check(self._engine.columns, self._engine.required)
-            if shape is not None:
-                msg = "a header rule reads the struct's columns and a shape the table as written: a reader takes one"
-                raise LayoutError(msg)
-        # A finder or rule that finds a column by its label declares it (by_name), so a Label may name alternatives.
-        aliased = [column.field for column in self._engine.columns if column.aliases]
-        if aliased and not (getattr(header, "by_name", False) or getattr(self._table, "by_name", False)):
-            msg = f"the fields {aliased} name Label alternatives, which only a header read by name takes"
-            raise LayoutError(msg)
+        self._parted, by_name = _parted(source, format, self._engine, self._table)
+        #: The fields a stage states for every row, known when the reader is built (a finder's, a part's name's): no
+        #: column of the file holds one, so a format that lays its cells out by the struct (an XML record's, an SDMX
+        #: message's) lays out none for one.
+        self._stated = frozenset(self._table.stated) | by_name
+        celled = _check_layout(format, self._table, shape, self._engine)
+        _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
         # refused. Its every field is a plain one, as a column's kind then says all its cells are: a text column of a
-        # date's or a flag's is the grid's to read. A CSV's grid is native and as fast (Csv.grid).
+        # date's, a flag's or a Joined field's is the grid's to read, as is a Cell's, which no column holds. A CSV's
+        # grid is native and as fast (Csv.grid). A part's name states its own fields, which its sheet's header lacks,
+        # and a numbered field is no column of it.
         direct = (
             isinstance(format, Sheet)
-            and all(_plain(column) for column in self._engine.columns)
+            and all(_plain(column) for column in self._engine.held)
             and isinstance(self._table, Header)
             and self._table.header is None
+            and self._table.header_row == 1  # the one load reads the sheet's first row as its header
             and shape is None
-            and not cells
+            and not cleaners
             and not self._engine.as_written
+            and not self._engine.texts
+            and not celled
         )
         self._typed = (
-            {column.label: _PARSED.get(column.scalar, pl.String) for column in self._engine.columns} if direct else None
+            {
+                column.label: _PARSED.get(column.scalar, pl.String)
+                for column in self._engine.held
+                if column.field not in by_name
+            }
+            if direct
+            else None
         )
 
     @typing.override
@@ -120,29 +144,63 @@ class Reader[RowT: msgspec.Struct]:
 
     def _read(self, body: bytes) -> tuple[pl.DataFrame, ReadContext]:
         """Read *body* as :meth:`frame` does, and return what the read learned with it (a trailer's match)."""
-        read = ReadContext(
+        if self._parted is not None:
+            return self._parts(body)
+        read = self._context(body)
+        return self._part(self._opened(body, read), read, self._format, empty=self._empty), read
+
+    def _parts(self, body: bytes) -> tuple[pl.DataFrame, ReadContext]:
+        """Read each of the body's parts as a file of its own, its name stating fields, and concatenate them."""
+        parts, read = [], self._context(body)
+        with contextlib.closing(self._each(body, read)) as each:
+            for match, opened, format in each:  # noqa: A001 (the part's format)
+                read = self._context(body)
+                read.member = match.string
+                read.stated.update(match.groupdict())
+                parts.append(self._part(opened, read, format, empty=True))
+        return _rows(pl.concat(parts), empty=self._empty), read
+
+    def _each(
+        self, body: bytes, read: ReadContext
+    ) -> Generator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream], Parser]]:
+        """Yield each part's match, its stream's opener and its format: a source's members, or the file's own parts."""
+        if self._parted is self._source:
+            members = typing.cast("_Parts[contextlib.AbstractContextManager[Stream]]", self._source.each(body))  # ty: ignore[unresolved-attribute]
+            with contextlib.closing(members) as each:
+                for match, opened in each:
+                    yield match, opened, self._format
+            return
+        with self._opened(body, read) as stream:  # the one file, its parts read from it in turn (a workbook's sheets)
+            data = stream.read()
+        formats = typing.cast("_Parts[Parser]", self._format.each(data))  # ty: ignore[unresolved-attribute] (every's)
+        with contextlib.closing(formats) as each:
+            for match, format in each:  # noqa: A001 (the part's format)
+                yield match, contextlib.nullcontext(io.BytesIO(data)), format
+
+    def _context(self, body: bytes) -> ReadContext:
+        return ReadContext(
             body,
-            columns={column.field: column for column in self._engine.columns},
+            columns={column.field: column for column in self._engine.held if column.field not in self._stated},
             row=self._engine.row,
-            required=self._engine.required,
+            required=self._engine.required - self._engine.numbered.keys() - self._stated,
             null_values=frozenset(self._null_values),
             empty=self._empty,
+            spilled=self._engine.spilled,
         )
+
+    def _part(
+        self,
+        opened: contextlib.AbstractContextManager[Stream],
+        read: ReadContext,
+        format: Parser,  # noqa: A002 (the part's format)
+        *,
+        empty: bool,
+    ) -> pl.DataFrame:
+        """Read the file *opened* opens by *format* into the typed frame, a table of no rows refused unless *empty*."""
         try:
-            with self._opened(body, read) as stream:
-                if self._typed is None:
-                    grid = self._format.grid(stream, read)
-                else:
-                    data = stream.read()
-                    if (typed := self._direct(data, read)) is not None:
-                        return typed, read
-                    grid = self._format.grid(io.BytesIO(data), read)
-            table = self._table.find(grid, read)
-            if self._shape is not None:
-                table = self._shape.shape(table, self._engine.columns, read)
-            return self._engine.frame(table, read, self._cells), read
+            return _rows(self._typed_frame(opened, read, format), empty=empty)
         except ReadError as e:
-            e.member = e.member or read.member  # where in the zip it went wrong
+            e.member = e.member or read.member  # where in the zip, or in the workbook, it went wrong
             raise
         except BaseException as e:
             if not _panicked(e):
@@ -150,10 +208,28 @@ class Reader[RowT: msgspec.Struct]:
             msg = f"the body made the reader's Rust code panic, as no file of the format does: {e}"
             raise ReadError(msg, member=read.member) from e
 
-    def _direct(self, data: bytes, read: ReadContext) -> pl.DataFrame | None:
-        """Return *data* read by the format's typed read, where it reads it and the engine takes its table."""
+    def _typed_frame(
+        self,
+        opened: contextlib.AbstractContextManager[Stream],
+        read: ReadContext,
+        format: Parser,  # noqa: A002 (the part's format)
+    ) -> pl.DataFrame:
+        with opened as stream:
+            if self._typed is None:
+                grid = format.grid(stream, read)
+            else:
+                data = stream.read()
+                if (typed := self._direct(data, read, format)) is not None:
+                    return typed
+                grid = format.grid(io.BytesIO(data), read)
+        found = self._table.find(grid, read)
+        table = found if self._shape is None else self._shape.shape(found, self._engine.held, read)
+        return self._engine.frame(table, read, self._cells, found.numbers)
+
+    def _direct(self, data: bytes, read: ReadContext, format: Parser) -> pl.DataFrame | None:  # noqa: A002
+        """Return *data* read by *format*'s typed read, where it reads it and the engine takes its table."""
         assert self._typed is not None  # noqa: S101 (a reader that reads directly)
-        table = self._format.typed(data, self._typed, self._null_values)  # ty: ignore[unresolved-attribute] (a Sheet)
+        table = format.typed(data, self._typed, self._null_values)  # ty: ignore[unresolved-attribute] (a Sheet)
         if table is None:
             return None
         try:
@@ -168,6 +244,184 @@ class Reader[RowT: msgspec.Struct]:
         else:
             with self._source.open(body, read) as stream:
                 yield stream
+
+
+def frame_and_context(reader: Reader[typing.Any], body: bytes) -> tuple[pl.DataFrame, ReadContext]:
+    """Read *body* as ``reader.frame`` does, and return the read's context with the frame: what the read learned.
+
+    For a stage of one's own built on another reader, as :class:`~flatread.next.Derived` is: the context holds what
+    each stage noted (a trailer's match, the zip member read, the fields a finder stated). A read in parts (``every``)
+    reads each part with a context of its own, and returns the last part's. A reader's own outputs are
+    :meth:`Reader.frame` and :meth:`Reader.rows`.
+    """
+    return reader._read(body)  # noqa: SLF001 (the reader's read, its context kept)
+
+
+def _parted(
+    source: Source | None,
+    format: Parser,  # noqa: A002 (the stage's name)
+    engine: Engine[typing.Any],
+    table: TableFinder,
+) -> tuple[object | None, frozenset[str]]:
+    """Return the stage a reader reads a table in parts by, if any, and the fields its parts' names state.
+
+    A source or format read part by part (a zip of a file a day, a workbook of a sheet a year) states the fields its
+    parts' names do, as no finder does. Both read in parts, a group naming no field, and one the finder states too
+    raise ``LayoutError``.
+    """
+    parted = [(what, stage) for what, stage in (("source", source), ("format", format)) if getattr(stage, "every", 0)]
+    if len(parted) > 1:
+        msg = "a reader reads a table in parts by its source or by its format, not both"
+        raise LayoutError(msg)
+    if not parted:
+        return None, frozenset()
+    what, stage = parted[0]
+    by_name = frozenset(getattr(stage, "stated", ()))
+    if numbered := sorted(by_name & engine.numbered.keys()):
+        msg = f"the {what}'s groups {numbered} name Numbered fields, which no stage states: each is a row's number"
+        raise LayoutError(msg)
+    if stray := by_name - {column.field for column in engine.held}:
+        msg = f"the {what}'s groups {sorted(stray)} name no field of {engine.row.__name__}"
+        raise LayoutError(msg)
+    if twice := by_name & table.stated:
+        msg = f"the fields {sorted(twice)} are stated by the {what}'s groups and the table finder both"
+        raise LayoutError(msg)
+    return stage, by_name
+
+
+def _stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:
+    """Raise ``LayoutError`` for a *stage* given as a reader's *what* that is none of its kind; ``None`` is none."""
+    if stage is None:
+        return
+    if isinstance(stage, Collection) and not callable(getattr(stage, method, None)) and what == "shape":
+        msg = f"{stage!r} is no shape: it has no shape(), and a reader takes one shape"
+        raise LayoutError(msg)
+    _check_stage(stage, method, what, protocol, attributes)
+
+
+def _cleaners(cells: object) -> tuple[Cleaner, ...]:
+    """Return the cleaners *cells* names, in order: none, one, or a sequence of them; or raise ``LayoutError``.
+
+    A set or a mapping has no order to clean in, and a text is no cleaner, so either is refused, as is any item that
+    has no ``clean()``.
+    """
+    if cells is None:
+        return ()
+    if callable(getattr(cells, "clean", None)):
+        _check_stage(cells, "clean", "cleaner", Cleaner)
+        return (typing.cast("Cleaner", cells),)
+    if isinstance(cells, (str, bytes, AbstractSet, Mapping)) or not isinstance(cells, Iterable):
+        msg = f"{cells!r} is no cleaner, nor cleaners in order: cells takes a cleaner or a sequence of them"
+        raise LayoutError(msg)
+    cleaners = tuple(cells)
+    for cleaner in cleaners:
+        _check_stage(cleaner, "clean", "cleaner", Cleaner)
+    return typing.cast("tuple[Cleaner, ...]", cleaners)
+
+
+def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engine: Engine[typing.Any]) -> list[str]:  # noqa: A002
+    """Raise ``LayoutError`` for a struct the stages cannot read as declared; return its ``Cell`` fields.
+
+    A ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes text; an
+    ``Annotation`` needs an SDMX message's series (``Sdmx(rows="series")``); a ``Span`` needs ``Fixed``; a format that
+    lays its cells out by the struct checks it (``Fixed``'s spans, ``XmlRecords``' paths, ``Sdmx``'s series key); a
+    header rule takes no shape; a carried field takes no long table out of the wide table's order; a ``Label``'s
+    alternatives need a header read by name.
+    """
+    from flatread.next._stages import Fixed, Long, Sdmx, Sheet  # noqa: PLC0415 (built on this module)
+
+    held = engine.held
+    if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value
+        msg = f"the table finder states the fields {numbered}, which are Numbered: each is a row's number"
+        raise LayoutError(msg)
+    # A Cell field takes no column: one sheet cell states it (Sheet.grid notes it), so no header names it.
+    celled = [column.field for column in held if column.cell is not None]
+    # A NumberText field's text cells are told from its number cells by their kind, which only a sheet stores.
+    if (celled or engine.number_text) and not isinstance(format, Sheet):
+        msg = (
+            f"the field {celled[0]!r} is a Cell's, which only a sheet's reader reads"
+            if celled
+            else f"the fields {sorted(engine.number_text)} are NumberText, whose cells only a sheet stores"
+        )
+        raise LayoutError(msg)
+    # A sheet stores a NaN or an infinity as a number cell's value, and reads no text as one: it writes no word for it.
+    if engine.non_finite_words and isinstance(format, Sheet):
+        msg = f"the fields {sorted(engine.non_finite_words)} name NonFinite's words, and a sheet stores its numbers"
+        raise LayoutError(msg)
+    annotated = [column.field for column in held if column.annotation is not None]
+    if annotated and not (isinstance(format, Sdmx) and format.rows == "series"):
+        msg = f"the fields {annotated} read an SDMX series' Annotation, which only Sdmx(rows='series') reads"
+        raise LayoutError(msg)
+    if (check := getattr(format, "check", None)) is not None:
+        check(held, table)
+    if (check := getattr(shape, "check", None)) is not None:  # a shape that reads columns by name (Observations)
+        check(held, table)
+    if not isinstance(format, Fixed) and (spanned := [column.field for column in held if column.span is not None]):
+        msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
+        raise LayoutError(msg)
+    header = getattr(table, "header", None)  # a finder's header rule, which a finder of its own may lack
+    if header is not None:
+        header.check(
+            [column for column in held if column.field not in celled],
+            engine.required - set(celled) - engine.numbered.keys(),
+        )
+        if shape is not None:
+            msg = "a header rule reads the struct's columns and a shape the table as written: a reader takes one"
+            raise LayoutError(msg)
+    # A carried field is filled once the table is shaped, row by row: a long one's rows in the wide table's order.
+    if engine.carried and isinstance(shape, Long) and (shape.by_key or shape.empty_cells == "drop"):
+        msg = (
+            f"the fields {sorted(engine.carried)} are carried down the long table's rows, which a long table that"
+            " drops its empty cells or runs key by key holds out of the wide table's order"
+        )
+        raise LayoutError(msg)
+    # A finder or rule that finds a column by its label declares it (by_name), so a Label may name alternatives.
+    aliased = [column.field for column in held if column.aliases]
+    if aliased and not (getattr(header, "by_name", False) or getattr(table, "by_name", False)):
+        msg = f"the fields {aliased} name Label alternatives, which only a header read by name takes"
+        raise LayoutError(msg)
+    return celled
+
+
+def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any], stated: Collection[str]) -> None:  # noqa: A002
+    """Raise ``LayoutError`` where the stages could never join a wide line back into the struct's ``Spilled`` field.
+
+    The field is none of *stated*, the fields a stage states, which no line holds. A wide line's surplus cells are
+    joined back by the separator, so the format is a ``Csv`` that quotes nothing, and by the header's place of the
+    field's label, so the finder cuts the table below a header line and says it joins them (``spills``: ``Header``,
+    ``Preamble``, ``Titled``, ``Trailer``, ``Noted``, a ``Given`` or ``Sectioned`` over one), where any other refuses
+    the line, or reads no header.
+    """
+    from flatread.next._stages import Csv  # noqa: PLC0415 (built on this module)
+
+    if (spilled := engine.spilled) is None:
+        return
+    if not isinstance(format, Csv) or format.quote is not None:
+        msg = (
+            f"the field {spilled!r} is Spilled, which only a Csv that quotes nothing (quote=None) reads, not {format!r}"
+        )
+        raise LayoutError(msg)
+    if spilled in stated:
+        msg = f"the field {spilled!r} is Spilled, and a stage states it, so no row spills into it"
+        raise LayoutError(msg)
+    if not getattr(table, "spills", False):
+        msg = (
+            f"the field {spilled!r} is Spilled, which only a table below its header line reads (Header, Preamble,"
+            f" Titled, Trailer, Noted, or a Given or Sectioned over one), not {table!r}"
+        )
+        raise LayoutError(msg)
+
+
+#: What a stage read part by part yields: each part's match (its name the matched string) and what reads it.
+type _Parts[T] = Generator[tuple[re.Match[str], T]]
+
+
+def _rows(frame: pl.DataFrame, *, empty: bool) -> pl.DataFrame:
+    """Return *frame*, or raise ``EmptyBodyError`` for a table of no rows, unless *empty* takes one."""
+    if not empty and frame.is_empty():
+        msg = "the body is a header and no rows"
+        raise EmptyBodyError(msg)
+    return frame
 
 
 #: The dtype a sheet's typed read reads a plain field of each scalar as; a text's is text.

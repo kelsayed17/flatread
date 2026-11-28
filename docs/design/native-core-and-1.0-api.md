@@ -1,6 +1,7 @@
 # A native core and the 1.0 API
 
-Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, 2026-11-27.
+Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, and step 4's ports on `claude/flatread-1.0-ports`,
+2026-11-27.
 
 ## Intent
 
@@ -98,7 +99,57 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    and dropped: `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per
    100k rows), which Rust would have to do as well.
 3. The API moves above. (Done.)
-4. Porting the 7.x readers `next` still lacks (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
-   `flatread.next` to the top level: 1.0. This is its own project.
+4. Porting the 7.x readers `next` lacked (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
+   `flatread.next` to the top level: 1.0. This is its own project. The ports are done on the
+   `claude/flatread-1.0-ports` branch (`Fixed`, `Joined`, `Cell`, `Xml` and `XmlRecords`). Deleting 7.x and the
+   move to the top level wait on the gaps below.
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
    read) and the SDMX grid (a Python loop over lxml's events).
+
+## What `next` still lacks before 7.x goes
+
+An audit of every 7.x reader class, switch and hook against `next`'s stages (2026-11-27) found more than the four
+ports above. 7.x cannot be deleted until each of these has a `next` stage or option, or is consciously dropped:
+
+1. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
+   forward-only stream, a change to the reader's input of its own.
+2. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+   live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
+   `Column` is part of `next`'s protocols, so it stays public.
+
+Done since the audit, on `claude/flatread-next-markers`: a float field of NaN and the infinities (the `NonFinite`
+marker, for `_non_finite`), a zip's member count (`Zip(members=)`, for `ZippedFile._members`), a forward-filled field
+(the `Carried` marker; under a `Long` it refuses a table that drops cells or runs key by key, whose long rows are out
+of the wide table's order), a row numbered by the file (`Numbered(of="file")`, for `_numbered`; a shape there, a
+marker since), and a table in parts
+(`Zip(every=True)`, for `ZippedFiles`: every member read in name order, a name's groups stating fields). On
+`claude/flatread-next-sheets`: a workbook in parts (`Sheet(sheet=re.compile(...), every=True)`, for `EverySheet`: every
+sheet read in workbook order through the reader's parts, as a zip's members are), the first of several sheets and one
+found by a pattern (`Sheet(sheet=0)`, `Sheet(sheet=re.compile(...))`, for `FoundSheet` and `OneSheet`), BIFF3 and
+BIFF4 workbooks (`Sheet` reads one through xlrd, known by its opening record, for `BiffSheet`), a sheet's blank rows
+dropped or kept (`Sheet(blank_rows=)`, for `_blank_rows`; `Cut` drops them too, but places its header otherwise), a
+header's cells stripped (`Header(strip=True)`, for `_strip`), a headerless table below rows it does not read
+(`Headerless(skip=n)`, for `header_row` with no `_header`), and a number field a sheet may store as text (the
+`NumberText` marker, for `_number_text` as a set). On `claude/flatread-next-api-polish`: `Numbered` made a marker,
+so a long table numbered by the file reads as 7.x's `LongFile` with `_numbered` does (`row: Annotated[int,
+Numbered(of="file")]` beside `shape=Long(keys=...)`). On `claude/flatread-next-csv-variants`: one table of a file of
+several (the `Sectioned(pattern, at=, count=)` finder, for `SectionedCsv`: table *at* of *count*, each opening where a
+row's raw text opens with the pattern, its rows numbered by the file), and a text field that takes a wide row's surplus
+cells (the `Spilled` marker, for `SpilledCsv`: joined back by the finder that cuts the table below its header line).
+On `claude/flatread-next-sdmx`: SDMX-CSV's strict `OBS_VALUE` check (`NonFinite(nan="NaN", inf="INF",
+minus_inf="-INF")`, for `SdmxCsv._check`: each of the file's words read as its value, any other text read as NaN or an
+infinity refused, natively and in polars; `+INF`, which 7.x took, is refused), and a data set's series
+(`Sdmx(rows="series")`, for `SdmxSeries`: a row a series, its attributes and, by the `Annotation` marker, for
+`_described`, its annotations' texts, in the struct's order).
+
+Dropped by design: a field carried before its table is read long (a `Carried` field under a `Long` that drops cells
+or runs key by key, where 7.x filled the wide table first), which no known reader combines and `next`
+refuses when the reader is built; a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
+(`CsvFile._check`), a check per part of a zip (`ZippedFiles._part`), and a sheet cell's value hook (`SheetFile._value`).
+The struct is the schema: a field states its own label, and a type alias states a format once for every field that
+uses it (`UsDate = Annotated[dt.date, Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or
+`rows()` (a part's rows carry the fields its name states), or in a table finder of one's own. A cleaner of one's own,
+with `NumberText`, reads what `_value` did (a close written with its change, an erratum blanked, a text column's
+stamps, dates written as text beside starred figures; `tests/test_next.py` holds each to 7.x's), but for a date cell
+in a text field (EIA's, `2025-01-15`): a text field takes one only `AsWritten()`, as its text (`2025-01-15 00:00:00`),
+which no cleaner rewrites, so a `Derived` reader rewrites the frame of one that reads it so, and keeps `rows()`.

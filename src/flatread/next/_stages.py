@@ -14,7 +14,7 @@ import polars as pl
 
 from flatread import _native
 from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _unzipped
-from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _stacked
+from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
 from flatread.delimited import _BOM
 from flatread.errors import (
     ControlTotalError,
@@ -39,6 +39,7 @@ from flatread.next._model import (
     Stream,
     Table,
     TableFinder,
+    _check_stage,
 )
 
 if typing.TYPE_CHECKING:
@@ -52,6 +53,7 @@ __all__ = [
     "Csv",
     "Cut",
     "Derived",
+    "Fixed",
     "Found",
     "Given",
     "Header",
@@ -59,11 +61,11 @@ __all__ = [
     "Layout",
     "Long",
     "Noted",
-    "Numbered",
     "Observations",
     "Padded",
     "Pdf",
     "Sdmx",
+    "Sectioned",
     "Sheet",
     "Titled",
     "Trailer",
@@ -99,6 +101,7 @@ def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> L
         widths=table["width"],
         raw=table["raw"],
         numbers=table["number"],
+        separator=separator,
     )
 
 
@@ -118,16 +121,43 @@ class Zip:
     """The body is a zip; the file is its one member whose whole name fullmatches *member*, read as it inflates.
 
     A zip :mod:`flatread.archives` refuses (a name listed twice, a member that will not inflate or that inflates past
-    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``.
+    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
+    as does a zip of another count of members than *members*, where the format fixes it (``None`` takes any number).
     The member's name is noted on the read (``read.member``).
 
     With *bare*, a file published zipped or not: a body that is no zip, or a zip with no member matching (a workbook is
-    a zip of its parts), is the file itself, read whole; a zip :mod:`zipfile` opens only to fail on raises
-    ``CorruptArchiveError``.
+    a zip of its parts), is the file itself, read whole, whatever it holds; a zip :mod:`zipfile` opens only to fail on
+    raises ``CorruptArchiveError``.
+
+    With *every*, a table published in parts (a file a day, a file a month): every member's whole name fullmatches
+    *member*, and each is read in name order as a file of its own, by the reader's format, table finder, shape and
+    cells, the typed parts concatenated, as 7.x's ``ZippedFiles`` reads them. A group of *member* named for a field
+    states that field on its member's rows (the day a file's name writes), typed as the field, as a trailer's groups
+    do; an unnamed group states nothing. A zip holding no member, or one of another name, raises
+    ``UnknownLayoutError``, and one whose members inflate past the cap in all, ``ReadError``. A table of no rows is
+    refused or taken by the reader's rule, as a whole: a part of no rows is an answer. A source of one's own reads a
+    body part by part as this does: ``every`` true, ``stated`` the fields it states, and ``each(body)`` yielding each
+    part's match (its name the matched string) and a context manager opening its stream, in order. *every* with *bare*
+    raises ``LayoutError`` when built.
     """
 
     member: re.Pattern[str]
     bare: bool = False
+    members: int | None = None
+    every: bool = False
+
+    def __post_init__(self) -> None:
+        if self.members is not None and self.members < 1:
+            msg = f"a zip holding its member holds one member or more, not {self.members}"
+            raise LayoutError(msg)
+        if self.every and self.bare:
+            msg = "a zip read member by member is a zip: every takes no bare"
+            raise LayoutError(msg)
+
+    @property
+    def stated(self) -> frozenset[str]:
+        """The fields *member*'s named groups state, read member by member; none, read as one member."""
+        return frozenset(self.member.groupindex) if self.every else frozenset()
 
     @contextlib.contextmanager
     def open(self, body: bytes, read: ReadContext) -> Generator[Stream]:
@@ -135,7 +165,7 @@ class Zip:
         if self.bare and not self._zipped(body):
             yield io.BytesIO(body)
             return
-        with _unzipped(body, None) as archive:
+        with _unzipped(body, self.members) as archive:
             names = archive.namelist()
             found = [name for name in names if self.member.fullmatch(name)]
             if len(found) != 1:
@@ -144,14 +174,23 @@ class Zip:
             if (size := archive.getinfo(found[0]).file_size) > _INFLATED_MAX:
                 msg = f"the zip's {found[0]!r} inflates to {size} bytes, over {_INFLATED_MAX}"
                 raise ReadError(msg)
-            try:
-                member = archive.open(found[0])
-            except _UNZIP_ERRORS as e:  # a damaged header, an encrypted member, a method zipfile lacks
-                msg = f"the zip's {found[0]!r} will not inflate: {e}"
-                raise CorruptArchiveError(msg) from e
-            read.member = found[0]
-            with member:  # its reads raise ReadError as it inflates, a cut stream or a CRC that fails
-                yield _Inflating(found[0], member)
+            with _inflating(archive, found[0]) as stream:
+                read.member = found[0]
+                yield stream
+
+    def each(self, body: bytes) -> Iterator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream]]]:
+        """Yield each member's match, in name order, and its stream's opener: one member inflating at a time."""
+        with _unzipped(body, self.members) as archive:
+            names = archive.namelist()
+            matched = sorted(filter(None, map(self.member.fullmatch, names)), key=lambda match: match.string)
+            if not names or len(matched) != len(names):
+                msg = f"the zip holds {names[:5]!r}, not one or more members, each matching {self.member.pattern}"
+                raise UnknownLayoutError(msg)
+            if (size := sum(archive.getinfo(name).file_size for name in names)) > _INFLATED_MAX:
+                msg = f"the zip's members inflate to {size} bytes in all, over {_INFLATED_MAX}"
+                raise ReadError(msg)
+            for match in matched:
+                yield match, _inflating(archive, match.string)
 
     def _zipped(self, body: bytes) -> bool:
         """Return whether *body* is a zip holding a member *member* matches."""
@@ -163,6 +202,18 @@ class Zip:
         except _UNZIP_ERRORS as e:
             msg = f"the body is a zip that will not open: {e}"
             raise CorruptArchiveError(msg) from e
+
+
+@contextlib.contextmanager
+def _inflating(archive: zipfile.ZipFile, name: str) -> Generator[Stream]:
+    """Open the zip's member *name*, its reads raising ``ReadError`` as it inflates (a cut stream, a CRC that fails)."""
+    try:
+        member = archive.open(name)
+    except _UNZIP_ERRORS as e:  # a damaged header, an encrypted member, a method zipfile lacks
+        msg = f"the zip's {name!r} will not inflate: {e}"
+        raise CorruptArchiveError(msg) from e
+    with member:
+        yield _Inflating(name, member)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -181,6 +232,11 @@ class Transcoded:
     source: Source | None = None
 
     def __post_init__(self) -> None:
+        if self.source is not None:
+            _check_stage(self.source, "open", "source", Source)
+        if getattr(self.source, "every", False):
+            msg = "Transcoded decodes one stream, and a source read part by part opens several"
+            raise LayoutError(msg)
         if isinstance(self.encodings, (str, bytes)) or not self.encodings:
             msg = f"Transcoded names {self.encodings!r}, not the codecs its body may be written in"
             raise LayoutError(msg)
@@ -290,21 +346,188 @@ class Csv:
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
+class Fixed:
+    """A fixed-width text table: each line's cells at the places its row struct's ``Span`` fields lay out.
+
+    Each field the table finder does not state names a :class:`~flatread.fields.Span`, its cell's characters *start*
+    up to *end*, as Python slices count; the spans are in order, none empty or overlapping, and a stated field (a
+    trailer's group) takes none. Columns may touch (``000000006000000000``), so their places are the struct's, not
+    found in a header: a header, where the file writes one, is the labels, each in its column's place (the table
+    finder's to check, as for any format; :class:`Headerless` for none). A line laid out so is as long as the last
+    span's end with only spaces between its columns, and its row is each span's text stripped of its spaces. Any other
+    line (a title, a trailer, a line cut short) is a row of no cells, which no laid-out row is, beside its text: a
+    finder reads it by that text, and refuses it as the header or a row of the table with ``RaggedRowError``, naming
+    it. *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one
+    not UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order,
+    or a :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay
+    the cells out.
+
+    It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
+    of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
+    """
+
+    #: The engine reads its cells as written: the spaces are stripped here, and nothing else is trimmed.
+    exact: typing.ClassVar[bool] = True
+
+    final_line_ending: bool | None = None
+
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` unless each of *columns* but *table*'s stated ones names a span, in order."""
+        for column in columns:
+            if (column.span is None) != (column.field in table.stated):
+                msg = f"the field {column.field!r} needs a Span, its column's place, and a stated field takes none"
+                raise LayoutError(msg)
+        spans = [column.span for column in columns if column.span is not None]
+        ends = [0, *(span.end for span in spans)]
+        if not spans or any(
+            span.start < end or span.end <= span.start for span, end in zip(spans, ends[:-1], strict=True)
+        ):
+            msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
+            raise LayoutError(msg)
+        spanned = [column.field for column in columns if column.span is not None]
+        if isinstance(table, Headerless) and table.fields is not None and list(table.fields) != spanned:
+            msg = f"the Headerless fields {list(table.fields)} are not the spanned fields {spanned}, as the spans lie"
+            raise LayoutError(msg)
+
+    def grid(self, stream: Stream, read: ReadContext) -> Lines:
+        """Return the file's rows: each line's cells at the spans, or the line as one cell where it is not laid out."""
+        body = stream.read()
+        if not body or body.isspace():
+            msg = "the body is empty"
+            raise EmptyBodyError(msg)
+        if self.final_line_ending is not None:
+            _check_ending(body, final_line_ending=self.final_line_ending)
+        spans = [column.span for column in read.columns.values() if column.span is not None]
+        ends = [0, *(span.end for span in spans)]
+        line = pl.col("line")
+        frame = _lines(body).to_frame("line")
+        laid = frame.select(
+            pl.all_horizontal(
+                line.str.len_chars() == spans[-1].end,
+                *(
+                    line.str.slice(end, span.start - end).str.strip_chars(" ") == ""
+                    for span, end in zip(spans, ends[:-1], strict=True)
+                ),
+            )
+        ).to_series()
+        cells = frame.select(
+            pl.when(laid)
+            .then(line.str.slice(span.start, span.end - span.start).str.strip_chars(" "))
+            .otherwise(pl.lit(None, pl.String))
+            .alias(str(at))
+            for at, span in enumerate(spans)
+        )
+        # A line not laid out holds no cells: no laid-out row's width, whatever the spans' count.
+        widths = pl.select(pl.when(laid).then(len(spans)).otherwise(0).cast(pl.Int64)).to_series()
+        return Lines(cells=cells, widths=widths, raw=frame["line"], numbers=_numbered(frame.height))
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Sheet:
-    """A workbook's sheet (``None``: its one sheet), each cell of the kind the workbook stored, beside its text.
+    """A workbook's sheet, each cell of the kind the workbook stored, beside its text.
+
+    *sheet* names it: its name, its place in the workbook (``0`` the first, 7.x's ``FoundSheet``), the one sheet whose
+    whole name fullmatches a pattern, or ``None``, the workbook's one sheet whatever its name (7.x's ``OneSheet``). A
+    workbook without it (no sheet of the name, none or several matching, too few sheets for the place) raises
+    ``UnknownLayoutError``; a place below 0 raises ``LayoutError`` when built.
+
+    With *every*, a table published a sheet a part (a sheet a year), as 7.x's ``EverySheet`` reads it: every sheet's
+    whole name fullmatches the pattern *sheet*, and each is read in workbook order as a file of its own, by the
+    reader's table finder, shape and cells, the typed parts concatenated, as :class:`Zip`'s *every* reads a zip's
+    members. A group of *sheet* named for a field states that field on its sheet's rows (the year a name writes), and
+    an error inside a sheet names it (``ReadError.member``). A workbook of no sheet, or of one of another name, raises
+    ``UnknownLayoutError``; a part of no rows is an answer, and the reader's rule takes or refuses a table of none, as
+    a whole. *every* with a sheet that is no pattern raises ``LayoutError`` when built.
 
     Its grid is a rectangle of the sheet's cells from row 1, each row numbered as Excel numbers it: a cell is text, a
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
-    :class:`Titled` title matches.
+    :class:`Titled` title matches. *blank_rows* is what an empty row inside the table is, under every finder that
+    reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Trailer`,
+    :class:`Noted`, :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
+    ``"drop"``, a gap no row stands for (Cboe's VXO archive, between two days); ``"keep"``, a row of no values (a table
+    whose rows keep their places, CFTC's Swaps Report), as 7.x's ``_blank_rows`` reads it. Each row keeps its number,
+    so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Cut` and a :class:`Found` drop
+    their empty rows whatever it says.
+
+    fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
+    which calamine cannot open: xlrd reads it, as 7.x's ``BiffSheet`` does, each cell of the kind xlrd reads and its
+    text as fastexcel would write it (an error cell its code, ``#N/A``, as text). One xlrd cannot read raises
+    ``ReadError``.
     """
 
     #: A sheet stores date cells, so a date-and-time or time field may name no ``Format``: it reads them alone.
     moments: typing.ClassVar[bool] = True
-    sheet: str | None = None
+    sheet: str | int | re.Pattern[str] | None = None
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
     #: read as its text's number, strictly (7.x's ``TextNumbersSheet``; with ``cells=[Padded()]``, its ``PaddedSheet``).
     text_numbers: bool = False
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
+    every: bool = False
+    #: The workbook a read sheet by sheet opened once (:meth:`each`), which each of its sheets' parts reads from, and
+    #: the body it opened it from: a part handed any other body opens that one, bounded, as a sheet of its own does.
+    _book: typing.Any = dataclasses.field(default=None, init=False, repr=False, compare=False)
+    _from: bytes | None = dataclasses.field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.blank_rows not in ("refuse", "drop", "keep"):
+            msg = f"a sheet's blank row is refused, dropped or kept, not {self.blank_rows!r}"
+            raise LayoutError(msg)
+        if isinstance(self.sheet, bool) or (isinstance(self.sheet, int) and self.sheet < 0):
+            msg = f"a sheet's place in its workbook counts from 0, not {self.sheet!r}"
+            raise LayoutError(msg)
+        if self.every and not isinstance(self.sheet, re.Pattern):
+            msg = f"a workbook read sheet by sheet names its sheets by a pattern, not {self.sheet!r}"
+            raise LayoutError(msg)
+
+    @property
+    def stated(self) -> frozenset[str]:
+        """The fields *sheet*'s named groups state, read sheet by sheet; none, read as one sheet."""
+        return frozenset(typing.cast("re.Pattern[str]", self.sheet).groupindex) if self.every else frozenset()
+
+    def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
+        """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
+        from flatread.sheets import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
+
+        pattern = typing.cast("re.Pattern[str]", self.sheet)
+        if _biff(body):
+            book = _biff_book(body)
+            names = typing.cast("list[str]", book.sheet_names())  # xlrd's Book, which xlrd does not type
+        else:
+            book = _workbook(body)
+            names = book.sheet_names
+        matched = [match for match in map(pattern.fullmatch, names) if match is not None]
+        if not names or len(matched) != len(names):
+            msg = f"the workbook holds the sheets {names[:5]!r}, not one or more, each matching {pattern.pattern!r}"
+            raise UnknownLayoutError(msg)
+        for match in matched:
+            part = dataclasses.replace(self, sheet=match.string, every=False)
+            object.__setattr__(part, "_book", book)  # opened once, as 7.x's EverySheet opens it, each sheet bounded
+            object.__setattr__(part, "_from", body)
+            yield match, part
+            if isinstance(book, _BoundedXlsx):  # the sheet is read: its text kept for its scans is not needed again
+                book.forget()
+
+    def _shared(self, body: bytes) -> typing.Any:  # noqa: ANN401 (fastexcel's workbook, or xlrd's)
+        """Return the workbook :meth:`each` opened for this part, where *body* is the one it opened; else ``None``."""
+        return self._book if self._book is not None and (body is self._from or body == self._from) else None
+
+    def _name(self, names: Sequence[str]) -> str:
+        """Return the name of the sheet read, of the workbook's sheets *names* in order, or raise for none."""
+        match self.sheet:
+            case None:
+                found, what = list(names), "one"
+            case str():
+                found, what = [name for name in names if name == self.sheet], repr(self.sheet)
+            case int():
+                found, what = list(names[self.sheet : self.sheet + 1]), f"a sheet {self.sheet} (from 0)"
+            case _:
+                found = [name for name in names if self.sheet.fullmatch(name)]
+                what = f"one matching {self.sheet.pattern!r}"
+        if len(found) != 1:
+            msg = f"the workbook holds the sheets {list(names)!r}, not {what}"
+            raise UnknownLayoutError(msg)
+        return found[0]
 
     def typed(self, body: bytes, dtypes: Mapping[str, type[pl.DataType]], null_values: Sequence[str]) -> Table | None:  # noqa: PLR0911 (a None for each doubt)
         """Return the table of a sheet that is its header of *dtypes*' labels and full rows, read typed in one load.
@@ -313,25 +536,27 @@ class Sheet:
         column it loads as its field's kind (``Float64`` a number's, ``Boolean`` a boolean's, ``String`` a text's)
         holds cells of that kind alone, as :meth:`grid`'s kinds would find. ``None`` where the sheet may be anything
         else: another header, a cell right of it, a column of another kind or of mixed kinds, a number not whole in an
-        integer's column (or past 64 bits), any empty cell (a cell the load reads as none though it may hold an error
-        or a word for none), or a row the grid finds empty (each of its cells empty text or spaces); :meth:`grid`'s
-        reading then reads it, and names what is wrong. So is a read with *null_values*: a sheet that writes a word for
-        none writes it among numbers, which the load refuses, so it is the grid's to read from the start. The sheet is
-        bounded first, as every load of it is; its text columns are left to the engine, which blanks them.
+        integer's column (or past 64 bits), a NaN (the load's reading of a text cell ``nan``), any empty cell (a cell
+        the load reads as none though it may hold an error or a word for none), or a row the grid finds empty (each of
+        its cells empty text or spaces); :meth:`grid`'s reading then reads it, and names what is wrong. So is a read
+        with *null_values*: a sheet that writes a word for none writes it among numbers, which the load refuses, so it
+        is the grid's to read from the start. The sheet is bounded first, as every load of it is; its text columns are
+        left to the engine, which blanks them.
         """
-        if null_values:  # a sheet that writes a word for none mixes kinds where it does: the grid's loads read it
+        if null_values or _biff(body):  # a word for none mixes kinds where written; xlrd's grid reads a BIFF3 or 4
             return None
-        from flatread.sheets import _BoundedXlsx, _failed, _loading, _sheet_named, _workbook  # noqa: PLC0415
+        from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
         from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
 
-        workbook = _workbook(body)
-        name = _sheet_named(workbook, self.sheet)
+        workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
+        name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)
         try:
+            # skip_rows=0: fastexcel skips a sheet's leading empty rows by default, which the grid reads as rows 1, 2...
             frame = workbook.load_sheet(
-                name, header_row=0, dtype_coercion="strict", schema_sample_rows=None
+                name, header_row=0, skip_rows=0, dtype_coercion="strict", schema_sample_rows=None
             ).to_polars()
         except BaseException as e:  # a mixed column, or a cell calamine panics on typed: the grid's loads read it
             if not _failed(e):
@@ -348,6 +573,8 @@ class Sheet:
                 column = column.cast(pl.Int64)
             if column.dtype != dtype:  # a column of another kind than its field's: the grid's to refuse or read
                 return None
+            if dtype == pl.Float64 and column.is_nan().any():  # the load reads a text nan so: the grid's to tell
+                return None
             typed.append(column)
         # A row of text cells each of spaces alone, or empty text, is a row the grid finds empty (and refuses).
         if all(dtype == pl.String for dtype in dtypes.values()) and (
@@ -357,15 +584,20 @@ class Sheet:
         return Table(pl.DataFrame(typed), pl.int_range(2, frame.height + 2, eager=True).alias("number"))
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four."""
-        del read
+        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four.
+
+        Each ``Cell`` field's cell is noted on *read*, from the whole sheet, before any finder cuts it: a cell outside
+        the sheet is an empty one.
+        """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
-        from flatread.sheets import _BoundedXlsx, _loading, _sheet_named, _workbook  # noqa: PLC0415
+        from flatread.sheets import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
 
         body = stream.read()
-        workbook = _workbook(body)
-        name = _sheet_named(workbook, self.sheet)
+        if _biff(body):
+            return self._biff_grid(body, read)
+        workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
+        name = self._name(workbook.sheet_names)
         if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
             with _loading(f"the workbook's {name!r} sheet will not load"):
                 workbook.bound(name)
@@ -385,7 +617,7 @@ class Sheet:
                 text = sheet.to_polars()
             floats, bools = (future.result() for future in loading)
         if not text.width:
-            return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height))
+            return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
         names = [str(at) for at in range(text.width)]
         for kind, frame in (("text", text), ("float", floats), ("boolean", bools)):
             if frame.shape != (text.height, len(places)):
@@ -444,14 +676,81 @@ class Sheet:
                 for c in timed
             )
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
-        return Cells(
+        cells = Cells(
             text=text,
             raw=raw.alias("raw"),
             numbers=_numbered(text.height),
             kinds=kinds,
             floats=floats,
             moments=moments,
+            blank_rows=self.blank_rows,
         )
+        return _stating(cells, places, read)
+
+    def _biff_grid(self, body: bytes, read: ReadContext) -> Cells:
+        """Return a BIFF3 or BIFF4 sheet's cells and their kinds, read by xlrd, from its first filled column."""
+        import xlrd  # noqa: PLC0415 (the excel extra)
+
+        from flatread.sheets import _biff_book, _biff_text  # noqa: PLC0415
+
+        book = _biff_book(body) if (shared := self._shared(body)) is None else shared
+        sheet = book.sheet_by_name(self._name(book.sheet_names()))
+        empty = {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}
+        first = next((at for at in range(sheet.ncols) if set(sheet.col_types(at)) - empty), sheet.ncols)
+        places = list(range(first, sheet.ncols))
+        kinds_of = {xlrd.XL_CELL_NUMBER: "number", xlrd.XL_CELL_DATE: "moment", xlrd.XL_CELL_BOOLEAN: "bool"}
+        frames: list[dict[str, list[typing.Any]]] = [{}, {}, {}, {}]
+        for name, at in enumerate(places):
+            text, kinds, floats, moments = (frame.setdefault(str(name), []) for frame in frames)
+            for row, (kind, value) in enumerate(zip(sheet.col_types(at), sheet.col_values(at), strict=True)):
+                cell = _biff_text(book.datemode, kind, value, row, at)
+                held = cell is not None and cell.strip() != ""
+                text.append(cell if held else None)
+                kinds.append(kinds_of.get(kind, "text") if held else None)
+                floats.append(value if held and kind == xlrd.XL_CELL_NUMBER else None)
+                moments.append(
+                    xlrd.xldate_as_datetime(value, book.datemode) if held and kind == xlrd.XL_CELL_DATE else None
+                )
+        text, kinds, floats, moments = (
+            pl.DataFrame(frame, schema=dict.fromkeys(frame, dtype))
+            for frame, dtype in zip(frames, (pl.String, pl.String, pl.Float64, pl.Datetime("us")), strict=True)
+        )
+        if not text.width:
+            return _stating(Cells(text=text, raw=_unraw(sheet.nrows), numbers=_numbered(sheet.nrows)), places, read)
+        raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
+        cells = Cells(
+            text, raw.alias("raw"), _numbered(text.height), kinds, floats, moments, blank_rows=self.blank_rows
+        )
+        return _stating(cells, places, read)
+
+
+def _biff(body: bytes) -> bool:
+    """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open."""
+    from flatread.sheets import _BIFF_BOFS  # noqa: PLC0415 (the excel extra's module)
+
+    return int.from_bytes(body[:2], "little") in _BIFF_BOFS
+
+
+def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
+    """Return a sheet's *grid*, each ``Cell`` field's cell in it noted on *read*: its text, and its kind kept.
+
+    *places* are the grid's columns' places on the sheet (``A`` is 0); a cell past its rows or columns is empty.
+    """
+    for column in read.columns.values():
+        if column.cell is None:
+            continue
+        row, at = column.cell
+        name = str(places.index(at)) if at in places and row <= grid.height else None
+        one = [
+            pl.Series(column.label, [None], dtype)
+            if name is None or frame is None
+            else frame[name].slice(row - 1, 1).alias(column.label)
+            for frame, dtype in zip((grid.text, grid.kinds, grid.floats, grid.moments), _LACKED, strict=True)
+        ]
+        read.stated[column.field] = one[0][0]
+        text, kinds, floats, moments = (series.to_frame() for series in one)
+        read.cells[column.field] = Table(text, pl.Series("number", [row]), kinds, floats, moments)
+    return grid
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -552,15 +851,21 @@ class Pdf:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Sdmx:
-    """An SDMX-ML 1.0 compact data message's data set *data_set*, parsed as it streams: a row per observation.
+    """An SDMX-ML 1.0 compact data message's data set *data_set*, parsed as it streams: a row per observation or series.
 
-    The row's first field is the attribute naming each series (its key); the others are each observation's attributes.
-    A field's attribute is its label as *names* writes it (upper-cased by default: ``series_name`` is ``SERIES_NAME``).
-    *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element names, *prefixes*
-    the format's own beside SDMX-ML 1.0's. The message is read a series at a time, each cleared once read, so a zip's
-    member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each data set after
-    the last, a series holding only its annotations and observations, each observation only its attributes, nothing
-    else between them, and the data set read holding a series. A prefix none binds raises ``LayoutError`` when built.
+    The row's first field is the attribute naming each series (its key). Under *rows* ``"observations"`` (the default)
+    the others are each observation's attributes, a row an observation, each observation holding them alone. Under
+    ``"series"`` a row is a series, as 7.x's ``SdmxSeries`` reads one: the others are its attributes, but for a field
+    marked ``Annotation(type)``, the text of its annotation of that type (SDMX-ML 1.0's ``common:Annotation``, its
+    ``AnnotationType`` then its ``AnnotationText``). Each series carries exactly the struct's attributes, and exactly
+    its annotations in the struct's order (a struct of none, no annotation), and its key is unique within its data set.
+    A field's attribute is its label as *names* writes it (upper-cased by default: ``series_name`` is
+    ``SERIES_NAME``). *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element
+    names, *prefixes* the format's own beside SDMX-ML 1.0's. The message is read a series at a time, each cleared once
+    read, so a zip's member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each
+    data set after the last, a series holding only its annotations and observations, nothing else between them, and
+    the data set read holding a series. A prefix none binds, *rows* of neither kind, or a key read from an annotation
+    raises ``LayoutError`` when built.
     """
 
     data_set: str
@@ -572,10 +877,21 @@ class Sdmx:
     names: Callable[[str], str] = str.upper
     series: str = "Series"
     data_set_id: str = "id"
+    rows: typing.Literal["observations", "series"] = "observations"
 
     def __post_init__(self) -> None:
         for name in (self.root, self.data_set_element, self.observation, self.annotations):
             self._tag(name)
+        if self.rows not in ("observations", "series"):
+            msg = f"an Sdmx reads a row per observation or per series, not {self.rows!r}"
+            raise LayoutError(msg)
+
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a series' key read from an annotation: a series' key is one of its attributes."""
+        del table
+        if columns and columns[0].annotation is not None:
+            msg = f"the field {columns[0].field!r} is the series' key, an attribute, so it takes no Annotation"
+            raise LayoutError(msg)
 
     def _namespaces(self) -> dict[str, str]:
         from flatread.sdmx import _NAMESPACES  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
@@ -591,9 +907,11 @@ class Sdmx:
         return f"{{{namespaces[prefix]}}}{local}"
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the data set's observations: each its series' key and its attributes, under the row's labels."""
+        """Return the data set's observations (each its series' key and its attributes) or series, under the labels."""
         from lxml import etree  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
 
+        if self.rows == "series":
+            return self._series(stream, read)
         namespaces = self._namespaces()
         labels = [column.label for column in read.columns.values()]
         key, *attributes = [self.names(label) for label in labels]
@@ -622,6 +940,33 @@ class Sdmx:
             for column, cells in zip(held[1:], found, strict=True):
                 column.extend(cells)
         return records_of(pl.DataFrame(dict(zip(labels, held, strict=True)), schema=dict.fromkeys(labels, pl.String)))
+
+    def _series(self, stream: Stream, read: ReadContext) -> Cells:
+        """Return the data set's series, each its attributes and its annotations' texts, every series' key once."""
+        columns = list(read.columns.values())
+        labels = [column.label for column in columns]
+        attributes = sorted(self.names(column.label) for column in columns if column.annotation is None)
+        kinds = [column.annotation for column in columns if column.annotation is not None]
+        tags = [self._tag(name) for name in (self.annotations, *_ANNOTATION)]
+        key = self.names(labels[0])
+        held: list[list[str | None]] = [[] for _ in labels]
+        name = read.member or "the body"
+        for series in self._each(stream, name):
+            where = f"the series {series.get(key)!r} of the {self.data_set} data set of {name}"
+            if sorted(series.attrib) != attributes:
+                msg = f"{where} carries {sorted(series.attrib)!r}, not {attributes!r}"
+                raise UnknownLayoutError(msg)
+            if (texts := _annotated(series, kinds, *tags)) is None:
+                msg = f"{where} lacks its annotations {kinds!r}"
+                raise UnknownLayoutError(msg)
+            described = iter(texts)
+            for cells, column in zip(held, columns, strict=True):
+                cells.append(next(described) if column.annotation is not None else series.get(self.names(column.label)))
+        frame = pl.DataFrame(dict(zip(labels, held, strict=True)), schema=dict.fromkeys(labels, pl.String))
+        if len(twice := frame.filter(pl.col(labels[0]).is_duplicated())[labels[0]]):
+            msg = f"the {self.data_set} data set of {name} lists the series {twice[0]!r} twice"
+            raise ReadError(msg)
+        return records_of(frame)
 
     def _each(self, stream: Stream, name: str) -> Iterator[etree._Element]:  # noqa: PLR0912, PLR0915 (one pass checks every part)
         """Yield each series of the data set read, every part of the message checked; each is cleared after."""
@@ -702,20 +1047,65 @@ class Sdmx:
             raise ReadError(msg)
 
 
+#: SDMX-ML 1.0's annotation, and its type's and text's elements, each in the common namespace.
+_ANNOTATION: typing.Final = ("common:Annotation", "common:AnnotationType", "common:AnnotationText")
+
+
+def _annotated(series: etree._Element, kinds: Sequence[str], *tags: str) -> list[str] | None:
+    """Return the texts of *series*' annotations, one of each of *kinds* in order; ``None`` where they are not those.
+
+    *tags* are the series' annotations element's and :data:`_ANNOTATION`'s, as lxml writes them. A series of no
+    annotations element holds none, as one of an empty one does.
+    """
+    from flatread.sdmx import _blank  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
+
+    notes_tag, annotation, kind_tag, text_tag = tags
+    if (notes := series.find(notes_tag)) is None:
+        return None if kinds else []
+    if len(notes) != len(kinds) or not _blank(notes.text):
+        return None
+    texts: list[str] = []
+    for note, kind in zip(notes, kinds, strict=True):
+        parts = list(note)
+        if (
+            note.tag != annotation
+            or [part.tag for part in parts] != [kind_tag, text_tag]
+            or parts[0].text != kind
+            or any(len(part) for part in parts)
+            or not all(_blank(text) for text in (note.text, note.tail, *(part.tail for part in parts)))
+        ):
+            return None
+        texts.append(parts[1].text or "")
+    return texts
+
+
 @dataclasses.dataclass(frozen=True)
 class Derived:
     """A file another reader reads first, its frame then made the row's text cells by *shape*.
 
     *shape* takes the inner reader's frame and that read's context (its trailer's match) and returns a String frame of
-    the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates).
+    the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates). The
+    inner read is :func:`flatread.next.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
     """
 
     inner: Reader[typing.Any]
     shape: Callable[[pl.DataFrame, ReadContext], pl.DataFrame]
 
+    def __post_init__(self) -> None:
+        from flatread.next._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
+
+        if not isinstance(self.inner, Reader):
+            msg = f"Derived reads its file through another reader first, not {self.inner!r}"
+            raise LayoutError(msg)
+        if not callable(self.shape):
+            msg = f"Derived's shape makes the inner reader's frame the row's cells: a callable, not {self.shape!r}"
+            raise LayoutError(msg)
+
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
-        frame, inner = self.inner._read(stream.read())  # noqa: SLF001 (the inner read's context, no output's)
+        from flatread.next._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
+
+        frame, inner = frame_and_context(self.inner, stream.read())
         read.matches.update(inner.matches)
         return records_of(self.shape(frame, inner))
 
@@ -723,8 +1113,20 @@ class Derived:
 # --- Table finders ---
 
 
-def _header_table(grid: Grid) -> Table:
-    """Return *grid*'s table: its first row the header (or the header its format states), every other row a row."""
+def _check_header_rule(header: HeaderRule | None) -> None:
+    """Raise ``LayoutError`` for a finder's *header* rule that is none: it has no ``match()`` and ``check()``."""
+    if header is not None:
+        _check_stage(header, "match", "header rule", HeaderRule, ("check",))
+
+
+def _header_table(
+    grid: Grid, read: ReadContext, *, strip: bool = False, header_rule: HeaderRule | None = None
+) -> Table:
+    """Return *grid*'s table: its first row the header (or the header its format states), every other row a row.
+
+    With *strip*, each header cell is read stripped of its whitespace. A line wider than the header holds its surplus
+    cells in the field *read* names spilled (:func:`_spilled`), whose column *header_rule* finds as it reads the header.
+    """
     if isinstance(grid, Cells) and grid.header is not None:
         return _named(grid, grid.text.columns, list(grid.header))
     if not grid.height:
@@ -740,8 +1142,14 @@ def _header_table(grid: Grid) -> Table:
             )
             raise UnknownLayoutError(msg, row=number)
         width = int(grid.widths[0])
-        header = [cell or "" for cell in grid.cells.row(0)[:width]]
+        if not width:  # a line its format did not lay out (a fixed-width one of another length)
+            number = int(grid.numbers[0])
+            msg = f"row {number} {grid.raw[0][:200]!r} is not laid out as the header"
+            raise RaggedRowError(msg, row=number)
+        header = [(cell or "").strip() if strip else cell or "" for cell in grid.cells.row(0)[:width]]
         rows = grid.slice(1)
+        if read.spilled is not None:
+            rows = _spilled(rows, header, read.columns[read.spilled], header_rule)
         if (wrong := (rows.widths != width).arg_true()).len():
             at = int(wrong[0])
             msg = f"row {rows.numbers[at]} has {rows.widths[at]} fields, not the header's {width}"
@@ -752,7 +1160,7 @@ def _header_table(grid: Grid) -> Table:
     # A sheet's header runs to its last filled cell; a row holding a cell right of it, or none at all, is no row.
     first = grid.text.row(0)
     width = max((at + 1 for at, cell in enumerate(first) if cell is not None), default=0)
-    header = [cell or "" for cell in first[:width]]
+    header = [(cell or "").strip() if strip else cell or "" for cell in first[:width]]
     rows = grid.slice(1)
     past = rows.text.columns[width:]
     beyond = rows.text.select(pl.any_horizontal(pl.col(past).is_not_null())).to_series() if past else None
@@ -761,13 +1169,76 @@ def _header_table(grid: Grid) -> Table:
         msg = f"row {row} holds a cell right of the header's last, column {width}"
         raise RaggedRowError(msg, row=row)
     kept = rows.text.columns[:width]
-    empty = rows.text.select(pl.all_horizontal(pl.col(kept).is_null())).to_series() if kept else None
-    if empty is not None and (at := empty.arg_true()).len():
-        row = int(rows.numbers[int(at[0])])
+    _check_header(header)
+    return _blanks(_named(rows, kept, _unique(header)), grid.blank_rows)
+
+
+def _spilled(rows: Lines, header: Sequence[str], column: Column, header_rule: HeaderRule | None) -> Lines:
+    """Return *rows*, each line wider than *header* holding its surplus cells in *column*, as one text.
+
+    The cells from the header's place of *column* on, one more for each the line is wider, are joined back by the
+    separator they were split at, as 7.x's ``SpilledCsv`` joins them: the file quotes nothing, so a line's cells are
+    its raw text split at it. A line as wide or narrower is as it was, and the header is its rule's to read where no
+    line is wider. *column* is found where the rule finds it: its label or one of its alternatives, each header cell
+    folded by the rule's *heading* where it has one. A wide line under a header with no one such column raises
+    ``UnknownLayoutError``; a grid that holds no separator (a finder's own, built without its format's) ``LayoutError``.
+    """
+    width = len(header)
+    if not (wide := (rows.widths > width).arg_true()).len():
+        return rows
+    heading = getattr(header_rule, "heading", None) or (lambda cell: cell)
+    words = {column.label.partition(_NUL)[0], *column.aliases}
+    places = [place for place, cell in enumerate(header) if heading(cell) in words]
+    if len(places) != 1:
+        row = int(rows.numbers[int(wide[0])])
+        msg = (
+            f"row {row} is wider than the header {list(header)!r}, which has no one {column.label!r} column to spill"
+            " into"
+        )
+        raise UnknownLayoutError(msg, row=row)
+    at = places[0]
+    if rows.separator is None:
+        msg = (
+            "the grid holds no separator to join a wide line's cells back by: a finder of one's own that builds its"
+            " Lines keeps its format's (dataclasses.replace(grid, ...))"
+        )
+        raise LayoutError(msg)
+    cells = pl.col("raw").str.split(rows.separator)
+    surplus = cells.list.len() - width
+    texts = (
+        rows.raw.gather(wide)
+        .to_frame("raw")
+        .select(
+            (
+                cells.list.get(place)
+                if place < at
+                else cells.list.slice(at, surplus + 1).list.join(rows.separator)
+                if place == at
+                else cells.list.get(place - width)  # from the line's end, past its surplus
+            )
+            .replace("", None)
+            .alias(name)
+            for place, name in enumerate(rows.cells.columns[:width])
+        )
+    )
+    joined = rows.cells.select(rows.cells[name].clone().scatter(wide, texts[name]) for name in texts.columns)
+    return dataclasses.replace(rows, cells=joined, widths=rows.widths.clip(upper_bound=width))
+
+
+def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) -> Table:
+    """Return a grid's *table* with its empty rows as *blank_rows* says: refused (naming the first), dropped or kept."""
+    if blank_rows == "keep" or not table.cells.width:
+        return table
+    empty = table.cells.select(pl.all_horizontal(pl.all().is_null())).to_series()
+    if not (at := empty.arg_true()).len():
+        return table
+    if blank_rows == "refuse":
+        row = int(table.numbers[int(at[0])])
         msg = f"row {row} is empty, and a table's rows run to its end"
         raise ReadError(msg, row=row)
-    _check_header(header)
-    return _named(rows, kept, _unique(header))
+    return table.with_frames(
+        [None if f is None else f.filter(~empty) for f in table.frames()], table.numbers.filter(~empty)
+    )
 
 
 def _named(grid: Cells, kept: Sequence[str], labels: Sequence[str]) -> Table:
@@ -812,17 +1283,23 @@ class Header:
     """The table is the grid: its first row the header, every row below it a row.
 
     A line's row is as wide as the header; a sheet's header runs to its last filled cell, and a row of the sheet must
-    hold no cell right of it and some cell under it. The header is the struct's labels in order, unless a *header*
+    hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s
+    *blank_rows*). The header is the struct's labels in order, unless a *header*
     rule reads it (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first
-    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there.
+    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there. With *strip*, each
+    header cell is read stripped of its whitespace (EIA pads some headings), as 7.x's ``_strip`` reads it, whatever
+    reads it after: the struct's labels in order, a rule, or a shape's keys.
     """
 
     header_row: int = 1
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
             raise LayoutError(msg)
@@ -832,7 +1309,8 @@ class Header:
         if 1 < self.header_row > grid.height:
             msg = f"the body has {grid.height} rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(self.header_row - 1)), self.header, read)
+        table = _header_table(grid.slice(self.header_row - 1), read, strip=self.strip, header_rule=self.header)
+        return _matched(table, self.header, read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -848,7 +1326,11 @@ class Preamble:
     label: str | None = None
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+
+    def __post_init__(self) -> None:
+        _check_header_rule(self.header)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table under the first row opening with the header's first label."""
@@ -859,7 +1341,7 @@ class Preamble:
         if found is None or not found.len():
             msg = f"no row opens with the header's first label {label!r}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(int(found[0]))), self.header, read)
+        return _matched(_header_table(grid.slice(int(found[0])), read, header_rule=self.header), self.header, read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -873,7 +1355,11 @@ class Trailer:
 
     pattern: re.Pattern[str]
     vouches: typing.ClassVar[bool] = True
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+
+    def __post_init__(self) -> None:
+        _check_header_rule(self.header)
 
     @property
     def stated(self) -> frozenset[str]:
@@ -888,7 +1374,7 @@ class Trailer:
             raise TruncatedFileError(msg)
         read.matches["trailer"] = match
         read.stated.update({field: match[field] for field in self.stated})
-        table = _matched(_header_table(grid.slice(0, -1)), self.header, read)
+        table = _matched(_header_table(grid.slice(0, -1), read, header_rule=self.header), self.header, read)
         if "count" in self.pattern.groupindex and int(match["count"]) != table.cells.height:
             msg = f"the trailer counts {match['count']} rows, and the body holds {table.cells.height}"
             raise ControlTotalError(msg)
@@ -910,9 +1396,11 @@ class Noted:
     ends: typing.Literal["bare", "undated"] = "bare"
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
             raise LayoutError(msg)
@@ -936,7 +1424,8 @@ class Noted:
             ends = int(below.numbers[end])
             msg = f"row {row} holds a cell past its first column under the table, ending at row {ends}: notes go there"
             raise ReadError(msg, row=row)
-        return _matched(_header_table(grid.slice(self.header_row - 1, self.header_row + end)), self.header, read)
+        table = _header_table(grid.slice(self.header_row - 1, self.header_row + end), read, header_rule=self.header)
+        return _matched(table, self.header, read)
 
     def _ended(self, below: Grid, text: pl.DataFrame) -> pl.Series:
         """Return, for each row below the header, whether it is past the table's end."""
@@ -956,16 +1445,23 @@ class Noted:
 class Headerless:
     """A file of rows alone, no header: each row's cells are *fields*' columns, in order, every row as wide.
 
-    *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states, in the struct's
+    *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states (and no
+    ``Numbered`` one, which no cell holds), in the struct's
     order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
-    the table's last column, and its columns are the sheet's first.
+    the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
+    sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not read,
+    as 7.x's ``header_row`` with no ``_header``); each row keeps its number in the file.
     """
 
     fields: Sequence[str] | None = None
+    skip: int = 0
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
+        if self.skip < 0:
+            msg = f"a headerless table skips no rows or some above it, not {self.skip}"
+            raise LayoutError(msg)
         if self.fields is not None:
             if not self.fields or len(set(self.fields)) != len(self.fields):
                 msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
@@ -973,12 +1469,13 @@ class Headerless:
             object.__setattr__(self, "fields", tuple(self.fields))
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return every row of the grid as a row, its cells under the fields' labels."""
+        """Return every row of the grid below the skipped as a row, its cells under the fields' labels."""
+        grid = grid.slice(self.skip)
         fields = self.fields
         if fields is None:
             fields = [field for field in read.columns if field not in read.stated]
         if stray := [field for field in fields if field not in read.columns]:
-            msg = f"the fields {stray} are no fields of the row"
+            msg = f"the fields {stray} are no fields of the row read from its cells"
             raise LayoutError(msg)
         labels = [read.columns[field].label for field in fields]
         width = len(labels)
@@ -1006,7 +1503,7 @@ class Headerless:
             )
             text = typing.cast("pl.DataFrame", text)
             grid = dataclasses.replace(grid, text=text, kinds=kinds, floats=floats, moments=moments)
-        return _named(grid, [str(at) for at in range(width)], labels)
+        return _blanks(_named(grid, [str(at) for at in range(width)], labels), grid.blank_rows)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1020,6 +1517,7 @@ class Given:
     table: TableFinder = dataclasses.field(default_factory=Header)
 
     def __post_init__(self) -> None:
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
         object.__setattr__(self, "values", dict(self.values))
 
     @property
@@ -1032,9 +1530,24 @@ class Given:
         """Whether the table's own finder vouches for a table of no rows."""
         return self.table.vouches
 
+    @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
+
+    @property
+    def spills(self) -> bool:
+        """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
+        return bool(getattr(self.table, "spills", False))
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
-        if stray := self.values.keys() - read.columns.keys():
+        if stray := self.values.keys() - set(getattr(read.row, "__struct_fields__", read.columns)):
             msg = f"the given fields {sorted(stray)} are no fields of the row"
             raise LayoutError(msg)
         read.stated.update(self.values)
@@ -1056,6 +1569,7 @@ class Beside:
     table: TableFinder = dataclasses.field(default_factory=Header)
 
     def __post_init__(self) -> None:
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
         if self.at is not None:
             if not self.at or any(place < 0 for place in self.at) or len(set(self.at)) != len(self.at):
                 msg = f"a table's columns are distinct places from 0, not {list(self.at)!r}"
@@ -1072,12 +1586,24 @@ class Beside:
         """Whether the table's own finder vouches for a table of no rows."""
         return self.table.vouches
 
+    @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table found in the grid's table columns alone."""
         if isinstance(grid, Lines):
             msg = "a table beside others is a sheet's, whose columns stand apart"
             raise LayoutError(msg)
-        places = list(range(len(read.columns.keys() - self.stated)) if self.at is None else self.at)
+        places = list(
+            range(len(read.columns.keys() - self.stated - read.stated.keys())) if self.at is None else self.at
+        )
         if wanting := [place for place in places if place >= grid.text.width]:
             msg = f"the sheet has {grid.text.width} columns, and the table's column {wanting[0]} is not one of them"
             raise UnknownLayoutError(msg)
@@ -1101,6 +1627,67 @@ class Beside:
 
 
 @dataclasses.dataclass(frozen=True)
+class Sectioned:
+    """A file of several tables one after another (EIA's ``table1.csv``), each opening with its own header line.
+
+    A row opens a table where *pattern* matches at the start of its raw text (a CSV's line, a sheet's cells joined by
+    tabs, as :class:`Titled` reads them); the grid opens with one and holds *count* of them, or raises
+    ``UnknownLayoutError``. Table *at* (from 0) is its rows from its header line to the next table's, in which *table*
+    (:class:`Header` by default) finds the table. Its rows keep their numbers in the file, where 7.x's
+    ``SectionedCsv`` numbered them from the table's own header. Raises ``LayoutError`` when built for a pattern not
+    compiled from ``str``, or an *at* that is no table of *count*.
+    """
+
+    pattern: re.Pattern[str]
+    at: int = 0
+    count: int = 1
+    table: TableFinder = dataclasses.field(default_factory=Header)
+
+    def __post_init__(self) -> None:
+        if not (isinstance(self.pattern, re.Pattern) and isinstance(self.pattern.pattern, str)):
+            msg = f"a table's header line is matched by a regex compiled from str, not {self.pattern!r}"
+            raise LayoutError(msg)
+        if not 0 <= self.at < self.count:
+            msg = f"the file's {self.count} tables have no table {self.at}"
+            raise LayoutError(msg)
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
+
+    @property
+    def stated(self) -> frozenset[str]:
+        """The fields the table's own finder states."""
+        return self.table.stated
+
+    @property
+    def vouches(self) -> bool:
+        """Whether the table's own finder vouches for a table of no rows."""
+        return self.table.vouches
+
+    @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
+
+    @property
+    def spills(self) -> bool:
+        """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
+        return bool(getattr(self.table, "spills", False))
+
+    def find(self, grid: Grid, read: ReadContext) -> Table:
+        """Return the table its finder finds in table *at*'s rows."""
+        starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.match(raw)]
+        if starts[:1] != [0] or len(starts) != self.count:
+            rows = grid.numbers.gather(starts).to_list()
+            msg = f"the body has {len(starts)} tables, at rows {rows}, not {self.count} from its first row"
+            raise UnknownLayoutError(msg)
+        return self.table.find(grid.slice(starts[self.at], (*starts, grid.height)[self.at + 1]), read)
+
+
+@dataclasses.dataclass(frozen=True)
 class Titled:
     """The table sits below title rows, each row's raw text fullmatching its title in *titles*, in order.
 
@@ -1111,9 +1698,11 @@ class Titled:
 
     titles: Sequence[re.Pattern[str]]
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if not self.titles:
             msg = "Titled names no titles: a table below none is Header()"
             raise LayoutError(msg)
@@ -1135,7 +1724,7 @@ class Titled:
                 raise UnknownLayoutError(msg, row=int(grid.numbers[at]))
             read.stated.update({group: match[group] for group in title.groupindex if group != "count"})
             read.matches[f"title {at}"] = match
-        table = _matched(_header_table(grid.slice(len(self.titles))), self.header, read)
+        table = _matched(_header_table(grid.slice(len(self.titles)), read, header_rule=self.header), self.header, read)
         for match in read.matches.values():
             if "count" in match.re.groupindex and int(match["count"]) != table.cells.height:
                 msg = f"a title counts {match['count']} rows, and the body holds {table.cells.height}"
@@ -1176,6 +1765,7 @@ class Cut:
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
             raise LayoutError(msg)
@@ -1373,7 +1963,7 @@ class Found:
             msg = f"the key {self.key!r} is no field read from a column"
             raise LayoutError(msg)
         if self.section_field and self.section_field not in read.columns:
-            msg = f"the section field {self.section_field!r} is no field of the row"
+            msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
             raise LayoutError(msg)
         columns = [c for c in read.columns.values() if c.field not in read.stated and c.field != self.section_field]
         words = [
@@ -1474,43 +2064,6 @@ def _laid_empty(read: ReadContext) -> Table:
 # --- Shapes ---
 
 
-@dataclasses.dataclass(frozen=True)
-class Numbered:
-    """A field no cell holds, each row's place in the table (from *start*), set beside the table's own columns.
-
-    The column takes the field's place among the struct's columns, so the table's columns stay in the struct's order.
-    """
-
-    field: str
-    start: int = 1
-
-    def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* with the field's column of row places."""
-        labels = [column.label for column in columns if column.field not in read.stated]
-        named = [column for column in columns if column.field == self.field]
-        if not named:
-            msg = f"the numbered field {self.field!r} is no field of the row"
-            raise LayoutError(msg)
-        label = named[0].label
-        if label in table.cells.columns:
-            msg = f"the numbered field {self.field!r} is a column of the table too: {label!r}"
-            raise LayoutError(msg)
-        height = table.cells.height
-        places = pl.int_range(self.start, self.start + height, dtype=pl.Int64, eager=True)
-        given = (
-            places.cast(pl.String),
-            pl.repeat("number", height, dtype=pl.String, eager=True),
-            places.cast(pl.Float64),
-            pl.repeat(None, height, dtype=pl.Datetime("us"), eager=True),
-        )
-        order = [name for name in labels if name in {*table.cells.columns, label}]
-        frames = [
-            None if frame is None else frame.with_columns(column.alias(label)).select(order)
-            for frame, column in zip(table.frames(), given, strict=True)
-        ]
-        return table.with_frames(frames, table.numbers)
-
-
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Long:
     """A wide table read long: a row per cell under a key's header, the struct's last fields its keys and value.
@@ -1523,11 +2076,12 @@ class Long:
     value each take the text of the group named for it (an empty one no text, where the field admits none). A heading
     with no text heads a spacer, a column holding nothing, where *spacers* is set; no two headings give one key, and
     none is written twice, unless *repeats*: then a key field no group names is its heading's place among the keys,
-    from 1. An empty value cell is a row whose value is ``None`` (*empty_cells* ``"keep"``), or no row (``"drop"``).
-    Rows come record by record, a record's keys in header order, or key by key (*by_key*: a series' rows together,
-    in the table's order); a table of a header and no rows is refused where
-    *needs_rows* is set, though the reader takes a table of none (one of rows with no value is still an answer). A
-    sheet's cells keep their kinds.
+    from 1. An empty value cell, blank or one of the reader's words for no value, is a row whose value is ``None``
+    (*empty_cells* ``"keep"``), or no row (``"drop"``). Rows come record by record, a record's keys in header order,
+    or key by key (*by_key*: a series' rows together, in the table's order); a table of a header and no rows is
+    refused where *needs_rows* is set, though the reader takes a table of none (one of rows with no value is still an
+    answer). A sheet's cells keep their kinds. A ``Numbered`` field, which no cell holds, is no record field, key or
+    value, wherever it stands: each long row takes the number of the row it is read from.
     """
 
     keys: re.Pattern[str]
@@ -1609,6 +2163,7 @@ class Long:
             texts=texts,
             keys=key_columns,
             value=value_column,
+            nulls=read.null_values,
         )
 
     def _record_places(
@@ -1663,8 +2218,12 @@ class Long:
         texts: Sequence[tuple[str | None, ...]],
         keys: Sequence[Column],
         value: Column,
+        nulls: Collection[str],
     ) -> Table:
-        """Return *table*'s cells under the *keyed* columns read long, a row per cell, record by record."""
+        """Return *table*'s cells under the *keyed* columns read long, a row per cell, record by record.
+
+        A value cell blank or one of *nulls*, the reader's words for no value, is empty.
+        """
         by_label = {label: name for name, label in record} | dict(besides)
         index = [by_label[column.label] for column in fields if column.label in by_label]
         lacked = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
@@ -1710,8 +2269,9 @@ class Long:
         if frames[1] is not None:  # a key is text, whatever kind its column's cells are
             frames[1] = frames[1].with_columns(pl.lit("text").alias(key.label) for key in keys)
         keep = pl.repeat(True, cells.height, dtype=pl.Boolean, eager=True)  # noqa: FBT003 (a mask's value)
-        if self.empty_cells == "drop":
-            keep = cells[value.label].str.strip_chars().fill_null("") != ""
+        if self.empty_cells == "drop":  # a word for no value as written, as Cut reads one
+            text = cells[value.label]
+            keep = (text.str.strip_chars().fill_null("") != "") & ~text.is_in(list(nulls))
         numbers = table.numbers.gather(cells.filter(keep)["_row"]) if keyed else table.numbers.clear()
         table = dataclasses.replace(table, written=frozenset(key.label for key in keys))
         frames = [None if f is None else f.filter(keep).drop("_row", strict=False) for f in frames]
@@ -1735,6 +2295,14 @@ class Observations:
     period: str = "time_period"
     value: str = "obs_value"
     status: str = "obs_status"
+
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""
+        del table
+        labels = {column.label for column in columns}
+        if missing := [name for name in (self.period, self.value, self.status) if name not in labels]:
+            msg = f"Observations reads the columns {missing}, which no field of the row labels"
+            raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* checked, each value under another status no value."""

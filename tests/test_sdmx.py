@@ -239,19 +239,20 @@ def test_a_series_the_observations_cannot_read_raises(body: bytes, message: str)
         _ObsOf(_Obs, "D").frame(body)
 
 
-@pytest.mark.parametrize(
-    "note",
-    [
-        b"",
-        _NOTE.replace(b"Title", b"Other") % b"T",
-        _NOTE % b"T<x:b/>",
-        _NOTE.replace(b"</common:Annotation>", b"</common:Annotation>stray") % b"T",
-        (_NOTE % b"T").replace(b"</x:Annotations>", b"<common:Annotation/></x:Annotations>"),
-        (_NOTE % b"T")
-        .replace(b"<common:Annotation>", b"<x:Annotation>")
-        .replace(b"</common:Annotation>", b"</x:Annotation>"),
-    ],
-)
+#: A series' annotations other than exactly its one ``Title`` (``flatread.next``'s series read too).
+_UNANNOTATED = [
+    b"",
+    _NOTE.replace(b"Title", b"Other") % b"T",
+    _NOTE % b"T<x:b/>",
+    _NOTE.replace(b"</common:Annotation>", b"</common:Annotation>stray") % b"T",
+    (_NOTE % b"T").replace(b"</x:Annotations>", b"<common:Annotation/></x:Annotations>"),
+    (_NOTE % b"T")
+    .replace(b"<common:Annotation>", b"<x:Annotation>")
+    .replace(b"</common:Annotation>", b"</x:Annotation>"),
+]
+
+
+@pytest.mark.parametrize("note", _UNANNOTATED)
 def test_a_series_without_exactly_its_annotations_raises(note: bytes) -> None:
     with pytest.raises(ReadError, match=r"^the series 'S1' of the D data set of the body lacks its annotations"):
         _SeriesOf(_Series, "D").frame(_message(_one(b"S1", b"", note=note)))
@@ -286,48 +287,47 @@ def test_a_format_whose_names_or_struct_do_not_fit_raises() -> None:
 
 
 _GOOD = _one(b"S1", _TWO)
+#: Each message that is not its format's, and how its refusal reads (``flatread.next``'s series read too).
+_NOT_ITS_FORMAT = [
+    (_message(_GOOD).replace(b"MessageGroup", b"Other"), r"^the root of the body is <\{.*\}Other>, not <"),
+    (_message(_GOOD)[:-20], r"^the body is not well-formed XML"),
+    (_message(_GOOD).replace(b'id="D"', b'id="E"'), r"^the body holds no D data set; it holds \['E'\]$"),
+    (_message(), r"^the D data set of the body holds no series$"),
+    (
+        _message().replace(b"<x:DataSet", _GOOD + b"<x:DataSet").replace(b'xmlns:k="urn:k"', b""),
+        r"of the body sits outside any <\{urn:x\}DataSet>$",
+    ),
+    (
+        _message(b"<x:note/>", _GOOD),
+        r"^in the D data set, the body holds <\{urn:x\}note> where a series should be$",
+    ),
+    (_message(_GOOD, b"text", _GOOD), r"^in the D data set, the body holds 'text' where a series should be$"),
+    (_message(b"text", _GOOD), r"^in the D data set, the body holds 'text' where a series should be$"),
+    (_message(_GOOD, b"<x:note/>"), r"^in the D data set, the body holds other than series$"),
+    (_message(_GOOD, _GOOD), r"^the D data set of the body lists the series 'S1' twice$"),
+    (
+        _message(_GOOD).replace(b"</x:DataSet>", b'</x:DataSet><x:note/><x:DataSet id="E"/>'),
+        r"^the body holds a data set somewhere other than after the last, in its root$",
+    ),
+    (
+        _message(_GOOD).replace(b"</x:DataSet>", b"</x:DataSet>text"),
+        r"^the body holds other than data sets after its last$",
+    ),
+    (
+        _message(_GOOD).replace(b"</x:DataSet>", b"</x:DataSet><x:note/>"),
+        r"^the body holds other than data sets after its last$",
+    ),
+    (
+        _message()
+        .replace(b'<x:DataSet id="D" xmlns:k="urn:k">', b'<x:a><x:DataSet id="D" xmlns:k="urn:k">')
+        .replace(b"</x:DataSet>", b"</x:DataSet></x:a>"),
+        r"^the body holds a data set somewhere other than after the last, in its root$",
+    ),
+    (_message(_GOOD.replace(b' FREQ="M"', b"")), r"carries \['SERIES_NAME'\], not \['FREQ', 'SERIES_NAME'\]$"),
+]
 
 
-@pytest.mark.parametrize(
-    ("body", "message"),
-    [
-        (_message(_GOOD).replace(b"MessageGroup", b"Other"), r"^the root of the body is <\{.*\}Other>, not <"),
-        (_message(_GOOD)[:-20], r"^the body is not well-formed XML"),
-        (_message(_GOOD).replace(b'id="D"', b'id="E"'), r"^the body holds no D data set; it holds \['E'\]$"),
-        (_message(), r"^the D data set of the body holds no series$"),
-        (
-            _message().replace(b"<x:DataSet", _GOOD + b"<x:DataSet").replace(b'xmlns:k="urn:k"', b""),
-            r"of the body sits outside any <\{urn:x\}DataSet>$",
-        ),
-        (
-            _message(b"<x:note/>", _GOOD),
-            r"^in the D data set, the body holds <\{urn:x\}note> where a series should be$",
-        ),
-        (_message(_GOOD, b"text", _GOOD), r"^in the D data set, the body holds 'text' where a series should be$"),
-        (_message(b"text", _GOOD), r"^in the D data set, the body holds 'text' where a series should be$"),
-        (_message(_GOOD, b"<x:note/>"), r"^in the D data set, the body holds other than series$"),
-        (_message(_GOOD, _GOOD), r"^the D data set of the body lists the series 'S1' twice$"),
-        (
-            _message(_GOOD).replace(b"</x:DataSet>", b'</x:DataSet><x:note/><x:DataSet id="E"/>'),
-            r"^the body holds a data set somewhere other than after the last, in its root$",
-        ),
-        (
-            _message(_GOOD).replace(b"</x:DataSet>", b"</x:DataSet>text"),
-            r"^the body holds other than data sets after its last$",
-        ),
-        (
-            _message(_GOOD).replace(b"</x:DataSet>", b"</x:DataSet><x:note/>"),
-            r"^the body holds other than data sets after its last$",
-        ),
-        (
-            _message()
-            .replace(b'<x:DataSet id="D" xmlns:k="urn:k">', b'<x:a><x:DataSet id="D" xmlns:k="urn:k">')
-            .replace(b"</x:DataSet>", b"</x:DataSet></x:a>"),
-            r"^the body holds a data set somewhere other than after the last, in its root$",
-        ),
-        (_message(_GOOD.replace(b' FREQ="M"', b"")), r"carries \['SERIES_NAME'\], not \['FREQ', 'SERIES_NAME'\]$"),
-    ],
-)
+@pytest.mark.parametrize(("body", "message"), _NOT_ITS_FORMAT)
 def test_a_message_that_is_not_its_format_s_raises(body: bytes, message: str) -> None:
     with pytest.raises(ReadError, match=message):
         _SeriesOf(_Series, "D").frame(body)

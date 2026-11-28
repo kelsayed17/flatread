@@ -14,6 +14,7 @@ kind (text, a number, a boolean, a moment) its format knows, with its native val
 
 import contextlib
 import dataclasses
+import inspect
 import re
 import typing
 from collections.abc import Collection, Mapping, Sequence
@@ -21,6 +22,7 @@ from collections.abc import Collection, Mapping, Sequence
 import polars as pl
 
 from flatread.core import Column
+from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
     from flatread.next._stages import Layout
@@ -29,14 +31,14 @@ if typing.TYPE_CHECKING:
 __all__ = [
     "Cells",
     "Cleaner",
-    "Format",
     "Grid",
     "HeaderRule",
     "Kind",
     "Lines",
+    "Parser",
     "ReadContext",
     "Records",
-    "Shape",
+    "Shaper",
     "Source",
     "Stream",
     "Table",
@@ -62,12 +64,16 @@ class Lines:
     *cells* is a String frame, its columns ``0``, ``1``, ... and a row narrower than the widest padded with nulls;
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
     *numbers* each row's number in the file, which an error names it by. A blank line is a row of one empty cell.
+    *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
+    otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field: a finder
+    of one's own that builds a grid of its lines keeps its format's (``dataclasses.replace(grid, ...)``).
     """
 
     cells: pl.DataFrame
     widths: pl.Series
     raw: pl.Series
     numbers: pl.Series
+    separator: str | None = None
 
     @property
     def height(self) -> int:
@@ -77,7 +83,8 @@ class Lines:
     def slice(self, start: int, end: int | None = None) -> Lines:
         """Return the rows from *start* up to *end* (Python's slice, the last row ``-1``)."""
         at, length = _span(self.height, start, end)
-        return Lines(
+        return dataclasses.replace(
+            self,
             cells=self.cells.slice(at, length),
             widths=self.widths.slice(at, length),
             raw=self.raw.slice(at, length),
@@ -94,7 +101,9 @@ class Cells:
     document's records); *floats* a number cell's value and *moments* a moment cell's, null elsewhere. *raw* is each
     row's text, its cells joined by tabs up to its last filled one (what a title matches), *numbers* each row's number
     in the file. A format that knows its table's labels (a document's records, an SDMX message's attributes) names
-    them as *header*: then every row is a row.
+    them as *header*: then every row is a row. *blank_rows* is what an empty row inside a table is, which a finder
+    that reads a table's rows to its end holds it to: ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of
+    no values (``Sheet(blank_rows=...)``).
     """
 
     text: pl.DataFrame
@@ -104,6 +113,7 @@ class Cells:
     floats: pl.DataFrame | None = None
     moments: pl.DataFrame | None = None
     header: Sequence[str] | None = None
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
     @property
     def height(self) -> int:
@@ -164,17 +174,24 @@ class ReadContext:
     """What one read of one body has learned so far, for the stages after the one that learned it.
 
     A reader makes one per read, so a stage never keeps a read's state on itself and one reader serves every thread.
-    *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field; *matches* the
-    regex matches a stage found (``matches["trailer"]``); *member* the name of the zip member opened, if one was.
-    *columns* are the row struct's columns, by field, and *row* the struct: a format with no header (a document's
-    records, an SDMX message's attributes) lays its cells out by them. *required* are the fields that hold a value on
-    every row (none admits ``None`` or has a default), whose column every header names; *null_values* the reader's words
-    for no value, which a stage that tells an empty cell (a grid's cut) reads as one; *empty* whether a table of no
-    rows is an answer, as the reader was built.
+    *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field; *cells* the
+    stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind kept, typed as a cell
+    of its column would be. *matches* holds the regex matches a stage found (``matches["trailer"]``); *member* the name
+    of the zip member opened, if one was.
+    *columns* are the row struct's columns its cells hold, by field, and *row* the struct: a format with no header (a
+    document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell,
+    nor does one a stage states for every row as the reader was built to (a finder's groups, a given value, a part's
+    name's), so neither is one of them: the engine fills it, and every stage reads the struct as if it lacked the
+    field. *required* are the fields of *columns* that hold a value on every row (none admits ``None`` or has a
+    default), whose column every header names; *null_values* the reader's words for no value, which a stage that
+    tells an empty cell (a grid's cut) reads as one; *empty* whether a table of no rows is an answer, as the reader was
+    built; *spilled* the field marked ``Spilled()``, if one is, whose column holds the surplus cells of a line wider
+    than its header.
     """
 
     body: bytes
     stated: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    cells: dict[str, Table] = dataclasses.field(default_factory=dict)
     matches: dict[str, re.Match[str]] = dataclasses.field(default_factory=dict)
     member: str | None = None
     columns: Mapping[str, Column] = dataclasses.field(default_factory=dict)
@@ -182,6 +199,7 @@ class ReadContext:
     required: frozenset[str] = frozenset()
     null_values: frozenset[str] = frozenset()
     empty: bool = False
+    spilled: str | None = None
 
 
 class Source(typing.Protocol):
@@ -192,8 +210,8 @@ class Source(typing.Protocol):
         ...
 
 
-class Format(typing.Protocol):
-    """Reads a file into its grid."""
+class Parser(typing.Protocol):
+    """Reads a file into its grid: a format (``Csv``, ``Sheet``), what a reader's *format* takes."""
 
     def grid(self, stream: Stream, read: ReadContext) -> Grid:
         """Return the file's rows, read from *stream*, or raise ``ReadError``."""
@@ -211,7 +229,12 @@ class Records(typing.Protocol):
 
 
 class TableFinder(typing.Protocol):
-    """Finds a file's table in its grid: where its header is, where its rows start and end, what it states."""
+    """Finds a file's table in its grid: where its header is, where its rows start and end, what it states.
+
+    A finder that joins a line wider than its header back into the field ``read.spilled`` names (a ``Spilled`` one),
+    as the built-in finders that cut a table below its header line do, sets ``spills`` true: a reader of a spilled
+    field refuses any other when it is built.
+    """
 
     @property
     def stated(self) -> frozenset[str]:
@@ -246,11 +269,17 @@ class HeaderRule(typing.Protocol):
         ...
 
 
-class Shape(typing.Protocol):
-    """Reshapes a table into its row struct's columns (a wide table read long)."""
+class Shaper(typing.Protocol):
+    """Reshapes a table into its row struct's columns (a wide table read long), what a reader's *shape* takes."""
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* as the struct's *columns*' labels, or raise ``ReadError``."""
+        """Return *table* as the struct's *columns*' labels, or raise ``ReadError``.
+
+        A shape that reads the struct's columns by name may also define ``check(columns, table)``, as a format may,
+        which the reader calls when it is built to raise ``LayoutError`` for a struct it could never read.
+
+        *columns* are the struct's columns its cells hold, in order: a ``Numbered`` field's is none of them.
+        """
         ...
 
 
@@ -260,3 +289,24 @@ class Cleaner(typing.Protocol):
     def clean(self, cells: pl.Series, column: Column) -> pl.Series:
         """Return *column*'s *cells* cleaned, or raise ``ReadError`` naming the cell."""
         ...
+
+
+def _check_stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:
+    """Raise ``LayoutError`` for *stage*, given as a *what*, that is none: it has no *method* of its own to call.
+
+    A stage's class given for the stage (``Csv`` for ``Csv()``) is none, as is a class that leaves the *protocol*'s own
+    stub as its *method*; a class whose *method* is a static or class method is a stage of its own. A stage lacking one
+    of *attributes* (a table finder's ``stated`` and ``vouches``) is none either.
+    """
+    if not callable(getattr(stage, method, None)):
+        msg = f"{stage!r} is no {what}: it has no {method}()"
+        raise LayoutError(msg)
+    if isinstance(stage, type) and inspect.isfunction(inspect.getattr_static(stage, method)):
+        msg = f"{stage.__name__} is a {what}'s class, not a {what}: a reader takes {stage.__name__}(...)"
+        raise LayoutError(msg)
+    if getattr(type(stage), method, None) is getattr(protocol, method, None):
+        msg = f"{stage!r} is no {what}: its {method}() is the {protocol.__name__} protocol's, which reads nothing"
+        raise LayoutError(msg)
+    if lacked := [name for name in attributes if not hasattr(stage, name)]:
+        msg = f"{stage!r} is no {what}: it has no {lacked[0]}"
+        raise LayoutError(msg)

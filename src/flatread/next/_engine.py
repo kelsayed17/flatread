@@ -12,9 +12,10 @@ text without a word.
 
 import datetime as dt
 import inspect
+import math
 import types
 import typing
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 import msgspec
 import polars as pl
@@ -26,6 +27,7 @@ from flatread.core import (
     _MOMENTS,
     _NUL,
     Column,
+    _address,
     _bare,
     _check_markers,
     _flagged,
@@ -34,12 +36,30 @@ from flatread.core import (
     _literal,
     _marker,
     _moment,
+    _parts,
     _scalar_type,
+    _second,
     _temporal,
     _typed,
 )
-from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import AsWritten, Cell, Flag, Format, Joined, Label, Shape, Span
+from flatread.errors import LayoutError, ReadError, UnknownLayoutError
+from flatread.fields import (
+    Annotation,
+    AsWritten,
+    Carried,
+    Cell,
+    Flag,
+    Format,
+    Joined,
+    Label,
+    Link,
+    NonFinite,
+    Numbered,
+    NumberText,
+    Shape,
+    Span,
+    Spilled,
+)
 from flatread.next._model import Cleaner, ReadContext, Table
 
 __all__ = ["Engine"]
@@ -59,19 +79,18 @@ class Engine[RowT: msgspec.Struct]:
 
     *null_values* are the file's words for no value; a field marked ``AsWritten()`` keeps its text exactly as the
     file writes it, whitespace included, and a cell its format stored as a number, a boolean or a moment as its
-    text; *rows_required* is whether a table of no rows is refused.
+    text. A table of no rows is the reader's to refuse or take.
     *exact* is whether the format writes each cell exactly as its value (a CSV's, as 7.x's ``CsvFile`` reads it): a
     number cell padded with whitespace (`` 5``) is refused, not trimmed, and a text cell of spaces is that text, not
     no value; a :class:`~flatread.next.Padded` cleaner strips them first. In every format a float cell whose digits
     are not all zero but which reads as ``0.0`` (``1e-400``, an underflow) is refused.
     """
 
-    def __init__(  # noqa: PLR0913 (a field's rules each format sets)
+    def __init__(
         self,
         row: type[RowT],
         *,
         null_values: Collection[str] = (),
-        rows_required: bool = True,
         exact: bool = False,
         moments: bool = False,
         text_numbers: bool = False,
@@ -81,14 +100,31 @@ class Engine[RowT: msgspec.Struct]:
             raise LayoutError(msg)
         self.row = row
         fields = msgspec.structs.fields(row)
+        own = [_column(field, moments=moments) for field in fields]
+        #: The fields marked ``Numbered()``, which no cell holds: each row's number, as its marker counts it.
+        self.numbered: dict[str, Numbered] = {
+            field.name: marker for field in fields if (marker := _marker(_metadata(field.type), Numbered)) is not None
+        }
         # A label two fields share is two columns, by place (a header writes ``%`` twice): the later ones are named
-        # as a finder names a repeated heading's later columns, by the label, a NUL and their count.
+        # as a finder names a repeated heading's later columns, by the label, a NUL and their count. A numbered field
+        # is no column, so it shares no label.
         seen: dict[str, int] = {}
+        #: Each field's column; a ``Joined`` field's is two, its own and its second's, each read as text.
         self.columns = []
-        for field in fields:
-            column = _column(row, field, moments=moments)
+        for column in (part for field in own for part in _parts(field)):
+            if column.field in self.numbered:
+                self.columns.append(column)
+                continue
             seen[column.label] = count = seen.get(column.label, -1) + 1
             self.columns.append(column._replace(label=f"{column.label}{_NUL}{count}") if count else column)
+        #: The columns a file's cells hold: every field's but a numbered one's, which the engine fills itself.
+        self.held = [column for column in self.columns if column.field not in self.numbered]
+        laid = {column.field: column.label for column in self.columns}
+        # Each field's own column, under its label as laid out; a Joined one's two cells are joined into its value.
+        self._own = [column._replace(label=laid[column.field]) for column in own]
+        self._joined = [column for column in self._own if column.joined is not None]
+        #: The columns read as their cells' text, whatever a sheet stored: each ``Joined`` field's two.
+        self.texts = frozenset(name for column in self._joined for name in (column.field, _second(column.field)))
         self.fields = [field.name for field in fields]
         self.labels = [column.label for column in self.columns]
         self._null_values = list(null_values)
@@ -96,7 +132,31 @@ class Engine[RowT: msgspec.Struct]:
         self.as_written = frozenset(
             field.name for field in fields if any(isinstance(meta, AsWritten) for meta in _metadata(field.type))
         )
-        self._rows_required = rows_required
+        #: The float fields marked ``NonFinite()``: NaN and the infinities are values there, refused everywhere else.
+        self.non_finite = frozenset(
+            field.name for field in fields if any(isinstance(meta, NonFinite) for meta in _metadata(field.type))
+        )
+        _check_words(fields, null_values)
+        #: The ``NonFinite`` fields that name the file's words for them: each NaN or infinity is written so, or refused.
+        self.non_finite_words = {
+            field.name: marker
+            for field in fields
+            if (marker := _marker(_metadata(field.type), NonFinite)) is not None and marker != NonFinite()
+        }
+        #: The number fields marked ``NumberText()``: a sheet's text cell there is its text's number.
+        self.number_text = frozenset(
+            field.name for field in fields if any(isinstance(meta, NumberText) for meta in _metadata(field.type))
+        )
+        #: The fields marked ``Carried()``: an empty cell is the one above it, once cleaned, before it is typed.
+        self.carried = frozenset(
+            field.name for field in fields if any(isinstance(meta, Carried) for meta in _metadata(field.type))
+        )
+        spilled = [field.name for field in fields if _marker(_metadata(field.type), Spilled) is not None]
+        if len(spilled) > 1:
+            msg = f"the fields {spilled} are Spilled, and a wide row's surplus cells spill into one field"
+            raise LayoutError(msg)
+        #: The field marked ``Spilled()``, if one is: a line wider than its header holds its surplus cells there.
+        self.spilled = spilled[0] if spilled else None
         self._exact = exact
         self._text_numbers = text_numbers
         self._defaults = {
@@ -109,17 +169,27 @@ class Engine[RowT: msgspec.Struct]:
             for field in fields
             if types.NoneType not in typing.get_args(_bare(field.type)) and field.name not in self._defaults
         ]
-        #: The fields that hold a value on every row: none admits ``None`` or has a default.
-        self.required = frozenset(self._required)
+        #: The fields that hold a value on every row: none admits ``None`` or has a default (a ``Joined`` one's two).
+        seconds = {_second(column.field) for column in self._joined if column.field in self._required}
+        self.required = frozenset(self._required) | seconds
         self._metas = {field.name: _metas(field.type) for field in fields}
+        _check_metas(own, self._metas)
         self.dtypes = {
-            column.field: _DTYPES.get(column.scalar) or _temporal(column.scalar, column.written)
-            for column in self.columns
+            column.field: _DTYPES.get(column.scalar) or _temporal(column.scalar, column.written) for column in self._own
         }
 
-    def frame(self, table: Table, read: ReadContext, cleaners: Sequence[Cleaner] = ()) -> pl.DataFrame:
-        """Return *table* typed as the row's fields, with what *read* states on every row, checked; or raise."""
-        expected = [column.label for column in self.columns if column.field not in read.stated]
+    def frame(
+        self, table: Table, read: ReadContext, cleaners: Sequence[Cleaner] = (), found: pl.Series | None = None
+    ) -> pl.DataFrame:
+        """Return *table* typed as the row's fields, with what *read* states on every row, checked; or raise.
+
+        *found* is the numbers of the table's rows as its finder found them, before a shape: a ``Numbered(of="table")``
+        field is each row's place there (the table's own rows, where none is given).
+        """
+        if stated := sorted(self.numbered.keys() & read.stated.keys()):  # a finder's group, a part's name
+            msg = f"the fields {stated} are Numbered, so no stage states them: they are each row's number"
+            raise LayoutError(msg)
+        expected = [column.label for column in self.held if column.field not in read.stated]
         if table.cells.columns != expected:
             msg = f"the header {[_shown(c) for c in table.cells.columns]} is not {[_shown(c) for c in expected]}"
             raise UnknownLayoutError(msg)
@@ -127,22 +197,27 @@ class Engine[RowT: msgspec.Struct]:
         # A column a format read typed (a CSV's numbers, by polars' parser) is its values.
         fused = {
             column.field: table.cells[column.label].alias(column.field)
-            for column in self.columns
+            for column in self.held
             if column.label in table.cells.columns and table.cells.schema[column.label] != pl.String
         }
         if table.kinds is None and not cleaners:
             fused |= self._fused(table, fused)
         typed = []
         for column in self.columns:
-            if column.field in fused:
+            if (marker := self.numbered.get(column.field)) is not None:  # no cell's, whatever its label
+                typed.append(_numbered(marker, numbers, numbers if found is None else found).alias(column.field))
+            elif column.field in fused:
                 typed.append(fused[column.field])
             elif column.label in table.cells.columns:
                 typed.append(self._typed(column, table, cleaners, numbers))
-            else:  # a field the file states once, for every row (a trailer's stamp)
-                text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                value = self._from_text(column, self._blanked(column, text, cleaners), 1)
+            else:  # a field the file states once, for every row (a trailer's stamp, a sheet's Cell)
+                if (cell := read.cells.get(column.field)) is not None:  # typed by its kind, as its column's cell
+                    value = self._typed(column, cell, cleaners, cell.numbers)
+                else:
+                    text = pl.Series(column.label, [read.stated[column.field]], pl.String)
+                    value = self._from_text(column, self._blanked(column, text, cleaners), 1)
                 typed.append(value.new_from_index(0, table.cells.height))
-        frame = pl.DataFrame(typed)
+        frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
 
     def rows(self, frame: pl.DataFrame) -> list[RowT]:
@@ -151,21 +226,45 @@ class Engine[RowT: msgspec.Struct]:
 
     # --- typing ---
 
+    def _join(self, frame: pl.DataFrame, numbers: pl.Series) -> pl.DataFrame:
+        """Return *frame* with each ``Joined`` field's two text cells joined and read as one by its Format.
+
+        Raises ``ReadError`` for a row holding one of the two cells and not the other.
+        """
+        for column in self._joined:
+            assert column.joined is not None  # noqa: S101 (a Joined field's)
+            assert column.written is not None  # noqa: S101 (_check_markers refuses a Joined field of no Format)
+            first, second = frame[column.field], frame[_second(column.field)]
+            if (found := _found(first.is_null() != second.is_null(), numbers)) is not None:
+                label, row = _shown(column.label), found[1]
+                msg = (
+                    f"row {row} holds one of the {label!r} and {column.joined.label!r} cells, which write one value"
+                    " together: both hold it, or neither"
+                )
+                raise ReadError(msg, row=row, label=label)
+            text = pl.select(pl.concat_str(first, second, separator=column.joined.separator)).to_series()
+            value = _moment(
+                text.alias(_shown(column.label)), _temporal(column.scalar, column.written), column.written, numbers
+            )
+            frame = frame.with_columns(value.alias(column.field)).drop(second.name)
+        return frame
+
     def _fused(self, table: Table, done: Collection[str] = ()) -> dict[str, pl.Series]:
         """Return the text table's plain columns (text, numbers, booleans) typed natively, by field.
 
         ``_native.type_plain`` types each in one pass by the rules :meth:`_typed` reads a column by
         (``rust/typing.rs``); a column a cell of which is not its type is left out, for :meth:`_typed` to raise on,
-        naming the cell. A column of *done*'s fields a format has typed already.
+        naming the cell. A column of *done*'s fields a format has typed already; a carried one is filled first.
         """
         plain = [
             column
-            for column in self.columns
+            for column in self.held
             if column.label in table.cells.columns
             and column.written is None
             and column.flag is None
             and column.scalar in _SCALARS
             and column.field not in done
+            and column.field not in self.carried
         ]
         if not plain:
             return {}
@@ -177,7 +276,18 @@ class Engine[RowT: msgspec.Struct]:
             self._exact,
         )
         typed = pl.DataFrame(stream)
-        return {column.field: typed[column.field] for column in plain if column.field not in refused}
+        # A NaN or an infinity a NonFinite field's words do not write is refused too, for _typed to name.
+        misworded = {
+            column.field
+            for column in plain
+            if column.field in self.non_finite_words
+            and column.field not in refused
+            and (
+                _misworded(table.cells[column.label], typed[column.field], self.non_finite_words[column.field]).any()
+                or _spaced(table.cells[column.label]).any()
+            )
+        }
+        return {column.field: typed[column.field] for column in plain if column.field not in {*refused, *misworded}}
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
         """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value."""
@@ -192,11 +302,18 @@ class Engine[RowT: msgspec.Struct]:
     def _from_cells(
         self, column: Column, cells: pl.Series, cleaners: Sequence[Cleaner], numbers: pl.Series
     ) -> pl.Series:
-        """Return *column*'s values from a text table's *cells*, blanked, cleaned and typed.
+        if column.field in self.non_finite_words:  # a file that names its words writes each number exactly
+            cleaned = cells
+            for cleaner in cleaners:  # a Padded() file pads its cells, so one of spaces alone is empty
+                cleaned = cleaner.clean(cleaned, column)
+            _refuse(_spaced(cleaned), cells, column, "number", numbers)
+        """Return *column*'s values from a text table's *cells*, blanked, cleaned, carried down and typed.
 
         A column of few distinct cells (a long table's record, its date repeated on each key's row) is typed a cell
-        once, unless a cleaner cleans it, which may read the column whole.
+        once, unless a cleaner cleans it, which may read the column whole, or it is carried, each cell by the one above.
         """
+        if column.field in self.carried:
+            return self._from_text(column, self._blanked(column, cells, cleaners).forward_fill(), numbers)
         uniques = cells.unique(maintain_order=True)
         if cleaners or uniques.len() * 2 > cells.len():
             return self._from_text(column, self._blanked(column, cells, cleaners), numbers)
@@ -226,6 +343,8 @@ class Engine[RowT: msgspec.Struct]:
         if number and column.scalar is float and pl.select(_any_underflowed(pl.lit(text), pl.lit(values))).item():
             under = (values == 0) & text.str.contains(_DIGIT)
             _refuse(under, text, column, "number a float holds: it underflows to 0.0", numbers)
+        if (words := self.non_finite_words.get(column.field)) is not None:
+            _refuse(_misworded(text, values, words), text, column, what, numbers)
         return values
 
     def _typed(self, column: Column, table: Table, cleaners: Sequence[Cleaner], numbers: pl.Series) -> pl.Series:
@@ -236,9 +355,12 @@ class Engine[RowT: msgspec.Struct]:
         assert table.moments is not None  # noqa: S101
         kinds = table.kinds[column.label]
         floats, moments = table.floats[column.label], table.moments[column.label]
+        if column.field in self.carried:  # an empty cell is the one above it, its kind and value too
+            above = _above(text)
+            text, kinds, floats, moments = (series.gather(above) for series in (text, kinds, floats, moments))
         is_text = kinds.is_null() | (kinds == "text")
         if column.scalar is str:
-            if column.field in self.as_written:
+            if column.field in self.as_written or column.field in self.texts:
                 return text.alias(column.field)
             _refuse(text.is_not_null() & ~is_text, text, column, "text cell: mark the field AsWritten()", numbers)
             return text.alias(column.field)
@@ -283,12 +405,14 @@ class Engine[RowT: msgspec.Struct]:
         """Return a number field's values from a sheet's cells: its number cells, and its text ones if it writes them.
 
         A number cell that is one of the file's words for none (a stored NaN, written ``NaN``) holds none. Where the
-        format reads numbers written as text (``Sheet(text_numbers=True)``), a text cell is its text's number, strictly:
+        format reads numbers written as text (``Sheet(text_numbers=True)``), or the field is marked ``NumberText()``, a
+        text cell is its text's number, strictly:
         an int's is digits after an optional ``-``, of 64 bits, read digit for digit; a float's a decimal (``-1.03``,
         ``.5``; no exponent, ``nan`` or ``inf``).
         """
         stored = (kinds == "number").fill_null(value=False)
-        written = text.is_not_null() & ~stored & (kinds.is_null() | (kinds == "text")) if self._text_numbers else None
+        texts = self._text_numbers or column.field in self.number_text
+        written = text.is_not_null() & ~stored & (kinds.is_null() | (kinds == "text")) if texts else None
         other = text.is_not_null() & ~stored if written is None else text.is_not_null() & ~stored & ~written
         _refuse(other, text, column, "number cell", numbers)
         floats = pl.select(pl.when(text.is_not_null() & stored).then(floats)).to_series().alias(floats.name)
@@ -320,12 +444,13 @@ class Engine[RowT: msgspec.Struct]:
             raise LayoutError(msg)
         if self._defaults:
             frame = frame.with_columns(pl.col(name).fill_null(value) for name, value in self._defaults.items())
-        if self._rows_required and frame.is_empty():
-            msg = "the body is a header and no rows"
-            raise EmptyBodyError(msg)
-        labels = {column.field: _shown(column.label) for column in self.columns}
+        labels = {column.field: _shown(column.label) for column in self._own}
         for name, dtype in frame.schema.items():
-            if dtype == pl.Float64 and (found := _found(~frame[name].is_finite().fill_null(value=True), numbers)):
+            if (
+                dtype == pl.Float64
+                and name not in self.non_finite
+                and (found := _found(~frame[name].is_finite().fill_null(value=True), numbers))
+            ):
                 msg = f"the [{labels[name]!r}] column holds NaN or an infinity, which is no number here: row {found[1]}"
                 raise ReadError(msg, row=found[1], label=labels[name])
         empty = {labels[name]: found[1] for name in self._required if (found := _found(frame[name].is_null(), numbers))}
@@ -336,7 +461,7 @@ class Engine[RowT: msgspec.Struct]:
                 f" row {row}"
             )
             raise ReadError(msg, row=row, label=next(label for label, at in empty.items() if at == row))
-        for column in self.columns:
+        for column in self._own:
             cells = frame[column.field]
             if column.shape is not None:
                 _refuse_values(
@@ -362,27 +487,47 @@ def _shown(label: str) -> str:
     return label.partition(_NUL)[0]
 
 
-def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Column:
+def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Column:
     """Return *field*'s column: its label (its own name, where it names no ``Label``), type and markers.
 
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
-    (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one.
+    (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
+    is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
+    whose address is no cell as Excel names one, a ``NonFinite`` field that is no float or a word of it that polars
+    reads as no value of its, a ``NumberText`` one that is no number, a carried ``Cell``, a ``Numbered`` field that is
+    no int or takes another marker, or a ``Spilled`` one that is no text or a ``Cell``'s.
     """
     metadata = _metadata(field.type)
-    for marker in (Span, Joined, Cell):
-        if _marker(metadata, marker) is not None:
-            msg = f"the field {row.__name__}.{field.name} is a {marker.__name__}'s, which flatread.next lacks"
-            raise LayoutError(msg)
+    cell = _marker(metadata, Cell)
+    joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
+    annotated = _marker(metadata, Annotation)
     try:
         scalar = _scalar_type(field.type)
     except LayoutError as e:
         msg = f"the field {field.name!r}: {e}"
         raise LayoutError(msg) from e
+    if _marker(metadata, Numbered) is not None:
+        _check_numbered(field, scalar, metadata)
+    if cell is not None and _marker(metadata, Carried) is not None:
+        msg = f"the field {field.name!r} is a Cell's, one cell for every row, so it carries nothing down"
+        raise LayoutError(msg)
+    if (non_finite := _marker(metadata, NonFinite)) is not None:
+        _check_non_finite(field.name, scalar, non_finite)
+    if _marker(metadata, NumberText) is not None and scalar not in (int, float):
+        msg = f"the field {field.name!r} is no int or float, so it takes no NumberText"
+        raise LayoutError(msg)
+    if _marker(metadata, Spilled) is not None and (scalar is not str or cell is not None):
+        msg = (
+            f"the field {field.name!r} is no text, so it takes no Spilled"
+            if cell is None
+            else f"the field {field.name!r} is a Cell's, one cell for every row, so no row spills into it"
+        )
+        raise LayoutError(msg)
     written = _marker(metadata, Format)
-    if written is None and scalar is dt.date:
+    if written is None and scalar is dt.date and joined is None:
         written = _ISO_DATE  # flatread.next: a bare date is ISO 8601's, exactly
-    if written is None and scalar in _MOMENTS - {dt.date} and not moments:
+    if written is None and scalar in _MOMENTS - {dt.date} and not moments and joined is None:
         msg = f"the field {field.name!r} needs the Format its text is written in"
         raise LayoutError(msg)
     column = Column(
@@ -391,17 +536,162 @@ def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, mome
         scalar,
         written,
         _marker(metadata, Flag),
-        None,
+        _marker(metadata, Span),
         aliases=() if named is None else tuple(named.alternatives),
+        joined=joined,
+        cell=None if cell is None else _address(cell.address),
         shape=_marker(metadata, Shape),
         literal=_literal(field.type),
+        annotation=None if annotated is None else annotated.type,
     )
     _check_markers(column)
     return column
 
 
+#: The markers a field's cells are read by, of which a numbered field, holding no cell, takes none.
+_CELL_MARKERS: typing.Final = (
+    Annotation,
+    AsWritten,
+    Carried,
+    Cell,
+    Flag,
+    Format,
+    Joined,
+    Label,
+    Link,
+    NonFinite,
+    NumberText,
+    Shape,
+    Span,
+    Spilled,
+)
+
+
+#: Each of a ``NonFinite``'s words: its keyword, the value it writes, and how an error names that value.
+_NON_FINITE_WORDS: typing.Final = (
+    ("nan", math.nan, "NaN"),
+    ("inf", math.inf, "positive infinity"),
+    ("minus_inf", -math.inf, "negative infinity"),
+)
+
+
+def _check_non_finite(name: str, scalar: object, marker: NonFinite) -> None:
+    """Raise ``LayoutError`` for a ``NonFinite`` field that is no float, or a word polars reads as no value of its."""
+    if scalar is not float:
+        msg = f"the field {name!r} is no float, so it takes no NonFinite"
+        raise LayoutError(msg)
+    for keyword, value, what in _NON_FINITE_WORDS:
+        if (word := getattr(marker, keyword)) is None:
+            continue
+        read = pl.Series([word], dtype=pl.String).cast(pl.Float64, strict=False)[0] if isinstance(word, str) else None
+        if read is None or str(read) != str(value):  # str, as nan is no nan's equal: 'nan', 'inf', '-inf'
+            shown = "no number" if read is None else read
+            msg = f"the field {name!r}'s NonFinite writes {what} as {word!r}, which polars reads as {shown}"
+            raise LayoutError(msg)
+
+
+def _check_metas(columns: Sequence[Column], metas: Mapping[str, Sequence[msgspec.Meta]]) -> None:
+    """Raise ``LayoutError`` for a msgspec ``Meta`` a field cannot be held to.
+
+    A text's bound (a pattern, a length) on a field that is no text, or a pattern polars' regex engine cannot compile:
+    it checks the pattern on every read, and has no look-around.
+    """
+    scalars = {column.field: column.scalar for column in columns}
+    for name, held in metas.items():
+        if scalars[name] is not str and (
+            bound := next((b for b in _TEXT_BOUNDS for m in held if getattr(m, b) is not None), None)
+        ):
+            msg = f"the field {name!r} is no text, so its Meta takes no {bound}: msgspec reads it of a text alone"
+            raise LayoutError(msg)
+        for pattern in (meta.pattern for meta in held if meta.pattern is not None):
+            try:
+                pl.Series([""]).str.contains(pattern)
+            except pl.exceptions.PolarsError as e:
+                reason = str(e).partition("\nThis error occurred")[0]
+                msg = f"the field {name!r}'s pattern {pattern!r} is no regex polars compiles: {reason}"
+                raise LayoutError(msg) from e
+
+
+def _check_words(fields: Sequence[msgspec.structs.FieldInfo], null_values: Collection[str]) -> None:
+    """Raise ``LayoutError`` for a field whose ``Flag`` or ``NonFinite`` writes a value as a word for no value."""
+    nulls = set(null_values)
+    for field in fields:
+        metadata = _metadata(field.type)
+        words = list(_marker(metadata, Flag) or ())
+        if (non_finite := _marker(metadata, NonFinite)) is not None:
+            words += [word for word in (non_finite.nan, non_finite.inf, non_finite.minus_inf) if word is not None]
+        if clash := sorted(nulls.intersection(words)):
+            msg = f"the field {field.name!r} writes {clash} as its values, which the reader reads as no value"
+            raise LayoutError(msg)
+
+
+def _spaced(text: pl.Series) -> pl.Series:
+    """Return where *text* is a cell of spaces alone: no value to a plain field, no number to an exact one."""
+    return pl.select(text.is_not_null() & (text != "") & (text.str.strip_chars() == "")).to_series()
+
+
+def _misworded(text: pl.Series, values: pl.Series, words: NonFinite) -> pl.Series:
+    """Return where *values*, read from *text*, holds NaN or an infinity not written in *words*' word for it.
+
+    A value *words* names no word for is never written. *text* is compared as a number is read from it, trimmed.
+    """
+    word = (
+        pl.when(values.is_nan())  # first: polars orders NaN above every number
+        .then(pl.lit(words.nan, pl.String))
+        .when(values > 0)
+        .then(pl.lit(words.inf, pl.String))
+        .otherwise(pl.lit(words.minus_inf, pl.String))
+    )
+    return pl.select(~values.is_finite() & (text.str.strip_chars() != word).fill_null(value=True)).to_series()
+
+
+def _check_numbered(field: msgspec.structs.FieldInfo, scalar: object, metadata: tuple[object, ...]) -> None:
+    """Raise ``LayoutError`` for a ``Numbered`` field that is no int, takes a cell's marker, or is counted wrong."""
+    markers = [meta for meta in metadata if isinstance(meta, Numbered)]
+    if len(markers) > 1:
+        msg = f"the field {field.name!r} is Numbered {len(markers)} times, and a row has one number"
+        raise LayoutError(msg)
+    numbered = markers[0]
+    if numbered.of not in ("file", "table"):
+        msg = f"the field {field.name!r} is numbered by the file or the table, not {numbered.of!r}"
+        raise LayoutError(msg)
+    if numbered.of == "file" and numbered.start != 1:
+        msg = (
+            f"the field {field.name!r} is numbered by the file, which numbers its rows itself, from no {numbered.start}"
+        )
+        raise LayoutError(msg)
+    if type(numbered.start) is not int:
+        msg = f"the field {field.name!r} is numbered from a whole number, not {numbered.start!r}"
+        raise LayoutError(msg)
+    if scalar is not int or types.NoneType in typing.get_args(_bare(field.type)):
+        msg = f"the field {field.name!r} is Numbered, so it is an int, each row's number, not {_bare(field.type)!r}"
+        raise LayoutError(msg)
+    if others := [type(meta).__name__ for meta in metadata if isinstance(meta, _CELL_MARKERS)]:
+        msg = f"the field {field.name!r} is Numbered, so no cell holds it and it takes no {others[0]}"
+        raise LayoutError(msg)
+
+
+def _numbered(marker: Numbered, numbers: pl.Series, found: pl.Series) -> pl.Series:
+    """Return each row's number as *marker* counts it: the file's, or its row's place among the *found* table's rows.
+
+    *numbers* are the rows' numbers in the file, and *found* the numbers of the rows the finder found, in its order,
+    before a shape: a long table's rows from one row of the file take that row's place.
+    """
+    if marker.of == "file":
+        return numbers.cast(pl.Int64)
+    places = pl.int_range(marker.start, marker.start + found.len(), dtype=pl.Int64, eager=True)
+    first = pl.DataFrame({"number": found, "place": places}).unique("number", keep="first", maintain_order=True)
+    return numbers.replace_strict(first["number"], first["place"], return_dtype=pl.Int64)
+
+
 def _metadata(annotation: object) -> tuple[object, ...]:
     return typing.get_args(annotation)[1:] if typing.get_origin(annotation) is typing.Annotated else ()
+
+
+def _above(text: pl.Series) -> pl.Series:
+    """Return each row's own place where *text* holds a value, else the place of the nearest row above that does."""
+    place = pl.int_range(pl.len(), dtype=pl.UInt32)
+    return text.to_frame().select(pl.when(pl.first().is_not_null()).then(place).forward_fill()).to_series()
 
 
 def _nulls(text: pl.Series) -> pl.Series:
@@ -450,6 +740,9 @@ def _refuse_values(values: pl.Series, wrong: pl.Series, column: Column, what: st
 
 
 #: Each msgspec ``Meta`` bound, the polars test a value passes, and how a failure reads.
+#: The msgspec ``Meta`` bounds of a text, which a field of another type does not take.
+_TEXT_BOUNDS: typing.Final = ("pattern", "min_length", "max_length")
+
 _BOUNDS: typing.Final[dict[str, tuple[typing.Callable[[pl.Series, typing.Any], pl.Series], str]]] = {
     "ge": (lambda value, bound: value >= bound, "at least"),
     "gt": (lambda value, bound: value > bound, "more than"),
@@ -458,7 +751,7 @@ _BOUNDS: typing.Final[dict[str, tuple[typing.Callable[[pl.Series, typing.Any], p
     "multiple_of": (lambda value, bound: value % bound == 0, "a multiple of"),
     "min_length": (lambda value, bound: value.str.len_chars() >= bound, "at least this long:"),
     "max_length": (lambda value, bound: value.str.len_chars() <= bound, "at most this long:"),
-    "pattern": (lambda value, bound: value.str.contains(str(bound)), "matching"),
+    "pattern": (lambda value, bound: value.str.contains(str(bound)), "a match for"),
 }
 
 

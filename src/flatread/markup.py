@@ -13,7 +13,7 @@ Both are text tables (:class:`~flatread.core.TextFile`):
 
 import types
 import typing
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Final
 
 import msgspec
@@ -121,51 +121,22 @@ class XmlFile[RowT: msgspec.Struct](TextFile[RowT]):
 
     def _qualified(self, name: str) -> str:
         """Return *name* as lxml writes it: ``{namespace}local`` for a prefixed ``prefix:local``; raise LayoutError."""
-        prefix, colon, local = name.rpartition(":")
-        if not colon:
-            return name
-        if prefix not in self._namespaces:
-            msg = f"the name {name!r} writes the prefix {prefix!r}, which the format's _namespaces do not bind"
-            raise LayoutError(msg)
-        return f"{{{self._namespaces[prefix]}}}{local}"
+        return _qualified(name, self._namespaces)
 
     def _document(self, body: bytes) -> etree._Element:
         """Parse *body* into its root element, hardened, and check the root is the format's, or raise ReadError."""
-        # shortcut: the whole tree is held, about 15-20 times the body; fine for tables of a few MB, a large one would
-        # want lxml's iterparse, clearing each record as it is read.
-        root = parse_xml(body)
-        if root.tag != self._root:
-            msg = f"the document's root is <{root.tag}>, not <{self._root}>"
-            raise UnknownLayoutError(msg)
-        return root
+        return _document(body, self._root)
 
     def _rows(self, root: etree._Element) -> list[list[str | None]]:
         """Return each record's cells under *root*, in order, one per label: the root's children, each its leaves."""
-        tag = self._record_element
-        if not _blank(root.text):
-            msg = f"the <{root.tag}> root holds the text {root.text.strip()[:200]!r} before its first record"
-            raise UnknownLayoutError(msg)
-        cells: list[list[str | None]] = []
-        for n, record in enumerate(root, 1):
-            tags = [child.tag for child in record]
-            if record.tag != tag or tags != self._labels or any(len(child) for child in record):
-                msg = f"record {n} is <{record.tag}> of {tags!r}, not <{tag}> of leaf elements {self._labels!r}"
-                raise UnknownLayoutError(msg)
-            if stray := next(
-                (text for text in (record.text, record.tail, *(c.tail for c in record)) if not _blank(text)), None
-            ):
-                msg = f"record {n} holds the text {stray.strip()[:200]!r} beside its leaf elements"
-                raise UnknownLayoutError(msg)
-            cells.append([child.text for child in record])
-        return cells
+        return _leaf_records(root, self._record_element, self._labels)
 
     @typing.override
     def _cells(self, body: bytes) -> pl.DataFrame:
         root = self._document(body)
         cells = self._rows(root)
         if not cells:
-            msg = f"the <{self._root}> root holds no <{self._record_path}> record"
-            raise ReadError(msg)
+            raise ReadError(_no_records(self._root, self._record_path))
         return pl.DataFrame(cells, schema=dict.fromkeys(self._labels, pl.String), orient="row")
 
 
@@ -203,32 +174,95 @@ class NestedXml[RowT: msgspec.Struct](XmlFile[RowT]):
 
     def _paths(self, namespaces: Mapping[str, str]) -> tuple[etree.XPath, list[etree.XPath]]:
         """Return the record's XPath and each field's, compiled for *namespaces*."""
-        try:
-            return (
-                etree.XPath(self._record_path, namespaces=namespaces, smart_strings=False),
-                [etree.XPath(label, namespaces=namespaces, smart_strings=False) for label in self._labels],
-            )
-        except etree.XPathSyntaxError as e:
-            msg = f"the record path {self._record_path!r} or a field's Label {self._labels!r} is no XPath: {e}"
-            raise LayoutError(msg) from e
+        return _paths(self._record_path, self._labels, namespaces)
 
     @typing.override
     def _rows(self, root: etree._Element) -> list[list[str | None]]:
         namespaces = self._namespaces_of(root)
-        record_path, field_paths = self._compiled if namespaces == self._namespaces else self._paths(namespaces)
-        try:
-            found = record_path(root)
-            records = [record for record in found if etree.iselement(record)] if isinstance(found, list) else []
-            if not isinstance(found, list) or len(records) != len(found):
-                msg = f"the record path {self._record_path!r} finds {found!r}, not elements"
-                raise ReadError(msg)
-            return [
-                [_found(path(record), label, n) for path, label in zip(field_paths, self._labels, strict=True)]
-                for n, record in enumerate(records, 1)
-            ]
-        except etree.XPathEvalError as e:  # a prefix the namespaces do not bind
-            msg = f"a path will not evaluate on the document: {e}"
-            raise ReadError(msg) from e
+        paths = self._compiled if namespaces == self._namespaces else self._paths(namespaces)
+        return _nested_records(root, self._record_path, paths, self._labels)
+
+
+# The readers' rules, which flatread.next's Xml and XmlRecords share: each takes what its reader was built with.
+
+
+def _qualified(name: str, namespaces: Mapping[str, str]) -> str:
+    """Return *name* as lxml writes it: ``{namespace}local`` for a prefixed ``prefix:local``; raise LayoutError."""
+    prefix, colon, local = name.rpartition(":")
+    if not colon:
+        return name
+    if prefix not in namespaces:
+        msg = f"the name {name!r} writes the prefix {prefix!r}, which the format's namespaces do not bind"
+        raise LayoutError(msg)
+    return f"{{{namespaces[prefix]}}}{local}"
+
+
+def _document(body: bytes, tag: str) -> etree._Element:
+    """Parse *body* into its root element, hardened, and check the root is *tag*, or raise ReadError."""
+    # shortcut: the whole tree is held, about 15-20 times the body; fine for tables of a few MB, a large one would
+    # want lxml's iterparse, clearing each record as it is read.
+    root = parse_xml(body)
+    if root.tag != tag:
+        msg = f"the document's root is <{root.tag}>, not <{tag}>"
+        raise UnknownLayoutError(msg)
+    return root
+
+
+def _leaf_records(root: etree._Element, tag: str, labels: Sequence[str]) -> list[list[str | None]]:
+    """Return each record's cells under *root*, in order, one per label: the root's *tag* children, each its leaves."""
+    if not _blank(root.text):
+        msg = f"the <{root.tag}> root holds the text {root.text.strip()[:200]!r} before its first record"
+        raise UnknownLayoutError(msg)
+    labels = list(labels)
+    cells: list[list[str | None]] = []
+    for n, record in enumerate(root, 1):
+        tags = [child.tag for child in record]
+        if record.tag != tag or tags != labels or any(len(child) for child in record):
+            msg = f"record {n} is <{record.tag}> of {tags!r}, not <{tag}> of leaf elements {labels!r}"
+            raise UnknownLayoutError(msg)
+        if stray := next(
+            (text for text in (record.text, record.tail, *(c.tail for c in record)) if not _blank(text)), None
+        ):
+            msg = f"record {n} holds the text {stray.strip()[:200]!r} beside its leaf elements"
+            raise UnknownLayoutError(msg)
+        cells.append([child.text for child in record])
+    return cells
+
+
+def _no_records(root: str, record: str) -> str:
+    return f"the <{root}> root holds no <{record}> record"
+
+
+def _paths(record: str, labels: Sequence[str], namespaces: Mapping[str, str]) -> tuple[etree.XPath, list[etree.XPath]]:
+    """Return the *record* XPath and each field's (*labels*), compiled for *namespaces*; raise LayoutError."""
+    try:
+        return (
+            etree.XPath(record, namespaces=namespaces, smart_strings=False),
+            [etree.XPath(label, namespaces=namespaces, smart_strings=False) for label in labels],
+        )
+    except etree.XPathSyntaxError as e:
+        msg = f"the record path {record!r} or a field's Label {list(labels)!r} is no XPath: {e}"
+        raise LayoutError(msg) from e
+
+
+def _nested_records(
+    root: etree._Element, record: str, paths: tuple[etree.XPath, list[etree.XPath]], labels: Sequence[str]
+) -> list[list[str | None]]:
+    """Return each record the XPath *record* finds under *root*, each field's cell the text its path finds."""
+    record_path, field_paths = paths
+    try:
+        found = record_path(root)
+        records = [element for element in found if etree.iselement(element)] if isinstance(found, list) else []
+        if not isinstance(found, list) or len(records) != len(found):
+            msg = f"the record path {record!r} finds {found!r}, not elements"
+            raise ReadError(msg)
+        return [
+            [_found(path(element), label, n) for path, label in zip(field_paths, labels, strict=True)]
+            for n, element in enumerate(records, 1)
+        ]
+    except etree.XPathEvalError as e:  # a prefix the namespaces do not bind
+        msg = f"a path will not evaluate on the document: {e}"
+        raise ReadError(msg) from e
 
 
 def _blank(text: str | None) -> bool:
