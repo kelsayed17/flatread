@@ -427,6 +427,14 @@ class Sheet:
     workbook without it (no sheet of the name, none or several matching, too few sheets for the place) raises
     ``UnknownLayoutError``; a place below 0 raises ``LayoutError`` when built.
 
+    With *every*, a table published a sheet a part (a sheet a year), as 7.x's ``EverySheet`` reads it: every sheet's
+    whole name fullmatches the pattern *sheet*, and each is read in workbook order as a file of its own, by the
+    reader's table finder, shape and cells, the typed parts concatenated, as :class:`Zip`'s *every* reads a zip's
+    members. A group of *sheet* named for a field states that field on its sheet's rows (the year a name writes), and
+    an error inside a sheet names it (``ReadError.member``). A workbook of no sheet, or of one of another name, raises
+    ``UnknownLayoutError``; a part of no rows is an answer, and the reader's rule takes or refuses a table of none, as
+    a whole. *every* with a sheet that is no pattern raises ``LayoutError`` when built.
+
     Its grid is a rectangle of the sheet's cells from row 1, each row numbered as Excel numbers it: a cell is text, a
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
@@ -439,11 +447,33 @@ class Sheet:
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
     #: read as its text's number, strictly (7.x's ``TextNumbersSheet``; with ``cells=[Padded()]``, its ``PaddedSheet``).
     text_numbers: bool = False
+    every: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.sheet, bool) or (isinstance(self.sheet, int) and self.sheet < 0):
             msg = f"a sheet's place in its workbook counts from 0, not {self.sheet!r}"
             raise LayoutError(msg)
+        if self.every and not isinstance(self.sheet, re.Pattern):
+            msg = f"a workbook read sheet by sheet names its sheets by a pattern, not {self.sheet!r}"
+            raise LayoutError(msg)
+
+    @property
+    def stated(self) -> frozenset[str]:
+        """The fields *sheet*'s named groups state, read sheet by sheet; none, read as one sheet."""
+        return frozenset(typing.cast("re.Pattern[str]", self.sheet).groupindex) if self.every else frozenset()
+
+    def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
+        """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
+        from flatread.sheets import _workbook  # noqa: PLC0415 (the excel extra)
+
+        pattern = typing.cast("re.Pattern[str]", self.sheet)
+        names = _workbook(body).sheet_names
+        matched = [match for match in map(pattern.fullmatch, names) if match is not None]
+        if not names or len(matched) != len(names):
+            msg = f"the workbook holds the sheets {names[:5]!r}, not one or more, each matching {pattern.pattern!r}"
+            raise UnknownLayoutError(msg)
+        for match in matched:
+            yield match, dataclasses.replace(self, sheet=match.string, every=False)
 
     def _name(self, names: Sequence[str]) -> str:
         """Return the name of the sheet read, of the workbook's sheets *names* in order, or raise for none."""

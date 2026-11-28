@@ -3595,3 +3595,119 @@ class TestTheSheetRead:
     def test_a_place_below_the_first_is_refused_when_built(self, sheet: int) -> None:
         with pytest.raises(LayoutError, match=rf"^a sheet's place in its workbook counts from 0, not {sheet}$"):
             fr.Sheet(sheet=sheet)
+
+
+class TestAWorkbookOfParts:
+    """``Sheet(sheet=re.compile(...), every=True)``: a table a sheet a part, as 7.x's ``EverySheet`` reads one."""
+
+    class Yearly(msgspec.Struct, frozen=True, gc=False):
+        year: int
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int | None, Label("Count")]
+
+    class OfASheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Yearly` as one sheet's reader reads it in 7.x: the year is its name's."""
+
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int | None, Label("Count")]
+
+    _YEARS = re.compile(r"stats (?P<year>\d{4})")
+    _READER = fr.Reader(Yearly, fr.Sheet(sheet=_YEARS, every=True))
+
+    @classmethod
+    def _outcomes(cls, body: bytes, *, empty: bool = False) -> tuple[object, object]:
+        """Return what next's reader and 7.x's ``EverySheet`` read *body* as: its rows, or the error's type."""
+        from flatread.sheets import EverySheet, SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Each(SheetFile[TestAWorkbookOfParts.OfASheet]):
+            _rows_required = False  # a part of no rows is an answer: the whole table's rule is the reader's
+
+        class Every(EverySheet[TestAWorkbookOfParts.Yearly]):
+            _rows_required = not empty
+
+        def outcome(read: typing.Callable[[bytes], list[typing.Any]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        seven = Every(cls.Yearly, sheets=cls._YEARS, each=lambda name: Each(cls.OfASheet, sheet=name))
+        reader = fr.Reader(cls.Yearly, fr.Sheet(sheet=cls._YEARS, every=True), empty=empty)
+        return outcome(reader.rows), outcome(seven.rows)
+
+    def test_every_sheet_is_read_in_workbook_order_its_group_stating_the_year(self) -> None:
+        body = workbook(
+            {"stats 2026": [["Name", "Count"], ["b", 2], ["c", None]], "stats 2025": [["Name", "Count"], ["a", 1]]}
+        )
+        expected = [self.Yearly(2026, "b", 2), self.Yearly(2026, "c", None), self.Yearly(2025, "a", 1)]
+        assert self._outcomes(body) == (expected, expected)
+
+    def test_a_sheet_of_another_name_raises(self) -> None:
+        body = workbook({"stats 2026": [["Name", "Count"], ["b", 2]], "Notes": [["Name", "Count"]]})
+        assert self._outcomes(body) == (UnknownLayoutError,) * 2
+        with pytest.raises(UnknownLayoutError, match=r"^the workbook holds the sheets \['stats 2026', 'Notes'\], not"):
+            self._READER.rows(body)
+
+    def test_an_error_in_the_second_sheet_names_it(self) -> None:
+        body = workbook({"stats 2025": [["Name", "Count"], ["a", 1]], "stats 2026": [["Name", "Count"], ["b", "x"]]})
+        assert self._outcomes(body) == (ReadError,) * 2
+        with pytest.raises(ReadError, match=r"'Count' cell 'x' is not a number cell: row 2") as caught:
+            self._READER.rows(body)
+        assert (caught.value.row, caught.value.member) == (2, "stats 2026")
+
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_a_sheet_of_no_rows_is_an_answer_and_a_table_of_none_follows_the_reader(self, *, empty: bool) -> None:
+        one = workbook({"stats 2025": [["Name", "Count"]], "stats 2026": [["Name", "Count"], ["b", 2]]})
+        expected = [self.Yearly(2026, "b", 2)]
+        assert self._outcomes(one, empty=empty) == (expected, expected)
+        none = workbook({"stats 2025": [["Name", "Count"]]})
+        answer = [] if empty else EmptyBodyError
+        assert self._outcomes(none, empty=empty) == (answer, answer)
+
+    def test_a_workbook_in_a_zip_and_a_finder_read_each_sheet(self) -> None:
+        sheet = [["As of 2026"], ["Name", "Count"], ["a", 1]]
+        body = _zipped({"stats.xlsx": workbook({"stats 2025": sheet, "stats 2026": sheet})})
+        reader = fr.Reader(
+            self.Yearly,
+            fr.Sheet(sheet=self._YEARS, every=True),
+            table=fr.Header(header_row=2),
+            source=fr.Zip(re.compile(r"stats\.xlsx")),
+        )
+        assert reader.rows(body) == [self.Yearly(2025, "a", 1), self.Yearly(2026, "a", 1)]
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Reader(_WhereName, fr.Sheet(sheet=re.compile(r"(?P<year>\d+)"), every=True)),
+                r"^the format's groups \['year'\] name no field of _WhereName$",
+            ),
+            (
+                lambda: fr.Reader(
+                    TestAWorkbookOfParts.Yearly,
+                    fr.Sheet(sheet=TestAWorkbookOfParts._YEARS, every=True),
+                    table=fr.Titled([re.compile(r"(?P<year>\d+)")]),
+                ),
+                r"^the fields \['year'\] are stated by the format's groups and the table finder both$",
+            ),
+            (
+                lambda: fr.Reader(
+                    _WhereName,
+                    fr.Sheet(sheet=re.compile(r".+"), every=True),
+                    source=fr.Zip(re.compile(r".+\.xlsx"), every=True),
+                ),
+                r"^a reader reads a table in parts by its source or by its format, not both$",
+            ),
+        ],
+        ids=["a group of no field", "a field the finder states", "a source in parts too"],
+    )
+    def test_a_workbook_the_reader_could_never_read_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
+
+    @pytest.mark.parametrize("sheet", [None, "stats 2026", 0], ids=["none", "a name", "a place"])
+    def test_every_with_a_sheet_that_is_no_pattern_is_refused_when_built(self, sheet: str | int | None) -> None:
+        with pytest.raises(LayoutError, match=r"^a workbook read sheet by sheet names its sheets by a pattern, not"):
+            fr.Sheet(sheet=sheet, every=True)

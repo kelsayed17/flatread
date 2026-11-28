@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import re
 import typing
 from collections.abc import Collection, Generator, Sequence
 
@@ -26,8 +27,9 @@ class Reader[RowT: msgspec.Struct]:
     ``Titled(...)``); *shape* reshapes it (``Long(keys=...)``); *cells* cleans each column's text, in order
     (``[Padded()]``). The engine then types every cell by its field, strictly: *null_values* are the file's words for
     no value. *empty* is whether a table of no rows is an answer; ``None`` leaves it to the table stage (a trailer
-    vouches for one, a header does not). A source read part by part (``Zip(member=..., every=True)``) has each part
-    read so, as a file of its own, and the typed parts concatenated: *empty* is then the whole table's rule.
+    vouches for one, a header does not). A source or a format read part by part (``Zip(member=..., every=True)``,
+    ``Sheet(sheet=re.compile(...), every=True)``) has each part read so, as a file of its own, and the typed parts
+    concatenated: *empty* is then the whole table's rule. A reader reads in parts by one of the two, not both.
 
     A read has two outputs: :meth:`frame`, a DataFrame of the struct's fields, and :meth:`rows`, a list of the struct.
     A reader is immutable and holds no read's state: one serves every body and every thread.
@@ -37,10 +39,10 @@ class Reader[RowT: msgspec.Struct]:
         "_cells",
         "_empty",
         "_engine",
-        "_every",
         "_format",
         "_given",
         "_null_values",
+        "_parted",
         "_shape",
         "_source",
         "_table",
@@ -83,14 +85,23 @@ class Reader[RowT: msgspec.Struct]:
             moments=getattr(format, "moments", False),
             text_numbers=getattr(format, "text_numbers", False),
         )
-        # A source read part by part (a zip of a file a day) states the fields its parts' names do, as no finder does.
-        self._every = bool(getattr(source, "every", False))
-        if self._every and (by_name := frozenset(getattr(source, "stated", ()))):
+        # A source or format read part by part (a zip of a file a day, a workbook of a sheet a year) states the fields
+        # its parts' names do, as no finder does.
+        parted = [
+            (what, stage) for what, stage in (("source", source), ("format", format)) if getattr(stage, "every", 0)
+        ]
+        if len(parted) > 1:
+            msg = "a reader reads a table in parts by its source or by its format, not both"
+            raise LayoutError(msg)
+        self._parted = parted[0][1] if parted else None
+        by_name = frozenset(getattr(self._parted, "stated", ()))
+        if by_name:
+            what = parted[0][0]
             if stray := by_name - {column.field for column in self._engine.columns}:
-                msg = f"the source's groups {sorted(stray)} name no field of {row.__name__}"
+                msg = f"the {what}'s groups {sorted(stray)} name no field of {row.__name__}"
                 raise LayoutError(msg)
             if twice := by_name & self._table.stated:
-                msg = f"the fields {sorted(twice)} are stated by the source's groups and the table finder both"
+                msg = f"the fields {sorted(twice)} are stated by the {what}'s groups and the table finder both"
                 raise LayoutError(msg)
         # A Cell field takes no column: one sheet cell states it (Sheet.grid notes it), so no header names it.
         celled = [column.field for column in self._engine.columns if column.cell is not None]
@@ -130,7 +141,7 @@ class Reader[RowT: msgspec.Struct]:
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
         # refused. Its every field is a plain one, as a column's kind then says all its cells are: a text column of a
         # date's, a flag's or a Joined field's is the grid's to read, as is a Cell's, which no column holds. A CSV's
-        # grid is native and as fast (Csv.grid).
+        # grid is native and as fast (Csv.grid). A part's name states its own fields, which its sheet's header lacks.
         direct = (
             isinstance(format, Sheet)
             and all(_plain(column) for column in self._engine.columns)
@@ -143,7 +154,13 @@ class Reader[RowT: msgspec.Struct]:
             and not celled
         )
         self._typed = (
-            {column.label: _PARSED.get(column.scalar, pl.String) for column in self._engine.columns} if direct else None
+            {
+                column.label: _PARSED.get(column.scalar, pl.String)
+                for column in self._engine.columns
+                if column.field not in by_name
+            }
+            if direct
+            else None
         )
 
     @typing.override
@@ -161,21 +178,38 @@ class Reader[RowT: msgspec.Struct]:
 
     def _read(self, body: bytes) -> tuple[pl.DataFrame, ReadContext]:
         """Read *body* as :meth:`frame` does, and return what the read learned with it (a trailer's match)."""
-        if self._every:
+        if self._parted is not None:
             return self._parts(body)
         read = self._context(body)
-        return self._part(self._opened(body, read), read, empty=self._empty), read
+        return self._part(self._opened(body, read), read, self._format, empty=self._empty), read
 
     def _parts(self, body: bytes) -> tuple[pl.DataFrame, ReadContext]:
-        """Read each of the source's parts as a file of its own, its name stating fields, and concatenate them."""
+        """Read each of the body's parts as a file of its own, its name stating fields, and concatenate them."""
         parts, read = [], self._context(body)
-        with contextlib.closing(self._source.each(body)) as each:  # ty: ignore[unresolved-attribute] (every's)
-            for match, opened in each:
+        with contextlib.closing(self._each(body, read)) as each:
+            for match, opened, format in each:  # noqa: A001 (the part's format)
                 read = self._context(body)
                 read.member = match.string
                 read.stated.update(match.groupdict())
-                parts.append(self._part(opened, read, empty=True))
+                parts.append(self._part(opened, read, format, empty=True))
         return _rows(pl.concat(parts), empty=self._empty), read
+
+    def _each(
+        self, body: bytes, read: ReadContext
+    ) -> Generator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream], Format]]:
+        """Yield each part's match, its stream's opener and its format: a source's members, or the file's own parts."""
+        if self._parted is self._source:
+            members = typing.cast("_Parts[contextlib.AbstractContextManager[Stream]]", self._source.each(body))  # ty: ignore[unresolved-attribute]
+            with contextlib.closing(members) as each:
+                for match, opened in each:
+                    yield match, opened, self._format
+            return
+        with self._opened(body, read) as stream:  # the one file, its parts read from it in turn (a workbook's sheets)
+            data = stream.read()
+        formats = typing.cast("_Parts[Format]", self._format.each(data))  # ty: ignore[unresolved-attribute] (every's)
+        with contextlib.closing(formats) as each:
+            for match, format in each:  # noqa: A001 (the part's format)
+                yield match, contextlib.nullcontext(io.BytesIO(data)), format
 
     def _context(self, body: bytes) -> ReadContext:
         return ReadContext(
@@ -188,13 +222,18 @@ class Reader[RowT: msgspec.Struct]:
         )
 
     def _part(
-        self, opened: contextlib.AbstractContextManager[Stream], read: ReadContext, *, empty: bool
+        self,
+        opened: contextlib.AbstractContextManager[Stream],
+        read: ReadContext,
+        format: Format,  # noqa: A002 (the part's format)
+        *,
+        empty: bool,
     ) -> pl.DataFrame:
-        """Read the file *opened* opens into the typed frame, a table of no rows refused unless *empty*."""
+        """Read the file *opened* opens by *format* into the typed frame, a table of no rows refused unless *empty*."""
         try:
-            return _rows(self._typed_frame(opened, read), empty=empty)
+            return _rows(self._typed_frame(opened, read, format), empty=empty)
         except ReadError as e:
-            e.member = e.member or read.member  # where in the zip it went wrong
+            e.member = e.member or read.member  # where in the zip, or in the workbook, it went wrong
             raise
         except BaseException as e:
             if not _panicked(e):
@@ -202,24 +241,29 @@ class Reader[RowT: msgspec.Struct]:
             msg = f"the body made the reader's Rust code panic, as no file of the format does: {e}"
             raise ReadError(msg, member=read.member) from e
 
-    def _typed_frame(self, opened: contextlib.AbstractContextManager[Stream], read: ReadContext) -> pl.DataFrame:
+    def _typed_frame(
+        self,
+        opened: contextlib.AbstractContextManager[Stream],
+        read: ReadContext,
+        format: Format,  # noqa: A002 (the part's format)
+    ) -> pl.DataFrame:
         with opened as stream:
             if self._typed is None:
-                grid = self._format.grid(stream, read)
+                grid = format.grid(stream, read)
             else:
                 data = stream.read()
-                if (typed := self._direct(data, read)) is not None:
+                if (typed := self._direct(data, read, format)) is not None:
                     return typed
-                grid = self._format.grid(io.BytesIO(data), read)
+                grid = format.grid(io.BytesIO(data), read)
         table = self._table.find(grid, read)
         if self._shape is not None:
             table = self._shape.shape(table, self._engine.columns, read)
         return self._engine.frame(table, read, self._cells)
 
-    def _direct(self, data: bytes, read: ReadContext) -> pl.DataFrame | None:
-        """Return *data* read by the format's typed read, where it reads it and the engine takes its table."""
+    def _direct(self, data: bytes, read: ReadContext, format: Format) -> pl.DataFrame | None:  # noqa: A002
+        """Return *data* read by *format*'s typed read, where it reads it and the engine takes its table."""
         assert self._typed is not None  # noqa: S101 (a reader that reads directly)
-        table = self._format.typed(data, self._typed, self._null_values)  # ty: ignore[unresolved-attribute] (a Sheet)
+        table = format.typed(data, self._typed, self._null_values)  # ty: ignore[unresolved-attribute] (a Sheet)
         if table is None:
             return None
         try:
@@ -234,6 +278,10 @@ class Reader[RowT: msgspec.Struct]:
         else:
             with self._source.open(body, read) as stream:
                 yield stream
+
+
+#: What a stage read part by part yields: each part's match (its name the matched string) and what reads it.
+type _Parts[T] = Generator[tuple[re.Match[str], T]]
 
 
 def _rows(frame: pl.DataFrame, *, empty: bool) -> pl.DataFrame:

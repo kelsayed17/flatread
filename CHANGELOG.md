@@ -63,6 +63,16 @@ of the name, none or several matching, too few for the place) raises `UnknownLay
 it lacks; a missing name raised a plain `ReadError` from fastexcel's load before. A place below 0 raises `LayoutError`
 when built.
 
+`flatread.next`'s `Sheet` reads a table published a sheet a part with `every=True`, as 7.x's `EverySheet` does: every
+sheet's whole name fullmatches the pattern `sheet`, and each is read in workbook order as a file of its own, by the
+reader's table finder, shape and cleaners, the typed parts concatenated, as `Zip(every=True)` reads a zip's members. A
+group of `sheet` named for a field states that field on its sheet's rows. A workbook of no sheet, or of one of another
+name, raises `UnknownLayoutError`; an error inside a sheet names it in `ReadError.member`, where 7.x's opened its
+message with it. A part of no rows is an answer, and a table of none follows the reader's `empty`, as a whole: 7.x's
+reader of each sheet held its own rule. A group naming no field, or a field the table finder also states, raises
+`LayoutError` when the reader is built, as do `every` with a sheet that is no pattern and a reader whose source and
+format both read in parts.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
