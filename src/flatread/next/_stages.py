@@ -1798,8 +1798,9 @@ class Numbered:
 
     *of* ``"file"`` numbers each row as the file does, as an error names it: its line in a text file (a row's first,
     where a quoted cell runs over several), its row in a sheet. The column takes the field's place among the struct's
-    columns, so the table's columns stay in the struct's order. A *start* other than 1 with ``of="file"`` raises
-    ``LayoutError``: the file numbers its rows itself.
+    columns, so the table's columns stay in the struct's order; a column no field labels stays after them, as written
+    (a long table's keys, for a :class:`Long` after it: ``shape=[Numbered("row", of="file"), Long(keys=...)]``). A
+    *start* other than 1 with ``of="file"`` raises ``LayoutError``: the file numbers its rows itself.
     """
 
     field: str
@@ -1838,6 +1839,7 @@ class Numbered:
             pl.repeat(None, height, dtype=pl.Datetime("us"), eager=True),
         )
         order = [name for name in labels if name in {*table.cells.columns, label}]
+        order += [name for name in table.cells.columns if name not in order]  # a long table's keys: a stray is refused
         frames = [
             None if frame is None else frame.with_columns(column.alias(label)).select(order)
             for frame, column in zip(table.frames(), given, strict=True)

@@ -3292,6 +3292,89 @@ class TestNumberedByTheFile:
             self.Named(1, "b"),
         ]
 
+    def test_a_column_no_field_labels_is_refused_not_dropped(self) -> None:
+        reader = fr.Reader(self.Named, fr.Csv(), shape=self._BY_FILE)
+        words = r"^the header \['row', 'Name', 'extra'\] is not \['row', 'Name'\]"
+        with pytest.raises(UnknownLayoutError, match=words):
+            reader.rows(b"Name,extra\na,1\n")
+
+    class Dated(msgspec.Struct, frozen=True, gc=False):
+        """A long table whose records no label tells apart: each is its sheet row."""
+
+        row: int
+        name: Annotated[str, Label("Name")]
+        year: str
+        value: float | None
+
+    _YEARS = re.compile(r"\d{4}")
+
+    @pytest.mark.parametrize("empty_cells", ["keep", "drop"])
+    def test_a_long_table_numbered_first_reads_as_7x_long_file_numbers_it(
+        self, empty_cells: Literal["keep", "drop"]
+    ) -> None:
+        from flatread.layout import LongFile  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.sheets import SheetFile  # noqa: PLC0415
+
+        class Seven(LongFile[TestNumberedByTheFile.Dated], SheetFile[TestNumberedByTheFile.Dated]):
+            _keys = TestNumberedByTheFile._YEARS
+            _numbered = "row"
+            _empty_cells = empty_cells
+
+        body = workbook({"S": [["A title"], ["Name", "2025", "2026"], ["a", 1.5, None], ["a", 2.5, 3.5]]})
+        long = fr.Long(keys=self._YEARS, empty_cells=empty_cells)
+        reader = fr.Reader(self.Dated, fr.Sheet(), table=fr.Header(header_row=2), shape=[self._BY_FILE, long])
+        expected = [self.Dated(3, "a", "2025", 1.5), self.Dated(4, "a", "2025", 2.5), self.Dated(4, "a", "2026", 3.5)]
+        if empty_cells == "keep":
+            expected.insert(1, self.Dated(3, "a", "2026", None))
+        assert reader.rows(body) == Seven(self.Dated, sheet="S", header_row=2).rows(body) == expected
+
+
+class TestStagesOneOrMany:
+    """A reader's *shape* and *cells* each take one stage or a sequence of them, applied in order."""
+
+    class Count(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+
+    def test_one_cleaner_or_a_sequence_reads_alike(self) -> None:
+        body = b'Name,Count\n a ," 1,000 "\n'
+        assert fr.Reader(self.Count, fr.Csv(), cells=fr.Padded()).rows(b"Name,Count\n a , 1\n") == [self.Count("a", 1)]
+        assert fr.Reader(self.Count, fr.Csv(), cells=[fr.Padded(), fr.Thousands()]).rows(body) == [
+            self.Count("a", 1000)
+        ]
+        with pytest.raises(ReadError, match="is not a whole number"):  # Thousands first meets the spaces unstripped
+            fr.Reader(self.Count, fr.Csv(), cells=[fr.Thousands(), fr.Padded()]).rows(body)
+
+    def test_one_shape_or_a_sequence_of_one_reads_alike(self) -> None:
+        class Placed(msgspec.Struct, frozen=True, gc=False):
+            place: int
+            name: Annotated[str, Label("Name")]
+
+        body = b"Name\na\nb\n"
+        one = fr.Reader(Placed, fr.Csv(), shape=fr.Numbered("place"))
+        assert one.rows(body) == fr.Reader(Placed, fr.Csv(), shape=[fr.Numbered("place")]).rows(body)
+        assert repr(one) == f"Reader(Placed, {fr.Csv()!r}, shape={fr.Numbered('place')!r})"
+
+    def test_a_header_rule_and_any_shape_are_refused_together(self) -> None:
+        with pytest.raises(LayoutError, match="a reader takes one"):
+            fr.Reader(
+                self.Count,
+                fr.Csv(),
+                table=fr.Header(header=fr.Headers()),
+                shape=[fr.Numbered("count"), fr.Long(keys=re.compile("x"))],
+            )
+
+    def test_a_carried_field_is_refused_under_a_long_anywhere_in_the_sequence(self) -> None:
+        class Grouped(msgspec.Struct, frozen=True, gc=False):
+            row: int
+            group: Annotated[str, Carried()]
+            key: str
+            value: float | None
+
+        shapes = [fr.Numbered("row"), fr.Long(keys=re.compile(r"\d{4}"), by_key=True)]
+        with pytest.raises(LayoutError, match="carried down the long table's rows"):
+            fr.Reader(Grouped, fr.Csv(), shape=shapes)
+
     @pytest.mark.parametrize(
         ("build", "words"),
         [

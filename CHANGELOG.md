@@ -184,6 +184,14 @@ LF, and `final_line_ending=True` took the CR for a whole line ending.
 field's regex), so a reader's two kinds of value shared a name. A stage that subclassed or annotated with the old names
 uses the new ones; the protocols are otherwise unchanged.
 
+`flatread.next`'s `Reader(shape=...)` and `Reader(cells=...)` each take one stage or a sequence, applied in order, so
+shapes compose as cleaners do: `shape=[Numbered("row", of="file"), Long(keys=...)]` numbers each row by the file and
+then reads the table long, as 7.x's `LongFile` with `_numbered` does. `cells=Padded()` is `cells=[Padded()]`.
+
+`flatread.next`'s `Numbered` keeps a column no field labels, where it dropped it: a header holding a column the struct
+does not read (`Name,extra`) raised `UnknownLayoutError` without `Numbered` and read with it, the column lost. It now
+raises with it too. A `Long` after it finds its keys there.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being

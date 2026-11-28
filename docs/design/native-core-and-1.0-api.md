@@ -119,9 +119,8 @@ ports above. 7.x cannot be deleted until each of these has a `next` stage or opt
 5. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
    forward-only stream, a change to the reader's input of its own.
 6. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
-7. **A shape after another**: a `Reader` takes one shape, so `Numbered` and `Long` do not combine (7.x's `LongFile`
-   with `_numbered`), and a `Carried` field under a `Long` that drops cells or runs key by key is refused, where it
-   would need filling before the shape.
+7. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
+   by key is refused, where 7.x filled it in the wide table, before reading it long.
 8. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
    `Column` is part of `next`'s protocols, so it stays public.
@@ -138,7 +137,8 @@ BIFF4 workbooks (`Sheet` reads one through xlrd, known by its opening record, fo
 dropped or kept (`Sheet(blank_rows=)`, for `_blank_rows`; `Cut` drops them too, but places its header otherwise), a
 header's cells stripped (`Header(strip=True)`, for `_strip`), a headerless table below rows it does not read
 (`Headerless(skip=n)`, for `header_row` with no `_header`), and a number field a sheet may store as text (the
-`NumberText` marker, for `_number_text` as a set).
+`NumberText` marker, for `_number_text` as a set). On `claude/flatread-next-api-polish`: several shapes in turn
+(`shape=[Numbered("row", of="file"), Long(keys=...)]`, for `LongFile` with `_numbered`).
 
 Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
 (`CsvFile._check`), and a check per part of a zip (`ZippedFiles._part`). The struct is the schema: a field states its
