@@ -3251,3 +3251,52 @@ class TestACarriedField:
 
         with pytest.raises(LayoutError, match=r"^the field 'code' is a Cell's, one cell for every row, so it carries"):
             fr.Reader(Stated, fr.Sheet())
+
+
+class TestNumberedByTheFile:
+    """``Numbered(field, of="file")``: each row's own number in the file, as 7.x's ``_numbered`` fills it."""
+
+    class Named(msgspec.Struct, frozen=True, gc=False):
+        row: int
+        name: Annotated[str, Label("Name")]
+
+    _BY_FILE = fr.Numbered("row", of="file")
+
+    def test_a_csv_row_is_its_line_a_cell_over_several_its_first(self) -> None:
+        assert fr.Reader(self.Named, fr.Csv(), shape=self._BY_FILE).rows(b'Name\n"a\nb"\nc\n') == [
+            self.Named(2, "a\nb"),
+            self.Named(4, "c"),
+        ]
+        below = fr.Reader(self.Named, fr.Csv(), table=fr.Header(header_row=2), shape=self._BY_FILE)
+        assert below.rows(b"A title\nName\na\n") == [self.Named(3, "a")]
+
+    @pytest.mark.parametrize("header_row", [1, 3])
+    def test_a_sheet_row_is_its_sheet_row_as_7x_sheet_file_numbers_it(self, header_row: int) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestNumberedByTheFile.Named]):
+            _numbered = "row"
+
+        body = workbook({"S": [*([["A title"]] * (header_row - 1)), ["Name"], ["a"], ["b"]]})
+        reader = fr.Reader(self.Named, fr.Sheet(), table=fr.Header(header_row=header_row), shape=self._BY_FILE)
+        assert reader.rows(body) == Seven(self.Named, sheet="S", header_row=header_row).rows(body)
+
+    def test_the_table_s_places_are_still_the_default(self) -> None:
+        assert fr.Reader(self.Named, fr.Csv(), shape=fr.Numbered("row", start=0)).rows(b"Name\na\nb\n") == [
+            self.Named(0, "a"),
+            self.Named(1, "b"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (lambda: fr.Numbered("row", start=0, of="file"), r"its own number there, which starts at no 0"),
+            (lambda: fr.Numbered("row", of="sheet"), r"in the file, not 'sheet'"),  # ty: ignore[invalid-argument-type]
+        ],
+        ids=["a start", "neither"],
+    )
+    def test_a_start_or_a_numbering_of_neither_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()

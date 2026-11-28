@@ -1591,11 +1591,23 @@ def _laid_empty(read: ReadContext) -> Table:
 class Numbered:
     """A field no cell holds, each row's place in the table (from *start*), set beside the table's own columns.
 
-    The column takes the field's place among the struct's columns, so the table's columns stay in the struct's order.
+    *of* ``"file"`` numbers each row as the file does, as an error names it: its line in a text file (a row's first,
+    where a quoted cell runs over several), its row in a sheet. The column takes the field's place among the struct's
+    columns, so the table's columns stay in the struct's order. A *start* other than 1 with ``of="file"`` raises
+    ``LayoutError``: the file numbers its rows itself.
     """
 
     field: str
     start: int = 1
+    of: typing.Literal["table", "file"] = "table"
+
+    def __post_init__(self) -> None:
+        if self.of not in ("table", "file"):
+            msg = f"a row is numbered by its place in the table or in the file, not {self.of!r}"
+            raise LayoutError(msg)
+        if self.of == "file" and self.start != 1:
+            msg = f"a row numbered by the file is its own number there, which starts at no {self.start}"
+            raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* with the field's column of row places."""
@@ -1609,7 +1621,11 @@ class Numbered:
             msg = f"the numbered field {self.field!r} is a column of the table too: {label!r}"
             raise LayoutError(msg)
         height = table.cells.height
-        places = pl.int_range(self.start, self.start + height, dtype=pl.Int64, eager=True)
+        places = (
+            table.numbers.cast(pl.Int64)
+            if self.of == "file"
+            else pl.int_range(self.start, self.start + height, dtype=pl.Int64, eager=True)
+        )
         given = (
             places.cast(pl.String),
             pl.repeat("number", height, dtype=pl.String, eager=True),

@@ -38,6 +38,10 @@ sheet's by its kind). A carried field still empty on the table's first row is re
 that is carried, or a carried field under a `Long` that drops its empty cells or runs key by key, raises `LayoutError`
 when the reader is built.
 
+`flatread.next`'s `Numbered` numbers each row as the file does with `of="file"`, as 7.x's `_numbered` does: its line
+in a text file (a row's first, where a quoted cell runs over several), its row in a sheet. `of="table"`, each row's place
+in the table from `start`, stays the default; a `start` other than 1 with `of="file"` raises `LayoutError`.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
