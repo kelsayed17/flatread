@@ -57,7 +57,7 @@ class Reader[RowT: msgspec.Struct]:
         null_values: Collection[str] = (),
         empty: bool | None = None,
     ) -> None:
-        from flatread.next._stages import Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
+        from flatread.next._stages import Fixed, Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
 
         given: dict[str, object] = {"table": table, "shape": shape, "cells": list(cells), "source": source}
         given |= {"null_values": list(null_values), "empty": empty}
@@ -77,6 +77,11 @@ class Reader[RowT: msgspec.Struct]:
             moments=getattr(format, "moments", False),
             text_numbers=getattr(format, "text_numbers", False),
         )
+        if isinstance(format, Fixed):
+            format.check(self._engine.columns, self._table.stated)
+        elif spanned := [column.field for column in self._engine.columns if column.span is not None]:
+            msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
+            raise LayoutError(msg)
         header = getattr(self._table, "header", None)  # a finder's header rule, which a finder of its own may lack
         if header is not None:
             header.check(self._engine.columns, self._engine.required)

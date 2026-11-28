@@ -14,7 +14,7 @@ import polars as pl
 
 from flatread import _native
 from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _unzipped
-from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _stacked
+from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
 from flatread.delimited import _BOM
 from flatread.errors import (
     ControlTotalError,
@@ -52,6 +52,7 @@ __all__ = [
     "Csv",
     "Cut",
     "Derived",
+    "Fixed",
     "Found",
     "Given",
     "Header",
@@ -287,6 +288,76 @@ class Csv:
             msg = "the body opens with two byte order marks: the second, U+FEFF, is the first cell's text"
             raise EncodingError(msg)
         return body
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class Fixed:
+    """A fixed-width text table: each line's cells at the places its row struct's ``Span`` fields lay out.
+
+    Each field the table finder does not state names a :class:`~flatread.fields.Span`, its cell's characters *start*
+    up to *end*, as Python slices count; the spans are in order, none empty or overlapping, and a stated field (a
+    trailer's group) takes none. Columns may touch (``000000006000000000``), so their places are the struct's, not
+    found in a header: a header, where the file writes one, is the labels, each in its column's place (the table
+    finder's to check, as for any format; :class:`Headerless` for none). A line laid out so is as long as the last
+    span's end with only spaces between its columns, and its row is each span's text stripped of its spaces. Any other
+    line (a title, a trailer, a line cut short) is a row of one cell, its text: a finder reads it by that text, and
+    refuses it as a row of the table with ``RaggedRowError``, naming it. *final_line_ending* is :class:`Csv`'s. Raises
+    ``EmptyBodyError`` for an empty body, ``EncodingError`` for one not UTF-8, and ``LayoutError`` when the reader is
+    built for a field out of its place or spans that are not in order.
+
+    It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
+    of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
+    """
+
+    #: The engine reads its cells as written: the spaces are stripped here, and nothing else is trimmed.
+    exact: typing.ClassVar[bool] = True
+
+    final_line_ending: bool | None = None
+
+    def check(self, columns: Sequence[Column], stated: Collection[str]) -> None:
+        """Raise ``LayoutError`` unless each of *columns* but the *stated* names a span, in order, and they none."""
+        for column in columns:
+            if (column.span is None) != (column.field in stated):
+                msg = f"the field {column.field!r} needs a Span, its column's place, and a stated field takes none"
+                raise LayoutError(msg)
+        spans = [column.span for column in columns if column.span is not None]
+        ends = [0, *(span.end for span in spans)]
+        if not spans or any(
+            span.start < end or span.end <= span.start for span, end in zip(spans, ends[:-1], strict=True)
+        ):
+            msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
+            raise LayoutError(msg)
+
+    def grid(self, stream: Stream, read: ReadContext) -> Lines:
+        """Return the file's rows: each line's cells at the spans, or the line as one cell where it is not laid out."""
+        body = stream.read()
+        if not body or body.isspace():
+            msg = "the body is empty"
+            raise EmptyBodyError(msg)
+        if self.final_line_ending is not None:
+            _check_ending(body, final_line_ending=self.final_line_ending)
+        spans = [column.span for column in read.columns.values() if column.span is not None]
+        ends = [0, *(span.end for span in spans)]
+        line = pl.col("line")
+        frame = _lines(body).to_frame("line")
+        laid = frame.select(
+            pl.all_horizontal(
+                line.str.len_chars() == spans[-1].end,
+                *(
+                    line.str.slice(end, span.start - end).str.strip_chars(" ") == ""
+                    for span, end in zip(spans, ends[:-1], strict=True)
+                ),
+            )
+        ).to_series()
+        cells = frame.select(
+            pl.when(laid)
+            .then(line.str.slice(span.start, span.end - span.start).str.strip_chars(" "))
+            .otherwise(line if at == 0 else pl.lit(None, pl.String))  # a line not laid out is one cell, its text
+            .alias(str(at))
+            for at, span in enumerate(spans)
+        )
+        widths = pl.select(pl.when(laid).then(len(spans)).otherwise(1).cast(pl.Int64)).to_series()
+        return Lines(cells=cells, widths=widths, raw=frame["line"], numbers=_numbered(frame.height))
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

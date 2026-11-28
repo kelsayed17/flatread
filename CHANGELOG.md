@@ -6,6 +6,8 @@ in the README, under "Versions".
 
 ## Unreleased
 
+`flatread.next` reads fixed-width text (`Fixed`), as 7.x's `FixedWidthFile` does: each field's cell at its `Span`.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

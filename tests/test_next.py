@@ -31,6 +31,7 @@ from flatread.errors import (
 from flatread.fields import AsWritten, Flag, Format, Joined, Label, Link, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
+from flatread.fixed import FixedWidthFile
 from flatread.next import extend as fx
 from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
@@ -741,9 +742,6 @@ def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_wh
     class Keyworded(msgspec.Struct, frozen=True, kw_only=True):
         a: str
 
-    class Spanned(msgspec.Struct, frozen=True):
-        a: Annotated[str, Span(0, 2)]
-
     class Joins(msgspec.Struct, frozen=True):
         a: Annotated[str, Joined("a")]
 
@@ -761,7 +759,6 @@ def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_wh
 
     for row, words in [
         (Keyworded, "keyword-only"),
-        (Spanned, "Span"),
         (Joins, "Joined"),
         (Addressed, "Cell"),
         (Aliased, "alternatives"),
@@ -2613,3 +2610,139 @@ class TestAClosingSeparator:
         reader = fr.Reader(_Volume, fr.Csv(separator="|", quote=None, closing="always"))
         with pytest.raises(RaggedRowError, match=r"line 3 does not end with its closing separator '\|'"):
             reader.rows(b"Symbol|Volume|\nA|1|\nB|2\n")
+
+
+class _Spanned(msgspec.Struct, frozen=True):
+    symbol: Annotated[str, Label("SYM"), Span(0, 4)]
+    count: Annotated[int, Label("COUNT"), Span(5, 10)]
+    rate: Annotated[float | None, Label("RATE"), Span(10, 15)]
+    day: Annotated[dt.date, Label("DAY"), Format("%Y%m%d"), Span(15, 23)]
+    open: Annotated[bool, Label("O"), Flag("Y", "N"), Span(23, 24)]
+
+
+_FIXED = fr.Reader(_Spanned, fr.Fixed())
+_SPANNED_HEADER = b"SYM  COUNTRATE DAY     O\n"
+_SPANNED_ROWS = b"AB   00012 1.5 20261106Y\nABCD     7     20261109N\n"
+
+
+class _HeaderlessFixed(FixedWidthFile[_Spanned]):
+    _header = False
+
+
+def test_a_fixed_width_file_reads_each_cell_at_its_span_stripped_of_its_spaces() -> None:
+    assert _FIXED.rows(_SPANNED_HEADER + _SPANNED_ROWS) == [
+        _Spanned("AB", 12, 1.5, dt.date(2026, 11, 6), open=True),
+        _Spanned("ABCD", 7, None, dt.date(2026, 11, 9), open=False),
+    ]
+
+
+def test_a_fixed_width_file_without_a_header_reads_every_line_as_a_row() -> None:
+    reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless())
+    assert reader.rows(_SPANNED_ROWS)[1] == _Spanned("ABCD", 7, None, dt.date(2026, 11, 9), open=False)
+
+
+def test_a_fixed_width_file_s_columns_may_touch() -> None:
+    class Volume(msgspec.Struct, frozen=True):
+        series: Annotated[int, Span(0, 9)]
+        volume: Annotated[int, Span(9, 18)]
+
+    reader = fr.Reader(Volume, fr.Fixed(), table=fr.Headerless())
+    assert reader.rows(b"000000006000000000\r\n") == [Volume(6, 0)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _SPANNED_HEADER + _SPANNED_ROWS,
+        _SPANNED_HEADER + b"ABCD 12345-2.0520261106Y\r\n",
+        _SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n",
+        _SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n",
+        _SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n",
+        _SPANNED_HEADER + b"     00012 1.5 20261106Y\n",
+        b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS,
+        b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS,
+        _SPANNED_HEADER,
+    ],
+)
+def test_a_fixed_width_file_reads_as_7x_reads_it(body: bytes) -> None:
+    def outcome(read: typing.Callable[[bytes], pl.DataFrame]) -> object:
+        try:
+            return read(body).to_dicts()
+        except ReadError as e:
+            return type(e)
+
+    assert outcome(_FIXED.frame) == outcome(FixedWidthFile(_Spanned).frame)
+    headless = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless())
+    assert outcome(headless.frame) == outcome(_HeaderlessFixed(_Spanned).frame)
+
+
+@pytest.mark.parametrize(
+    ("body", "error", "words"),
+    [
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n", RaggedRowError, "row 2 has 1 fields"),
+        (_SPANNED_HEADER + b"AB   1 1.5 20261106Y\n", RaggedRowError, "row 2 has 1 fields"),
+        (_SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n", RaggedRowError, "row 2 has 1 fields"),
+        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", RaggedRowError, "row 4 has 1 fields"),
+        (b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS, RaggedRowError, "not the header's 1"),
+        (b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS, UnknownLayoutError, r"the header \['SYM'.*''\] is not"),
+        (_SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n", ReadError, "the 'COUNT' cell '0001x' is not a whole number"),
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261131Y\n", ReadError, "the 'DAY' cell '20261131' is not a date"),
+        (_SPANNED_HEADER + b"AB   \t0012 1.5 20261106Y\n", ReadError, r"the 'COUNT' cell '\\t0012' is not a whole"),
+        (_SPANNED_HEADER, EmptyBodyError, "a header and no rows"),
+        (b"  \n", EmptyBodyError, "the body is empty"),
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261106\xff\n", EncodingError, "not UTF-8"),
+    ],
+)
+def test_a_fixed_width_file_that_is_not_its_table_raises(body: bytes, error: type[ReadError], words: str) -> None:
+    with pytest.raises(error, match=words):
+        _FIXED.frame(body)
+
+
+def test_a_fixed_width_file_s_final_line_ending_is_checked() -> None:
+    reader = fr.Reader(_Spanned, fr.Fixed(final_line_ending=True))
+    with pytest.raises(TruncatedFileError, match="it was cut"):
+        reader.frame(_SPANNED_HEADER + b"AB   00012 1.5 20261106Y")
+
+
+def test_a_fixed_width_cell_that_is_a_null_word_once_stripped_holds_no_value() -> None:
+    reader = fr.Reader(_Spanned, fr.Fixed(), null_values=["-99"])
+    assert reader.rows(_SPANNED_HEADER + b"AB   00012 -99 20261106Y\n")[0].rate is None
+
+
+def test_a_trailer_states_a_field_beside_a_fixed_width_file_s_spans() -> None:
+    class Stamped(msgspec.Struct, frozen=True):
+        symbol: Annotated[str, Span(0, 6)]
+        count: Annotated[int, Span(6, 12)]
+        stamp: Annotated[dt.date, Format("%Y%m%d")]
+
+    reader = fr.Reader(Stamped, fr.Fixed(), table=fr.Trailer(re.compile(r"END (?P<stamp>\d{8}) (?P<count>\d+)")))
+    body = b"symbolcount \nACME  000012\nEND 20261116 1\n"
+    assert reader.rows(body) == [Stamped("ACME", 12, dt.date(2026, 11, 16))]
+
+
+def test_a_fixed_width_layout_out_of_place_is_refused_when_built() -> None:
+    class Unspanned(msgspec.Struct, frozen=True):
+        a: Annotated[str, Span(0, 2)]
+        b: str
+
+    class Overlapping(msgspec.Struct, frozen=True):
+        a: Annotated[str, Span(0, 4)]
+        b: Annotated[str, Span(3, 6)]
+
+    class Empty(msgspec.Struct, frozen=True):
+        a: Annotated[str, Span(2, 2)]
+
+    trailer = fr.Trailer(re.compile(r"(?P<a>\w+)"))
+    for row, table, words in [
+        (Unspanned, None, "the field 'b' needs a Span"),
+        (Overlapping, trailer, "the field 'a' needs a Span, .* a stated field takes none"),
+        (Overlapping, None, "not one or more, in order"),
+        (Empty, None, "not one or more, in order"),
+    ]:
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(row, fr.Fixed(), table=table)
+
+
+def test_a_span_is_refused_when_built_under_any_format_but_fixed() -> None:
+    with pytest.raises(LayoutError, match=r"the fields \['symbol', .*\] name a Span, .* which only Fixed reads"):
+        fr.Reader(_Spanned, fr.Csv())

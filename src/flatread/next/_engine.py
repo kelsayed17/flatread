@@ -369,7 +369,7 @@ def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, mome
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one.
     """
     metadata = _metadata(field.type)
-    for marker in (Span, Joined, Cell):
+    for marker in (Joined, Cell):
         if _marker(metadata, marker) is not None:
             msg = f"the field {row.__name__}.{field.name} is a {marker.__name__}'s, which flatread.next lacks"
             raise LayoutError(msg)
@@ -391,7 +391,7 @@ def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, mome
         scalar,
         written,
         _marker(metadata, Flag),
-        None,
+        _marker(metadata, Span),
         aliases=() if named is None else tuple(named.alternatives),
         shape=_marker(metadata, Shape),
         literal=_literal(field.type),

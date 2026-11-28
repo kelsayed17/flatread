@@ -7,8 +7,8 @@ polars DataFrame of the struct's fields) and ``reader.rows(body)`` (a list of th
 :mod:`flatread.next.extend`.
 
 * sources: :class:`Zip`, :class:`Transcoded`;
-* formats: :class:`Csv`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a :class:`Layout`), :class:`Sdmx`,
-  :class:`Html`, :class:`HtmlRecords`;
+* formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
+  :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`;
 * table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
   :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`;
   a finder's header rule: :class:`Headers`, :class:`Named`;
@@ -27,6 +27,7 @@ from flatread.next._stages import (
     Csv,
     Cut,
     Derived,
+    Fixed,
     Found,
     Given,
     Header,
@@ -53,6 +54,7 @@ __all__ = [
     "Csv",
     "Cut",
     "Derived",
+    "Fixed",
     "Found",
     "Given",
     "Header",
