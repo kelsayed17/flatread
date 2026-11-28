@@ -6,6 +6,10 @@ in the README, under "Versions".
 
 ## Unreleased
 
+A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
+smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
+from `pyproject.toml`'s version, releases nothing.
+
 `flatread.next` reads fixed-width text (`Fixed`), as 7.x's `FixedWidthFile` does: each field's cell at its `Span`.
 
 `flatread.next` reads the `Joined` marker, as 7.x does: a date written across two columns, the field's own and the
