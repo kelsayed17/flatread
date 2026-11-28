@@ -28,7 +28,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.fields import AsWritten, Flag, Format, Joined, Label, Link, NonFinite, Span
+from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
 from flatread.fixed import FixedWidthFile
@@ -3138,3 +3138,116 @@ class TestANonFiniteField:
         row = msgspec.defstruct("Row", [("value", kind)], frozen=True)
         with pytest.raises(LayoutError, match=r"^the field 'value' is no float, so it takes no NonFinite$"):
             fr.Reader(row, fr.Csv())
+
+
+class TestACarriedField:
+    """A group's label written on its first row alone (``Carried``), each empty cell the one above, as 7.x's Carried."""
+
+    class Holding(msgspec.Struct, frozen=True, gc=False):
+        sector: Annotated[str, Label("SECTOR"), Carried()]
+        name: Annotated[str, Label("NAME")]
+        value: Annotated[float, Label("VALUE")]
+
+    class Dated(msgspec.Struct, frozen=True, gc=False):
+        """A sheet's group of a date cell and an optional note, carried by their kinds."""
+
+        day: Annotated[dt.date, Label("Day"), Carried()]
+        note: Annotated[str | None, Label("Note"), Carried()]
+        count: Annotated[int, Label("Count")]
+
+    class Record(msgspec.Struct, frozen=True, gc=False):
+        group: Annotated[str, Label("g"), Carried()]
+        key: str
+        value: int | None
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[], object]) -> object:
+        try:
+            return read()
+        except ReadError as e:
+            return type(e)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"SECTOR,NAME,VALUE\nBanks,a,1\n,b,2\nOil,c,3\n,d,4\n",
+            b"SECTOR,NAME,VALUE\n,a,1\nBanks,b,2\n",
+            b"SECTOR,NAME,VALUE\nBanks,a,1\n,b,x\n",
+        ],
+        ids=["groups", "a first row without its group", "a bad cell below"],
+    )
+    def test_a_csv_carries_its_groups_down_as_7x_carried_does(self, body: bytes) -> None:
+        from flatread.core import Carried as SevenCarried  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.delimited import CsvFile  # noqa: PLC0415
+
+        class Seven(SevenCarried[TestACarriedField.Holding], CsvFile[TestACarriedField.Holding]):
+            _carried = ("sector",)
+
+        seven = self._outcome(lambda: Seven(self.Holding).rows(body))
+        assert self._outcome(lambda: fr.Reader(self.Holding, fr.Csv()).rows(body)) == seven
+
+    def test_a_first_row_without_its_group_is_refused_as_an_empty_cell(self) -> None:
+        with pytest.raises(ReadError, match=r"^the \['SECTOR'\] columns have an empty cell, .*: row 2$"):
+            fr.Reader(self.Holding, fr.Csv()).rows(b"SECTOR,NAME,VALUE\n,a,1\n")
+
+    def test_a_cell_is_carried_once_cleaned_and_blanked(self) -> None:
+        reader = fr.Reader(self.Holding, fr.Csv(), cells=[fr.Padded()], null_values=["-"])
+        assert reader.rows(b"SECTOR,NAME,VALUE\nBanks ,a,1\n   ,b,2\n-,c,3\n") == [
+            self.Holding("Banks", "a", 1.0),
+            self.Holding("Banks", "b", 2.0),
+            self.Holding("Banks", "c", 3.0),
+        ]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            [[_DAY, "x", 1], [None, None, 2], [dt.date(2026, 2, 3), None, 3], [None, "y", 4]],
+            [[None, "x", 1], [_DAY, None, 2]],
+            [[_DAY, None, 1], [None, None, 2]],
+        ],
+        ids=["groups", "a first row without its date", "no note at all"],
+    )
+    def test_a_sheet_carries_each_cell_by_its_kind_as_7x_carried_does(self, rows: list[list[Cell]]) -> None:
+        from flatread.core import Carried as SevenCarried  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.sheets import SheetFile  # noqa: PLC0415
+
+        class Seven(SevenCarried[TestACarriedField.Dated], SheetFile[TestACarriedField.Dated]):
+            _carried = ("day", "note")
+
+        body = workbook({"S": [["Day", "Note", "Count"], *rows]})
+        seven = self._outcome(lambda: Seven(self.Dated, sheet="S").rows(body))
+        assert self._outcome(lambda: fr.Reader(self.Dated, fr.Sheet()).rows(body)) == seven
+
+    def test_a_long_table_s_record_is_carried_as_7x_carried_after_long_file_does(self) -> None:
+        from flatread.core import Carried as SevenCarried  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.delimited import CsvFile  # noqa: PLC0415
+        from flatread.layout import LongFile  # noqa: PLC0415
+
+        class Seven(
+            LongFile[TestACarriedField.Record],
+            SevenCarried[TestACarriedField.Record],
+            CsvFile[TestACarriedField.Record],
+        ):
+            _keys = re.compile(r"VX\d")
+            _carried = ("group",)
+
+        body = b"g,VX1,VX2\na,1,2\n,3,\nb,,4\n"
+        reader = fr.Reader(self.Record, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX\d")))
+        assert reader.rows(body) == Seven(self.Record).rows(body)
+
+    @pytest.mark.parametrize(
+        "shape",
+        [fr.Long(keys=re.compile(r"VX\d"), empty_cells="drop"), fr.Long(keys=re.compile(r"VX\d"), by_key=True)],
+        ids=["drop", "by key"],
+    )
+    def test_a_long_table_out_of_the_wide_table_s_order_refuses_it_when_built(self, shape: fr.Long) -> None:
+        with pytest.raises(LayoutError, match=r"^the fields \['group'\] are carried down the long table's rows"):
+            fr.Reader(self.Record, fr.Csv(), shape=shape)
+
+    def test_a_cell_field_refuses_it_when_built(self) -> None:
+        class Stated(msgspec.Struct, frozen=True, gc=False):
+            code: Annotated[str, At("A1"), Carried()]
+            name: Annotated[str, Label("Name")]
+
+        with pytest.raises(LayoutError, match=r"^the field 'code' is a Cell's, one cell for every row, so it carries"):
+            fr.Reader(Stated, fr.Sheet())

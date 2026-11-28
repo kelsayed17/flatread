@@ -32,6 +32,12 @@ marked `NonFinite()` takes NaN, the infinities and a number past a float's range
 `-Infinity`, `1e999`), where every other float field still refuses them. On a field that is no float it raises
 `LayoutError` when the reader is built. A sheet's text cell `nan` is still no number cell.
 
+`flatread.next` reads the `Carried` marker (`flatread.fields`), 7.x's `Carried` piece as a field's own: a group's label
+written on its first row alone, each empty cell taking the one above it once cleaned and shaped, before it is typed (a
+sheet's by its kind). A carried field still empty on the table's first row is refused as an empty cell. A `Cell` field
+that is carried, or a carried field under a `Long` that drops its empty cells or runs key by key, raises `LayoutError`
+when the reader is built.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

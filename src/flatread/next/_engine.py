@@ -42,7 +42,7 @@ from flatread.core import (
     _typed,
 )
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
-from flatread.fields import AsWritten, Cell, Flag, Format, Joined, Label, NonFinite, Shape, Span
+from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, NonFinite, Shape, Span
 from flatread.next._model import Cleaner, ReadContext, Table
 
 __all__ = ["Engine"]
@@ -109,6 +109,10 @@ class Engine[RowT: msgspec.Struct]:
         #: The float fields marked ``NonFinite()``: NaN and the infinities are values there, refused everywhere else.
         self.non_finite = frozenset(
             field.name for field in fields if any(isinstance(meta, NonFinite) for meta in _metadata(field.type))
+        )
+        #: The fields marked ``Carried()``: an empty cell is the one above it, once cleaned, before it is typed.
+        self.carried = frozenset(
+            field.name for field in fields if any(isinstance(meta, Carried) for meta in _metadata(field.type))
         )
         self._rows_required = rows_required
         self._exact = exact
@@ -196,7 +200,7 @@ class Engine[RowT: msgspec.Struct]:
 
         ``_native.type_plain`` types each in one pass by the rules :meth:`_typed` reads a column by
         (``rust/typing.rs``); a column a cell of which is not its type is left out, for :meth:`_typed` to raise on,
-        naming the cell. A column of *done*'s fields a format has typed already.
+        naming the cell. A column of *done*'s fields a format has typed already; a carried one is filled first.
         """
         plain = [
             column
@@ -206,6 +210,7 @@ class Engine[RowT: msgspec.Struct]:
             and column.flag is None
             and column.scalar in _SCALARS
             and column.field not in done
+            and column.field not in self.carried
         ]
         if not plain:
             return {}
@@ -232,11 +237,13 @@ class Engine[RowT: msgspec.Struct]:
     def _from_cells(
         self, column: Column, cells: pl.Series, cleaners: Sequence[Cleaner], numbers: pl.Series
     ) -> pl.Series:
-        """Return *column*'s values from a text table's *cells*, blanked, cleaned and typed.
+        """Return *column*'s values from a text table's *cells*, blanked, cleaned, carried down and typed.
 
         A column of few distinct cells (a long table's record, its date repeated on each key's row) is typed a cell
-        once, unless a cleaner cleans it, which may read the column whole.
+        once, unless a cleaner cleans it, which may read the column whole, or it is carried, each cell by the one above.
         """
+        if column.field in self.carried:
+            return self._from_text(column, self._blanked(column, cells, cleaners).forward_fill(), numbers)
         uniques = cells.unique(maintain_order=True)
         if cleaners or uniques.len() * 2 > cells.len():
             return self._from_text(column, self._blanked(column, cells, cleaners), numbers)
@@ -276,6 +283,9 @@ class Engine[RowT: msgspec.Struct]:
         assert table.moments is not None  # noqa: S101
         kinds = table.kinds[column.label]
         floats, moments = table.floats[column.label], table.moments[column.label]
+        if column.field in self.carried:  # an empty cell is the one above it, its kind and value too
+            above = _above(text)
+            text, kinds, floats, moments = (series.gather(above) for series in (text, kinds, floats, moments))
         is_text = kinds.is_null() | (kinds == "text")
         if column.scalar is str:
             if column.field in self.as_written or column.field in self.texts:
@@ -412,7 +422,7 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
-    whose address is no cell as Excel names one, or a ``NonFinite`` field that is no float.
+    whose address is no cell as Excel names one, a ``NonFinite`` field that is no float, or a carried ``Cell``.
     """
     metadata = _metadata(field.type)
     cell = _marker(metadata, Cell)
@@ -423,6 +433,9 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     except LayoutError as e:
         msg = f"the field {field.name!r}: {e}"
         raise LayoutError(msg) from e
+    if cell is not None and _marker(metadata, Carried) is not None:
+        msg = f"the field {field.name!r} is a Cell's, one cell for every row, so it carries nothing down"
+        raise LayoutError(msg)
     if _marker(metadata, NonFinite) is not None and scalar is not float:
         msg = f"the field {field.name!r} is no float, so it takes no NonFinite"
         raise LayoutError(msg)
@@ -451,6 +464,12 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
 
 def _metadata(annotation: object) -> tuple[object, ...]:
     return typing.get_args(annotation)[1:] if typing.get_origin(annotation) is typing.Annotated else ()
+
+
+def _above(text: pl.Series) -> pl.Series:
+    """Return each row's own place where *text* holds a value, else the place of the nearest row above that does."""
+    place = pl.int_range(pl.len(), dtype=pl.UInt32)
+    return text.to_frame().select(pl.when(pl.first().is_not_null()).then(place).forward_fill()).to_series()
 
 
 def _nulls(text: pl.Series) -> pl.Series:

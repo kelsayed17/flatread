@@ -8,13 +8,14 @@ written across two columns (a month's name and its year) names the second with :
 format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-width file's field gives
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
 from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
-:class:`NonFinite`. msgspec ignores the metadata: the struct's JSON keys stay its field names.
+:class:`NonFinite`, and a group's label written on its first row alone, :class:`Carried`. msgspec ignores the
+metadata: the struct's JSON keys stay its field names.
 """
 
 import dataclasses
 from typing import NamedTuple
 
-__all__ = ["AsWritten", "Cell", "Flag", "Format", "Joined", "Label", "Link", "NonFinite", "Shape", "Span"]
+__all__ = ["AsWritten", "Carried", "Cell", "Flag", "Format", "Joined", "Label", "Link", "NonFinite", "Shape", "Span"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -37,6 +38,17 @@ class NonFinite:
     Its text is read as polars reads a float: ``nan`` and ``inf`` or ``infinity`` in any case, signed or not, and a
     number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row. A
     field that is no float raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    """
+
+
+@dataclasses.dataclass(frozen=True)
+class Carried:
+    """A group's label written on its first row alone (a sector over its holdings), ``flatread.next``'s readers.
+
+    Where a row leaves the field empty, it takes the value of the row above: its text is filled once cleaned and
+    shaped, before it is typed. A carried field still empty on the table's first row is refused as any empty cell
+    is, unless it admits ``None``. A ``Cell`` field, one cell for every row, carries nothing: it raises
+    ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
     """
 
 
