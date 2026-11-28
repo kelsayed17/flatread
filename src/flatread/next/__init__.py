@@ -2,10 +2,13 @@
 
 ``Reader(Row, Csv(separator="|"), table=Trailer(...), shape=Long(...), cells=[Padded()], source=Zip(...))``: each
 stage is one frozen value with one job, configured by keyword. A read has two outputs, ``reader.frame(body)`` (a
-polars DataFrame of the struct's fields) and ``reader.rows(body)`` (a list of the struct); a field's markers are in
-:mod:`flatread.fields`, a read's errors in :mod:`flatread.errors`, and the protocols for a stage of a format's own in
-:mod:`flatread.next.extend`.
+polars DataFrame of the struct's fields) and ``reader.rows(body)`` (a list of the struct). A field's markers are here
+too, beside the stages that read them (defined in :mod:`flatread.fields`); a read's errors are in
+:mod:`flatread.errors`, and the protocols for a stage of a format's own in :mod:`flatread.next.extend`.
 
+* field markers: :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`, :class:`Joined`, :class:`Span`,
+  :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`, :class:`Carried`; a text field's pattern is
+  msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape`` marker, still read, is not exported);
 * sources: :class:`Zip`, :class:`Transcoded`;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
   :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`,
@@ -19,6 +22,7 @@ polars DataFrame of the struct's fields) and ``reader.rows(body)`` (a list of th
 Not yet stable: this module's names may change in any 0.x release.
 """
 
+from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.next._headers import Headers, Named
 from flatread.next._markup import Xml, XmlRecords
 from flatread.next._pages import Html, HtmlRecords
@@ -52,11 +56,16 @@ from flatread.next._stages import (
 )
 
 __all__ = [
+    "AsWritten",
     "Beside",
+    "Carried",
+    "Cell",
     "Csv",
     "Cut",
     "Derived",
     "Fixed",
+    "Flag",
+    "Format",
     "Found",
     "Given",
     "Header",
@@ -64,11 +73,16 @@ __all__ = [
     "Headers",
     "Html",
     "HtmlRecords",
+    "Joined",
     "Keyed",
+    "Label",
     "Layout",
+    "Link",
     "Long",
     "Named",
+    "NonFinite",
     "Noted",
+    "NumberText",
     "Numbered",
     "Observations",
     "Padded",
@@ -78,6 +92,7 @@ __all__ = [
     "Report",
     "Sdmx",
     "Sheet",
+    "Span",
     "Text",
     "Thousands",
     "Titled",

@@ -531,7 +531,7 @@ _BOUNDS: typing.Final[dict[str, tuple[typing.Callable[[pl.Series, typing.Any], p
     "multiple_of": (lambda value, bound: value % bound == 0, "a multiple of"),
     "min_length": (lambda value, bound: value.str.len_chars() >= bound, "at least this long:"),
     "max_length": (lambda value, bound: value.str.len_chars() <= bound, "at most this long:"),
-    "pattern": (lambda value, bound: value.str.contains(str(bound)), "matching"),
+    "pattern": (lambda value, bound: value.str.contains(str(bound)), "a match for"),
 }
 
 

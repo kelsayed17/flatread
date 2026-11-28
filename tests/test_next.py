@@ -160,12 +160,22 @@ class _Bounded(msgspec.Struct, frozen=True):
     close: Annotated[float, msgspec.Meta(ge=0)]
 
 
-@pytest.mark.parametrize(("row", "words"), [("ACME,-1", "at least 0"), ("acme,1", "matching"), ("ACMEXY,1", "long")])
+@pytest.mark.parametrize(
+    ("row", "words"),
+    [("ACME,-1", "at least 0"), ("acme,1", r"is not a match for '\^\[A-Z\]\+\$'"), ("ACMEXY,1", "long")],
+)
 def test_a_msgspec_meta_is_honored_naming_the_row_by_its_line(row: str, words: str) -> None:
     reader = fr.Reader(_Bounded, fr.Csv())
     assert reader.rows(b"symbol,close\nACME,0\n") == [_Bounded("ACME", 0.0)]
     with pytest.raises(ReadError, match=f"{words}.*: row 3"):
         reader.frame(f"symbol,close\nACME,1\n{row}\n".encode())
+
+
+def test_a_msgspec_pattern_is_honored_by_a_sheet_s_one_load_read_too() -> None:
+    reader = fr.Reader(_Bounded, fr.Sheet())
+    assert reader.rows(workbook({"S": [["symbol", "close"], ["ACME", 1.5]]})) == [_Bounded("ACME", 1.5)]
+    with pytest.raises(ReadError, match=r"the 'symbol' cell 'acme' is not a match for '\^\[A-Z\]\+\$': row 2"):
+        reader.rows(workbook({"S": [["symbol", "close"], ["acme", 1.5]]}))
 
 
 class _Trade(msgspec.Struct, frozen=True):

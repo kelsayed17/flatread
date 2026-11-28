@@ -197,6 +197,13 @@ raises with it too. A `Long` after it finds its keys there.
 stated). It is for a stage of one's own built on another reader, as `Derived` is, which read through the reader's
 private `_read` before. A `Reader`'s own outputs stay `frame` and `rows`.
 
+`flatread.next` exports the field markers beside its stages (`Label`, `Format`, `AsWritten`, `Flag`, `Joined`, `Span`,
+`Cell`, `Link`, `NonFinite`, `NumberText`, `Carried`), so one import builds a reader: `fr.Label("Date")`. They are the
+`flatread.fields` classes themselves, which 7.x keeps importing. `Shape` is not exported: a text field's pattern is
+msgspec's own `Meta(pattern=...)`, which every `flatread.next` read checks (a CSV's, a sheet's one-load read too) and
+msgspec checks decoding the same struct; `next` still reads a `Shape` on a struct 7.x shares. A cell a pattern refuses
+is now "not a match for '...'", where it was "not matching '...'".
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being
