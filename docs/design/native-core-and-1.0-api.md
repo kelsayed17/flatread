@@ -113,9 +113,7 @@ ports above. 7.x cannot be deleted until each of these has a `next` stage or opt
 
 1. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
    forward-only stream, a change to the reader's input of its own.
-2. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
-   by key is refused, where 7.x filled it in the wide table, before reading it long.
-3. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+2. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
    `Column` is part of `next`'s protocols, so it stays public.
 
@@ -144,7 +142,9 @@ infinity refused, natively and in polars; `+INF`, which 7.x took, is refused), a
 (`Sdmx(rows="series")`, for `SdmxSeries`: a row a series, its attributes and, by the `Annotation` marker, for
 `_described`, its annotations' texts, in the struct's order).
 
-Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
+Dropped by design: a field carried before its table is read long (a `Carried` field under a `Long` that drops cells
+or runs key by key, where 7.x filled the wide table first), which no reader of the client code combines and `next`
+refuses when the reader is built; a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
 (`CsvFile._check`), a check per part of a zip (`ZippedFiles._part`), and a sheet cell's value hook (`SheetFile._value`).
 The struct is the schema: a field states its own label, and a type alias states a format once for every field that
 uses it (`UsDate = Annotated[dt.date, Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or
