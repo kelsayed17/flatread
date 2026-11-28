@@ -3902,3 +3902,53 @@ class TestASheetsBlankRows:
         skip: typing.Any = "skip"
         with pytest.raises(LayoutError, match=r"^a sheet's blank row is refused, dropped or kept, not 'skip'$"):
             fr.Sheet(blank_rows=skip)
+
+
+class TestAStrippedHeader:
+    """``Header(strip=True)``: a header's cells read stripped of their whitespace, as 7.x's ``_strip`` reads them."""
+
+    class Rate(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[dt.date, Label("Date")]
+        rate: Annotated[float, Label("Rate")]
+
+    _BODY = workbook({"S": [["  Date", "Rate  "], [dt.date(2026, 1, 2), 4.5]]})
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[typing.Any]], body: bytes) -> object:
+        try:
+            return read(body)
+        except ReadError as e:
+            return type(e)
+
+    @pytest.mark.parametrize("strip", [False, True])
+    def test_a_padded_heading_reads_as_sheet_file_reads_it(self, *, strip: bool) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SheetFile[TestAStrippedHeader.Rate]):
+            _strip = strip
+
+        reader = fr.Reader(self.Rate, fr.Sheet(), table=fr.Header(strip=strip))
+        expected = [self.Rate(dt.date(2026, 1, 2), 4.5)] if strip else UnknownLayoutError
+        assert self._outcome(reader.rows, self._BODY) == self._outcome(Seven(self.Rate, sheet="S").rows, self._BODY)
+        assert self._outcome(reader.rows, self._BODY) == expected
+
+    def test_a_long_table_s_keys_are_its_stripped_headings(self) -> None:
+        from flatread.sheets import LongFile, SheetFile  # noqa: PLC0415 (the 7.x readers it replaces)
+
+        class Regional(msgspec.Struct, frozen=True, gc=False):
+            day: Annotated[dt.date, Label("Date")]
+            region: str
+            value: float | None
+
+        class Seven(LongFile[Regional], SheetFile[Regional]):
+            _keys = re.compile(r".+", re.DOTALL)
+            _strip = True
+
+        body = workbook({"S": [["Date ", " East", "West "], [dt.date(2026, 1, 2), 1, 2]]})
+        long = fr.Long(keys=re.compile(r".+", re.DOTALL))
+        reader = fr.Reader(Regional, fr.Sheet(), table=fr.Header(strip=True), shape=long)
+        expected = [Regional(dt.date(2026, 1, 2), "East", 1.0), Regional(dt.date(2026, 1, 2), "West", 2.0)]
+        assert reader.rows(body) == Seven(Regional, sheet="S").rows(body) == expected
+
+    def test_a_csv_s_header_is_stripped_too(self) -> None:
+        assert fr.Reader(_WhereName, fr.Csv(), table=fr.Header(strip=True)).rows(b" Name \na\n") == [_WhereName("a")]

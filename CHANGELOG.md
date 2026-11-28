@@ -87,6 +87,11 @@ the sheet's own row. `Cut` and `Found` drop their empty rows, as before. A sheet
 empty row too, as 7.x's does, where it read a row of no values: `Sheet(blank_rows="keep")` reads it so. The grid
 carries the rule (`Cells.blank_rows`, in `flatread.next.extend`).
 
+`flatread.next`'s `Header` reads each header cell stripped of its whitespace with `strip=True`, as 7.x's `_strip`
+does: a positional header of padded headings (EIA's) matches the struct's labels, a header rule reads the stripped
+cells, and a `Long` shape's keys are them. A sheet's header was already read from its own row, a date or boolean
+heading its text and a repeated one twice.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

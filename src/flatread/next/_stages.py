@@ -999,8 +999,11 @@ class Derived:
 # --- Table finders ---
 
 
-def _header_table(grid: Grid) -> Table:
-    """Return *grid*'s table: its first row the header (or the header its format states), every other row a row."""
+def _header_table(grid: Grid, *, strip: bool = False) -> Table:
+    """Return *grid*'s table: its first row the header (or the header its format states), every other row a row.
+
+    With *strip*, each header cell is read stripped of its whitespace.
+    """
     if isinstance(grid, Cells) and grid.header is not None:
         return _named(grid, grid.text.columns, list(grid.header))
     if not grid.height:
@@ -1020,7 +1023,7 @@ def _header_table(grid: Grid) -> Table:
             number = int(grid.numbers[0])
             msg = f"row {number} {grid.raw[0][:200]!r} is not laid out as the header"
             raise RaggedRowError(msg, row=number)
-        header = [cell or "" for cell in grid.cells.row(0)[:width]]
+        header = [(cell or "").strip() if strip else cell or "" for cell in grid.cells.row(0)[:width]]
         rows = grid.slice(1)
         if (wrong := (rows.widths != width).arg_true()).len():
             at = int(wrong[0])
@@ -1032,7 +1035,7 @@ def _header_table(grid: Grid) -> Table:
     # A sheet's header runs to its last filled cell; a row holding a cell right of it, or none at all, is no row.
     first = grid.text.row(0)
     width = max((at + 1 for at, cell in enumerate(first) if cell is not None), default=0)
-    header = [cell or "" for cell in first[:width]]
+    header = [(cell or "").strip() if strip else cell or "" for cell in first[:width]]
     rows = grid.slice(1)
     past = rows.text.columns[width:]
     beyond = rows.text.select(pl.any_horizontal(pl.col(past).is_not_null())).to_series() if past else None
@@ -1106,13 +1109,16 @@ class Header:
     hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s
     *blank_rows*). The header is the struct's labels in order, unless a *header*
     rule reads it (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first
-    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there.
+    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there. With *strip*, each
+    header cell is read stripped of its whitespace (EIA pads some headings), as 7.x's ``_strip`` reads it, whatever
+    reads it after: the struct's labels in order, a rule, or a shape's keys.
     """
 
     header_row: int = 1
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         if self.header_row < 1:
@@ -1124,7 +1130,7 @@ class Header:
         if 1 < self.header_row > grid.height:
             msg = f"the body has {grid.height} rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(self.header_row - 1)), self.header, read)
+        return _matched(_header_table(grid.slice(self.header_row - 1), strip=self.strip), self.header, read)
 
 
 @dataclasses.dataclass(frozen=True)
