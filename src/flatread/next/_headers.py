@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Sequence
 
 import polars as pl
 
-from flatread.core import _NUL, Column
+from flatread.core import _NUL, Column, _second
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 from flatread.next._model import ReadContext, Table
 
@@ -76,10 +76,11 @@ class Headers:
     """A file published under more than one header, each the struct's labels in order, some left out.
 
     *lacking* names every header the file has been published with by the fields it lacks: ``((), ("shares",))`` is
-    the struct's whole header and the one without ``shares``'s column. A body's header must be one of them, and a field
-    it lacks reads as null. A column under an *unread* label is dropped wherever it stands, and one under a *blank*
-    label too, once each of its cells is checked empty (Nasdaq's ``Filler``). A field a stage states (a trailer's
-    stamp) is in no header. A file whose headers follow a rule rather than a list is a :class:`HeaderRule` of its own.
+    the struct's whole header and the one without ``shares``'s column (a ``Joined`` field lacks both its columns). A
+    body's header must be one of them, and a field it lacks reads as null. A column under an *unread* label is dropped
+    wherever it stands, and one under a *blank* label too, once each of its cells is checked empty (Nasdaq's
+    ``Filler``). A field a stage states (a trailer's stamp) is in no header. A file whose headers follow a rule rather
+    than a list is a :class:`HeaderRule` of its own.
     """
 
     lacking: Sequence[Collection[str]] = ((),)
@@ -105,7 +106,9 @@ class Headers:
         table = _dropped(table, self.unread, self.blank)
         columns = _read(read)
         # A label two fields share is matched by place: each header names its columns as written, a NUL apart.
-        published = [[c for c in columns if c.field not in lacking] for lacking in self.lacking]
+        # A header lacking a Joined field lacks both its columns.
+        lacked = [{*lacking, *map(_second, lacking)} for lacking in self.lacking]
+        published = [[c for c in columns if c.field not in lacking] for lacking in lacked]
         shown = [tuple(_label(c.label) for c in published_columns) for published_columns in published]
         if (found := tuple(_header(table))) not in shown:
             msg = f"the header {header!r} is none of the file's {[list(h) for h in shown]}"

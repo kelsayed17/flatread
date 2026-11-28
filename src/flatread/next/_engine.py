@@ -26,6 +26,7 @@ from flatread.core import (
     _MOMENTS,
     _NUL,
     Column,
+    _address,
     _bare,
     _check_markers,
     _flagged,
@@ -34,7 +35,9 @@ from flatread.core import (
     _literal,
     _marker,
     _moment,
+    _parts,
     _scalar_type,
+    _second,
     _temporal,
     _typed,
 )
@@ -84,11 +87,18 @@ class Engine[RowT: msgspec.Struct]:
         # A label two fields share is two columns, by place (a header writes ``%`` twice): the later ones are named
         # as a finder names a repeated heading's later columns, by the label, a NUL and their count.
         seen: dict[str, int] = {}
+        own = [_column(field, moments=moments) for field in fields]
+        #: Each field's column; a ``Joined`` field's is two, its own and its second's, each read as text.
         self.columns = []
-        for field in fields:
-            column = _column(row, field, moments=moments)
+        for column in (part for field in own for part in _parts(field)):
             seen[column.label] = count = seen.get(column.label, -1) + 1
             self.columns.append(column._replace(label=f"{column.label}{_NUL}{count}") if count else column)
+        laid = {column.field: column.label for column in self.columns}
+        # Each field's own column, under its label as laid out; a Joined one's two cells are joined into its value.
+        self._own = [column._replace(label=laid[column.field]) for column in own]
+        self._joined = [column for column in self._own if column.joined is not None]
+        #: The columns read as their cells' text, whatever a sheet stored: each ``Joined`` field's two.
+        self.texts = frozenset(name for column in self._joined for name in (column.field, _second(column.field)))
         self.fields = [field.name for field in fields]
         self.labels = [column.label for column in self.columns]
         self._null_values = list(null_values)
@@ -109,12 +119,12 @@ class Engine[RowT: msgspec.Struct]:
             for field in fields
             if types.NoneType not in typing.get_args(_bare(field.type)) and field.name not in self._defaults
         ]
-        #: The fields that hold a value on every row: none admits ``None`` or has a default.
-        self.required = frozenset(self._required)
+        #: The fields that hold a value on every row: none admits ``None`` or has a default (a ``Joined`` one's two).
+        seconds = {_second(column.field) for column in self._joined if column.field in self._required}
+        self.required = frozenset(self._required) | seconds
         self._metas = {field.name: _metas(field.type) for field in fields}
         self.dtypes = {
-            column.field: _DTYPES.get(column.scalar) or _temporal(column.scalar, column.written)
-            for column in self.columns
+            column.field: _DTYPES.get(column.scalar) or _temporal(column.scalar, column.written) for column in self._own
         }
 
     def frame(self, table: Table, read: ReadContext, cleaners: Sequence[Cleaner] = ()) -> pl.DataFrame:
@@ -138,11 +148,14 @@ class Engine[RowT: msgspec.Struct]:
                 typed.append(fused[column.field])
             elif column.label in table.cells.columns:
                 typed.append(self._typed(column, table, cleaners, numbers))
-            else:  # a field the file states once, for every row (a trailer's stamp)
-                text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                value = self._from_text(column, self._blanked(column, text, cleaners), 1)
+            else:  # a field the file states once, for every row (a trailer's stamp, a sheet's Cell)
+                if (cell := read.cells.get(column.field)) is not None:  # typed by its kind, as its column's cell
+                    value = self._typed(column, cell, cleaners, cell.numbers)
+                else:
+                    text = pl.Series(column.label, [read.stated[column.field]], pl.String)
+                    value = self._from_text(column, self._blanked(column, text, cleaners), 1)
                 typed.append(value.new_from_index(0, table.cells.height))
-        frame = pl.DataFrame(typed)
+        frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
 
     def rows(self, frame: pl.DataFrame) -> list[RowT]:
@@ -150,6 +163,29 @@ class Engine[RowT: msgspec.Struct]:
         return list(map(self.row, *(column.to_list() for column in frame.iter_columns()), strict=True))
 
     # --- typing ---
+
+    def _join(self, frame: pl.DataFrame, numbers: pl.Series) -> pl.DataFrame:
+        """Return *frame* with each ``Joined`` field's two text cells joined and read as one by its Format.
+
+        Raises ``ReadError`` for a row holding one of the two cells and not the other.
+        """
+        for column in self._joined:
+            assert column.joined is not None  # noqa: S101 (a Joined field's)
+            assert column.written is not None  # noqa: S101 (_check_markers refuses a Joined field of no Format)
+            first, second = frame[column.field], frame[_second(column.field)]
+            if (found := _found(first.is_null() != second.is_null(), numbers)) is not None:
+                label, row = _shown(column.label), found[1]
+                msg = (
+                    f"row {row} holds one of the {label!r} and {column.joined.label!r} cells, which write one value"
+                    " together: both hold it, or neither"
+                )
+                raise ReadError(msg, row=row, label=label)
+            text = pl.select(pl.concat_str(first, second, separator=column.joined.separator)).to_series()
+            value = _moment(
+                text.alias(_shown(column.label)), _temporal(column.scalar, column.written), column.written, numbers
+            )
+            frame = frame.with_columns(value.alias(column.field)).drop(second.name)
+        return frame
 
     def _fused(self, table: Table, done: Collection[str] = ()) -> dict[str, pl.Series]:
         """Return the text table's plain columns (text, numbers, booleans) typed natively, by field.
@@ -238,7 +274,7 @@ class Engine[RowT: msgspec.Struct]:
         floats, moments = table.floats[column.label], table.moments[column.label]
         is_text = kinds.is_null() | (kinds == "text")
         if column.scalar is str:
-            if column.field in self.as_written:
+            if column.field in self.as_written or column.field in self.texts:
                 return text.alias(column.field)
             _refuse(text.is_not_null() & ~is_text, text, column, "text cell: mark the field AsWritten()", numbers)
             return text.alias(column.field)
@@ -323,7 +359,7 @@ class Engine[RowT: msgspec.Struct]:
         if self._rows_required and frame.is_empty():
             msg = "the body is a header and no rows"
             raise EmptyBodyError(msg)
-        labels = {column.field: _shown(column.label) for column in self.columns}
+        labels = {column.field: _shown(column.label) for column in self._own}
         for name, dtype in frame.schema.items():
             if dtype == pl.Float64 and (found := _found(~frame[name].is_finite().fill_null(value=True), numbers)):
                 msg = f"the [{labels[name]!r}] column holds NaN or an infinity, which is no number here: row {found[1]}"
@@ -336,7 +372,7 @@ class Engine[RowT: msgspec.Struct]:
                 f" row {row}"
             )
             raise ReadError(msg, row=row, label=next(label for label, at in empty.items() if at == row))
-        for column in self.columns:
+        for column in self._own:
             cells = frame[column.field]
             if column.shape is not None:
                 _refuse_values(
@@ -362,17 +398,17 @@ def _shown(label: str) -> str:
     return label.partition(_NUL)[0]
 
 
-def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Column:
+def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Column:
     """Return *field*'s column: its label (its own name, where it names no ``Label``), type and markers.
 
     A date-and-time or time field names the ``Format`` its text is written in, unless the format stores *moments*
-    (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one.
+    (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
+    is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
+    whose address is no cell as Excel names one.
     """
     metadata = _metadata(field.type)
-    for marker in (Span, Joined, Cell):
-        if _marker(metadata, marker) is not None:
-            msg = f"the field {row.__name__}.{field.name} is a {marker.__name__}'s, which flatread.next lacks"
-            raise LayoutError(msg)
+    cell = _marker(metadata, Cell)
+    joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
     try:
         scalar = _scalar_type(field.type)
@@ -380,9 +416,9 @@ def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, mome
         msg = f"the field {field.name!r}: {e}"
         raise LayoutError(msg) from e
     written = _marker(metadata, Format)
-    if written is None and scalar is dt.date:
+    if written is None and scalar is dt.date and joined is None:
         written = _ISO_DATE  # flatread.next: a bare date is ISO 8601's, exactly
-    if written is None and scalar in _MOMENTS - {dt.date} and not moments:
+    if written is None and scalar in _MOMENTS - {dt.date} and not moments and joined is None:
         msg = f"the field {field.name!r} needs the Format its text is written in"
         raise LayoutError(msg)
     column = Column(
@@ -391,8 +427,10 @@ def _column(row: type[msgspec.Struct], field: msgspec.structs.FieldInfo, *, mome
         scalar,
         written,
         _marker(metadata, Flag),
-        None,
+        _marker(metadata, Span),
         aliases=() if named is None else tuple(named.alternatives),
+        joined=joined,
+        cell=None if cell is None else _address(cell.address),
         shape=_marker(metadata, Shape),
         literal=_literal(field.type),
     )

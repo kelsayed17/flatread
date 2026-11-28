@@ -57,7 +57,7 @@ class Reader[RowT: msgspec.Struct]:
         null_values: Collection[str] = (),
         empty: bool | None = None,
     ) -> None:
-        from flatread.next._stages import Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
+        from flatread.next._stages import Fixed, Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
 
         given: dict[str, object] = {"table": table, "shape": shape, "cells": list(cells), "source": source}
         given |= {"null_values": list(null_values), "empty": empty}
@@ -77,9 +77,25 @@ class Reader[RowT: msgspec.Struct]:
             moments=getattr(format, "moments", False),
             text_numbers=getattr(format, "text_numbers", False),
         )
+        # A Cell field takes no column: one sheet cell states it (Sheet.grid notes it), so no header names it.
+        celled = [column.field for column in self._engine.columns if column.cell is not None]
+        if celled and not isinstance(format, Sheet):
+            msg = f"the field {celled[0]!r} is a Cell's, which only a sheet's reader reads"
+            raise LayoutError(msg)
+        # A format that lays its cells out by the struct (Fixed's spans, XmlRecords' paths) checks it when built.
+        if (check := getattr(format, "check", None)) is not None:
+            check(self._engine.columns, self._table)
+        if not isinstance(format, Fixed) and (
+            spanned := [column.field for column in self._engine.columns if column.span is not None]
+        ):
+            msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
+            raise LayoutError(msg)
         header = getattr(self._table, "header", None)  # a finder's header rule, which a finder of its own may lack
         if header is not None:
-            header.check(self._engine.columns, self._engine.required)
+            header.check(
+                [column for column in self._engine.columns if column.field not in celled],
+                self._engine.required - set(celled),
+            )
             if shape is not None:
                 msg = "a header rule reads the struct's columns and a shape the table as written: a reader takes one"
                 raise LayoutError(msg)
@@ -91,7 +107,8 @@ class Reader[RowT: msgspec.Struct]:
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
         # refused. Its every field is a plain one, as a column's kind then says all its cells are: a text column of a
-        # date's or a flag's is the grid's to read. A CSV's grid is native and as fast (Csv.grid).
+        # date's, a flag's or a Joined field's is the grid's to read, as is a Cell's, which no column holds. A CSV's
+        # grid is native and as fast (Csv.grid).
         direct = (
             isinstance(format, Sheet)
             and all(_plain(column) for column in self._engine.columns)
@@ -100,6 +117,8 @@ class Reader[RowT: msgspec.Struct]:
             and shape is None
             and not cells
             and not self._engine.as_written
+            and not self._engine.texts
+            and not celled
         )
         self._typed = (
             {column.label: _PARSED.get(column.scalar, pl.String) for column in self._engine.columns} if direct else None

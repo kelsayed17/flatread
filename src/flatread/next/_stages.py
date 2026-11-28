@@ -14,7 +14,7 @@ import polars as pl
 
 from flatread import _native
 from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _unzipped
-from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _stacked
+from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
 from flatread.delimited import _BOM
 from flatread.errors import (
     ControlTotalError,
@@ -52,6 +52,7 @@ __all__ = [
     "Csv",
     "Cut",
     "Derived",
+    "Fixed",
     "Found",
     "Given",
     "Header",
@@ -290,6 +291,83 @@ class Csv:
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
+class Fixed:
+    """A fixed-width text table: each line's cells at the places its row struct's ``Span`` fields lay out.
+
+    Each field the table finder does not state names a :class:`~flatread.fields.Span`, its cell's characters *start*
+    up to *end*, as Python slices count; the spans are in order, none empty or overlapping, and a stated field (a
+    trailer's group) takes none. Columns may touch (``000000006000000000``), so their places are the struct's, not
+    found in a header: a header, where the file writes one, is the labels, each in its column's place (the table
+    finder's to check, as for any format; :class:`Headerless` for none). A line laid out so is as long as the last
+    span's end with only spaces between its columns, and its row is each span's text stripped of its spaces. Any other
+    line (a title, a trailer, a line cut short) is a row of no cells, which no laid-out row is, beside its text: a
+    finder reads it by that text, and refuses it as the header or a row of the table with ``RaggedRowError``, naming
+    it. *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one
+    not UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order,
+    or a :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay
+    the cells out.
+
+    It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
+    of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
+    """
+
+    #: The engine reads its cells as written: the spaces are stripped here, and nothing else is trimmed.
+    exact: typing.ClassVar[bool] = True
+
+    final_line_ending: bool | None = None
+
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` unless each of *columns* but *table*'s stated ones names a span, in order."""
+        for column in columns:
+            if (column.span is None) != (column.field in table.stated):
+                msg = f"the field {column.field!r} needs a Span, its column's place, and a stated field takes none"
+                raise LayoutError(msg)
+        spans = [column.span for column in columns if column.span is not None]
+        ends = [0, *(span.end for span in spans)]
+        if not spans or any(
+            span.start < end or span.end <= span.start for span, end in zip(spans, ends[:-1], strict=True)
+        ):
+            msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
+            raise LayoutError(msg)
+        spanned = [column.field for column in columns if column.span is not None]
+        if isinstance(table, Headerless) and table.fields is not None and list(table.fields) != spanned:
+            msg = f"the Headerless fields {list(table.fields)} are not the spanned fields {spanned}, as the spans lie"
+            raise LayoutError(msg)
+
+    def grid(self, stream: Stream, read: ReadContext) -> Lines:
+        """Return the file's rows: each line's cells at the spans, or the line as one cell where it is not laid out."""
+        body = stream.read()
+        if not body or body.isspace():
+            msg = "the body is empty"
+            raise EmptyBodyError(msg)
+        if self.final_line_ending is not None:
+            _check_ending(body, final_line_ending=self.final_line_ending)
+        spans = [column.span for column in read.columns.values() if column.span is not None]
+        ends = [0, *(span.end for span in spans)]
+        line = pl.col("line")
+        frame = _lines(body).to_frame("line")
+        laid = frame.select(
+            pl.all_horizontal(
+                line.str.len_chars() == spans[-1].end,
+                *(
+                    line.str.slice(end, span.start - end).str.strip_chars(" ") == ""
+                    for span, end in zip(spans, ends[:-1], strict=True)
+                ),
+            )
+        ).to_series()
+        cells = frame.select(
+            pl.when(laid)
+            .then(line.str.slice(span.start, span.end - span.start).str.strip_chars(" "))
+            .otherwise(pl.lit(None, pl.String))
+            .alias(str(at))
+            for at, span in enumerate(spans)
+        )
+        # A line not laid out holds no cells: no laid-out row's width, whatever the spans' count.
+        widths = pl.select(pl.when(laid).then(len(spans)).otherwise(0).cast(pl.Int64)).to_series()
+        return Lines(cells=cells, widths=widths, raw=frame["line"], numbers=_numbered(frame.height))
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Sheet:
     """A workbook's sheet (``None``: its one sheet), each cell of the kind the workbook stored, beside its text.
 
@@ -357,8 +435,11 @@ class Sheet:
         return Table(pl.DataFrame(typed), pl.int_range(2, frame.height + 2, eager=True).alias("number"))
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four."""
-        del read
+        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four.
+
+        Each ``Cell`` field's cell is noted on *read*, from the whole sheet, before any finder cuts it: a cell outside
+        the sheet is an empty one.
+        """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
         from flatread.sheets import _BoundedXlsx, _loading, _sheet_named, _workbook  # noqa: PLC0415
@@ -385,7 +466,7 @@ class Sheet:
                 text = sheet.to_polars()
             floats, bools = (future.result() for future in loading)
         if not text.width:
-            return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height))
+            return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
         names = [str(at) for at in range(text.width)]
         for kind, frame in (("text", text), ("float", floats), ("boolean", bools)):
             if frame.shape != (text.height, len(places)):
@@ -444,7 +525,7 @@ class Sheet:
                 for c in timed
             )
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
-        return Cells(
+        cells = Cells(
             text=text,
             raw=raw.alias("raw"),
             numbers=_numbered(text.height),
@@ -452,6 +533,29 @@ class Sheet:
             floats=floats,
             moments=moments,
         )
+        return _stating(cells, places, read)
+
+
+def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
+    """Return a sheet's *grid*, each ``Cell`` field's cell in it noted on *read*: its text, and its kind kept.
+
+    *places* are the grid's columns' places on the sheet (``A`` is 0); a cell past its rows or columns is empty.
+    """
+    for column in read.columns.values():
+        if column.cell is None:
+            continue
+        row, at = column.cell
+        name = str(places.index(at)) if at in places and row <= grid.height else None
+        one = [
+            pl.Series(column.label, [None], dtype)
+            if name is None or frame is None
+            else frame[name].slice(row - 1, 1).alias(column.label)
+            for frame, dtype in zip((grid.text, grid.kinds, grid.floats, grid.moments), _LACKED, strict=True)
+        ]
+        read.stated[column.field] = one[0][0]
+        text, kinds, floats, moments = (series.to_frame() for series in one)
+        read.cells[column.field] = Table(text, pl.Series("number", [row]), kinds, floats, moments)
+    return grid
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -740,6 +844,10 @@ def _header_table(grid: Grid) -> Table:
             )
             raise UnknownLayoutError(msg, row=number)
         width = int(grid.widths[0])
+        if not width:  # a line its format did not lay out (a fixed-width one of another length)
+            number = int(grid.numbers[0])
+            msg = f"row {number} {grid.raw[0][:200]!r} is not laid out as the header"
+            raise RaggedRowError(msg, row=number)
         header = [cell or "" for cell in grid.cells.row(0)[:width]]
         rows = grid.slice(1)
         if (wrong := (rows.widths != width).arg_true()).len():
@@ -1077,7 +1185,9 @@ class Beside:
         if isinstance(grid, Lines):
             msg = "a table beside others is a sheet's, whose columns stand apart"
             raise LayoutError(msg)
-        places = list(range(len(read.columns.keys() - self.stated)) if self.at is None else self.at)
+        places = list(
+            range(len(read.columns.keys() - self.stated - read.stated.keys())) if self.at is None else self.at
+        )
         if wanting := [place for place in places if place >= grid.text.width]:
             msg = f"the sheet has {grid.text.width} columns, and the table's column {wanting[0]} is not one of them"
             raise UnknownLayoutError(msg)

@@ -6,6 +6,27 @@ in the README, under "Versions".
 
 ## Unreleased
 
+`flatread.next` reads fixed-width text (`Fixed`), as 7.x's `FixedWidthFile` does: each field's cell at its `Span`.
+
+`flatread.next` reads the `Joined` marker, as 7.x does: a date written across two columns, the field's own and the
+one `Joined` names, its two cells joined by the separator and read as one text by its `Format` (a sheet's number cell
+as its text). Both cells hold a value or neither; one alone raises `ReadError`. A header rule and a found table find
+the second column by its label, and a header lacking the field lacks both columns.
+
+`flatread.next` reads the `Cell` marker, as 7.x does: a sheet field that one cell states for every row (`Cell("I1")`),
+read from the whole sheet before its table is found and typed by its kind as a cell of its column would be. A cell
+outside the sheet is empty. The field takes no column, so no header names it. A `Cell` under any format but `Sheet`,
+or an address Excel does not write, raises `LayoutError` when the reader is built. As for every sheet cell in
+`flatread.next`, a text field's number cell needs `AsWritten()` and a bare date reads ISO 8601 text too.
+
+`flatread.next` reads XML, as 7.x's `flatread.markup` does, both formats parsed by `parse_xml` (entities left
+unexpanded, no network, a cut body refused). `Xml(root=..., record=...)` is 7.x's `XmlFile`: a root whose children
+are records, each a run of leaf elements the struct's labels name, in order. `XmlRecords(root=..., record=...)` is
+7.x's `NestedXml`: records an XPath finds from the root, each field's `Label` an XPath from its record to one node.
+`namespaces` binds the prefixes their names and paths write; an `XmlRecords`' may be a callable given each body's
+root, as 7.x's `_namespaces_of` override was (the root then named with no prefix). A table of no records is an
+answer under `Reader(empty=True)`.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

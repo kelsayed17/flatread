@@ -31,6 +31,7 @@ from flatread.errors import (
 from flatread.fields import AsWritten, Flag, Format, Joined, Label, Link, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
+from flatread.fixed import FixedWidthFile
 from flatread.next import extend as fx
 from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
@@ -737,18 +738,9 @@ def test_an_sdmx_message_out_of_its_layout_raises(body: bytes, error: type[ReadE
         _SDMX.frame(body)
 
 
-def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_when_built() -> None:
+def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_built() -> None:
     class Keyworded(msgspec.Struct, frozen=True, kw_only=True):
         a: str
-
-    class Spanned(msgspec.Struct, frozen=True):
-        a: Annotated[str, Span(0, 2)]
-
-    class Joins(msgspec.Struct, frozen=True):
-        a: Annotated[str, Joined("a")]
-
-    class Addressed(msgspec.Struct, frozen=True):
-        a: Annotated[str, At("A1")]
 
     class Aliased(msgspec.Struct, frozen=True):
         a: Annotated[str, Label("a", alternatives=("b",))]
@@ -761,9 +753,6 @@ def test_a_field_s_marker_the_prototype_lacks_or_a_format_it_needs_is_refused_wh
 
     for row, words in [
         (Keyworded, "keyword-only"),
-        (Spanned, "Span"),
-        (Joins, "Joined"),
-        (Addressed, "Cell"),
         (Aliased, "alternatives"),
         (Mixed, "the field 'a'"),
         (Timed, "needs the Format"),
@@ -2613,3 +2602,463 @@ class TestAClosingSeparator:
         reader = fr.Reader(_Volume, fr.Csv(separator="|", quote=None, closing="always"))
         with pytest.raises(RaggedRowError, match=r"line 3 does not end with its closing separator '\|'"):
             reader.rows(b"Symbol|Volume|\nA|1|\nB|2\n")
+
+
+class _Spanned(msgspec.Struct, frozen=True):
+    symbol: Annotated[str, Label("SYM"), Span(0, 4)]
+    count: Annotated[int, Label("COUNT"), Span(5, 10)]
+    rate: Annotated[float | None, Label("RATE"), Span(10, 15)]
+    day: Annotated[dt.date, Label("DAY"), Format("%Y%m%d"), Span(15, 23)]
+    open: Annotated[bool, Label("O"), Flag("Y", "N"), Span(23, 24)]
+
+
+_FIXED = fr.Reader(_Spanned, fr.Fixed())
+_SPANNED_HEADER = b"SYM  COUNTRATE DAY     O\n"
+_SPANNED_ROWS = b"AB   00012 1.5 20261106Y\nABCD     7     20261109N\n"
+
+
+class _HeaderlessFixed(FixedWidthFile[_Spanned]):
+    _header = False
+
+
+def test_a_fixed_width_file_reads_each_cell_at_its_span_stripped_of_its_spaces() -> None:
+    assert _FIXED.rows(_SPANNED_HEADER + _SPANNED_ROWS) == [
+        _Spanned("AB", 12, 1.5, dt.date(2026, 11, 6), open=True),
+        _Spanned("ABCD", 7, None, dt.date(2026, 11, 9), open=False),
+    ]
+
+
+def test_a_fixed_width_file_without_a_header_reads_every_line_as_a_row() -> None:
+    reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless())
+    assert reader.rows(_SPANNED_ROWS)[1] == _Spanned("ABCD", 7, None, dt.date(2026, 11, 9), open=False)
+
+
+def test_a_fixed_width_file_s_columns_may_touch() -> None:
+    class Volume(msgspec.Struct, frozen=True):
+        series: Annotated[int, Span(0, 9)]
+        volume: Annotated[int, Span(9, 18)]
+
+    reader = fr.Reader(Volume, fr.Fixed(), table=fr.Headerless())
+    assert reader.rows(b"000000006000000000\r\n") == [Volume(6, 0)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _SPANNED_HEADER + _SPANNED_ROWS,
+        _SPANNED_HEADER + b"ABCD 12345-2.0520261106Y\r\n",
+        _SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n",
+        _SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n",
+        _SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n",
+        _SPANNED_HEADER + b"     00012 1.5 20261106Y\n",
+        b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS,
+        b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS,
+        _SPANNED_HEADER,
+    ],
+)
+def test_a_fixed_width_file_reads_as_7x_reads_it(body: bytes) -> None:
+    def outcome(read: typing.Callable[[bytes], pl.DataFrame]) -> object:
+        try:
+            return read(body).to_dicts()
+        except ReadError as e:
+            return type(e)
+
+    assert outcome(_FIXED.frame) == outcome(FixedWidthFile(_Spanned).frame)
+    headless = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless())
+    assert outcome(headless.frame) == outcome(_HeaderlessFixed(_Spanned).frame)
+
+
+@pytest.mark.parametrize(
+    ("body", "error", "words"),
+    [
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n", RaggedRowError, "row 2 has 0 fields"),
+        (_SPANNED_HEADER + b"AB   1 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
+        (_SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
+        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", RaggedRowError, "row 4 has 0 fields"),
+        (b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS, RaggedRowError, "row 1 .* is not laid out as the header"),
+        (b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS, UnknownLayoutError, r"the header \['SYM'.*''\] is not"),
+        (_SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n", ReadError, "the 'COUNT' cell '0001x' is not a whole number"),
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261131Y\n", ReadError, "the 'DAY' cell '20261131' is not a date"),
+        (_SPANNED_HEADER + b"AB   \t0012 1.5 20261106Y\n", ReadError, r"the 'COUNT' cell '\\t0012' is not a whole"),
+        (_SPANNED_HEADER, EmptyBodyError, "a header and no rows"),
+        (b"  \n", EmptyBodyError, "the body is empty"),
+        (_SPANNED_HEADER + b"AB   00012 1.5 20261106\xff\n", EncodingError, "not UTF-8"),
+    ],
+)
+def test_a_fixed_width_file_that_is_not_its_table_raises(body: bytes, error: type[ReadError], words: str) -> None:
+    with pytest.raises(error, match=words):
+        _FIXED.frame(body)
+
+
+class _OneSpan(msgspec.Struct, frozen=True):
+    code: Annotated[str, Label("CODE"), Span(0, 4)]
+
+
+@pytest.mark.parametrize("table", [fr.Header(), fr.Headerless()])
+@pytest.mark.parametrize("line", [b"ABCDE", b"AB"])
+def test_a_line_of_another_length_is_no_row_of_a_one_span_table(table: fr.Header | fr.Headerless, line: bytes) -> None:
+    header = b"CODE\n" if isinstance(table, fr.Header) else b""
+    reader = fr.Reader(_OneSpan, fr.Fixed(), table=table)
+    row = 3 if header else 2
+    with pytest.raises(RaggedRowError, match=f"row {row} has 0 fields") as raised:
+        reader.frame(header + b"ABCD\n" + line + b"\n")
+    assert raised.value.row == row
+
+
+@pytest.mark.parametrize("header", [b"CODE \n", b"COD\n"])
+@pytest.mark.parametrize("rows", [b"", b"ABCD\n"])
+def test_a_one_span_header_of_another_length_raises(header: bytes, rows: bytes) -> None:
+    with pytest.raises(RaggedRowError, match=r"row 1 .* is not laid out as the header"):
+        fr.Reader(_OneSpan, fr.Fixed()).frame(header + rows)
+
+
+def test_a_fixed_width_file_s_headerless_fields_are_the_spanned_ones_in_order() -> None:
+    fields = ["count", "symbol", "rate", "day", "open"]
+    with pytest.raises(LayoutError, match=r"the Headerless fields .* are not the spanned fields"):
+        fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=fields))
+    reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=["symbol", "count", "rate", "day", "open"]))
+    assert reader.rows(_SPANNED_ROWS)[0].count == 12
+
+
+def test_a_fixed_width_file_s_final_line_ending_is_checked() -> None:
+    reader = fr.Reader(_Spanned, fr.Fixed(final_line_ending=True))
+    with pytest.raises(TruncatedFileError, match="it was cut"):
+        reader.frame(_SPANNED_HEADER + b"AB   00012 1.5 20261106Y")
+
+
+def test_a_fixed_width_cell_that_is_a_null_word_once_stripped_holds_no_value() -> None:
+    reader = fr.Reader(_Spanned, fr.Fixed(), null_values=["-99"])
+    assert reader.rows(_SPANNED_HEADER + b"AB   00012 -99 20261106Y\n")[0].rate is None
+
+
+def test_a_trailer_states_a_field_beside_a_fixed_width_file_s_spans() -> None:
+    class Stamped(msgspec.Struct, frozen=True):
+        symbol: Annotated[str, Span(0, 6)]
+        count: Annotated[int, Span(6, 12)]
+        stamp: Annotated[dt.date, Format("%Y%m%d")]
+
+    reader = fr.Reader(Stamped, fr.Fixed(), table=fr.Trailer(re.compile(r"END (?P<stamp>\d{8}) (?P<count>\d+)")))
+    body = b"symbolcount \nACME  000012\nEND 20261116 1\n"
+    assert reader.rows(body) == [Stamped("ACME", 12, dt.date(2026, 11, 16))]
+
+
+def test_a_title_above_a_one_span_table_is_read_by_its_text() -> None:
+    class Dated(msgspec.Struct, frozen=True):
+        as_of: Annotated[dt.date, Format("%m%d%Y")]
+        code: Annotated[str, Label("CODE"), Span(0, 4)]
+
+    reader = fr.Reader(Dated, fr.Fixed(), table=fr.Titled([re.compile(r" *(?P<as_of>\d{8})")]))
+    assert reader.rows(b"  11062026\nCODE\nAB  \n") == [Dated(dt.date(2026, 11, 6), "AB")]
+
+
+def test_a_fixed_width_layout_out_of_place_is_refused_when_built() -> None:
+    class Unspanned(msgspec.Struct, frozen=True):
+        a: Annotated[str, Span(0, 2)]
+        b: str
+
+    class Overlapping(msgspec.Struct, frozen=True):
+        a: Annotated[str, Span(0, 4)]
+        b: Annotated[str, Span(3, 6)]
+
+    class Empty(msgspec.Struct, frozen=True):
+        a: Annotated[str, Span(2, 2)]
+
+    trailer = fr.Trailer(re.compile(r"(?P<a>\w+)"))
+    for row, table, words in [
+        (Unspanned, None, "the field 'b' needs a Span"),
+        (Overlapping, trailer, "the field 'a' needs a Span, .* a stated field takes none"),
+        (Overlapping, None, "not one or more, in order"),
+        (Empty, None, "not one or more, in order"),
+    ]:
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(row, fr.Fixed(), table=table)
+
+
+def test_a_span_is_refused_when_built_under_any_format_but_fixed() -> None:
+    with pytest.raises(LayoutError, match=r"the fields \['symbol', .*\] name a Span, .* which only Fixed reads"):
+        fr.Reader(_Spanned, fr.Csv())
+
+
+class TestAJoinedField:
+    """A date written across two columns (``Joined``), its two cells read as one text by its Format, as 7.x reads it."""
+
+    class Indexed(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        month: Annotated[dt.date | None, Label("Index Month"), Joined("Index Year"), Format("%B %Y")]
+        value: Annotated[float | None, Label("Value")] = None
+
+    class Quarterly(msgspec.Struct, frozen=True, gc=False):
+        quarter: Annotated[dt.date, Label("YEAR"), Joined("QUARTER", separator=":"), Format("%Y:%q")]
+        value: Annotated[float, Label("V")]
+
+    def test_a_csv_s_two_cells_are_one_date_and_two_empty_ones_none(self) -> None:
+        body = b"Name,Index Month,Index Year,Value\na,January,2022,1.5\nb,,,2\n"
+        assert fr.Reader(self.Indexed, fr.Csv()).rows(body) == [
+            self.Indexed("a", dt.date(2022, 1, 1), 1.5),
+            self.Indexed("b", None, 2.0),
+        ]
+
+    def test_a_custom_separator_joins_the_cells(self) -> None:
+        assert fr.Reader(self.Quarterly, fr.Csv()).rows(b"YEAR,QUARTER,V\n2026,3,1\n") == [
+            self.Quarterly(dt.date(2026, 7, 1), 1.0)
+        ]
+
+    @pytest.mark.parametrize("row", [b"a,January,,1", b"a,,2022,1"], ids=["no second", "no first"])
+    def test_one_cell_without_the_other_is_refused_by_its_row(self, row: bytes) -> None:
+        with pytest.raises(
+            ReadError,
+            match=r"^row 2 holds one of the 'Index Month' and 'Index Year' cells, which write one value together: both",
+        ) as caught:
+            fr.Reader(self.Indexed, fr.Csv()).rows(b"Name,Index Month,Index Year,Value\n" + row + b"\n")
+        assert (caught.value.row, caught.value.label) == (2, "Index Month")
+
+    def test_a_required_joined_field_s_two_empty_cells_are_an_empty_cell(self) -> None:
+        with pytest.raises(ReadError, match=r"^the \['YEAR'\] columns have an empty cell"):
+            fr.Reader(self.Quarterly, fr.Csv()).rows(b"YEAR,QUARTER,V\n,,1\n")
+
+    def test_a_sheet_reads_each_cell_as_its_text_a_number_year_too(self) -> None:
+        header = ["Name", "Index Month", "Index Year", "Value"]
+        body = workbook({"S": [header, ["a", "March", 2022, 1.5], ["b", "May", "2023", 2]]})
+        assert fr.Reader(self.Indexed, fr.Sheet()).rows(body) == [
+            self.Indexed("a", dt.date(2022, 3, 1), 1.5),
+            self.Indexed("b", dt.date(2023, 5, 1), 2.0),
+        ]
+        with pytest.raises(ReadError, match=r"^the 'Index Month' cell 'March 2022.5' is not a date written %B %Y"):
+            fr.Reader(self.Indexed, fr.Sheet()).rows(workbook({"S": [header, ["a", "March", 2022.5, 1]]}))
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"Name,Index Month,Index Year,Value\na,January,2022,1.5\nb,,,2\n",
+            b"Name,Index Month,Index Year,Value\na,January,,1.5\n",
+            b"Name,Index Month,Index Year,Value\na,,2022,1.5\n",
+            b"Name,Index Month,Index Year,Value\na,Janvier,2022,1.5\n",
+            b"Name,Index Month,Index Year,Value\na, ,2022,1.5\n",
+            b"Name,Index Month,Index Year\na,May,2022\n",
+        ],
+    )
+    def test_a_csv_reads_or_raises_as_7x_csv_file_does(self, body: bytes) -> None:
+        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        def outcome(read: typing.Callable[[bytes], list[TestAJoinedField.Indexed]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        assert outcome(fr.Reader(self.Indexed, fr.Csv()).rows) == outcome(CsvFile(self.Indexed).rows)
+
+    @pytest.mark.parametrize(
+        "row",
+        [["a", "March", 2022], ["a", "March", "2022"], [None, None, None], ["a", "March", None], ["a", "March", True]],
+    )
+    def test_a_sheet_reads_or_raises_as_7x_sheet_file_does(self, row: list[Cell]) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Dated(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str | None, Label("Name")]
+            month: Annotated[dt.date | None, Label("Index Month"), Joined("Index Year"), Format("%B %Y")]
+
+        body = workbook({"S": [["Name", "Index Month", "Index Year"], row]})
+
+        def outcome(read: typing.Callable[[bytes], list[Dated]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        assert outcome(fr.Reader(Dated, fr.Sheet()).rows) == outcome(SheetFile(Dated, sheet="S").rows)
+
+    def test_a_header_rule_and_a_found_table_find_the_second_column_by_its_label(self) -> None:
+        named = fr.Reader(self.Indexed, fr.Csv(), table=fr.Header(header=fr.Named()))
+        assert named.rows(b"Index Year,Value,Index Month,Name\n2022,1,May,a\n") == [
+            self.Indexed("a", dt.date(2022, 5, 1), 1.0)
+        ]
+        found = fr.Reader(self.Indexed, fr.Csv(), table=fr.Found(key="name"))
+        assert found.rows(b"Title\nName,Index Year,Index Month\na,2022,May\n") == [
+            self.Indexed("a", dt.date(2022, 5, 1))
+        ]
+        published = fr.Reader(self.Indexed, fr.Csv(), table=fr.Header(header=fr.Headers(lacking=((), ("month",)))))
+        assert published.rows(b"Name,Value\na,1\n") == [self.Indexed("a", None, 1.0)]
+        with pytest.raises(UnknownLayoutError, match="is none of the file's"):
+            published.rows(b"Name,Index Year,Value\na,2022,1\n")
+
+    def test_a_header_read_by_name_names_a_required_field_s_second_column(self) -> None:
+        named = fr.Reader(self.Quarterly, fr.Csv(), table=fr.Header(header=fr.Named()))
+        with pytest.raises(UnknownLayoutError, match=r"lacks \['QUARTER'\], which every one names"):
+            named.rows(b"V,YEAR\n1,2026\n")
+
+    def test_a_long_table_keeps_it_with_the_record(self) -> None:
+        class Forecast(msgspec.Struct, frozen=True, gc=False):
+            survey: Annotated[dt.date, Label("YEAR"), Joined("QUARTER"), Format("%Y %q")]
+            horizon: int
+            value: float | None
+
+        long = fr.Long(keys=re.compile(r"RGDP(\d)"), key=lambda match: match[1])
+        assert fr.Reader(Forecast, fr.Csv(), shape=long).rows(b"YEAR,QUARTER,RGDP1,RGDP2\n2026,1,2.5,\n") == [
+            Forecast(dt.date(2026, 1, 1), 1, 2.5),
+            Forecast(dt.date(2026, 1, 1), 2, None),
+        ]
+
+    @pytest.mark.parametrize(
+        ("annotation", "words"),
+        [
+            (Annotated[dt.date, Joined("b")], "is Joined, so it is a date or time read by its Format, and has no Span"),
+            (Annotated[dt.date, Joined("b"), Format("%B %Y"), Span(0, 3)], "is Joined, so it is a date or time"),
+            (Annotated[dt.datetime, Joined("b")], "is Joined, so it is a date or time"),
+            (Annotated[str, Joined("b")], "is Joined, so it is a date or time"),
+            (Annotated[int, Joined("b"), Format("%Y")], "is no date or time, so it takes no Format"),
+        ],
+        ids=["no format", "a span", "a moment of no format", "text", "a number"],
+    )
+    @pytest.mark.parametrize("kind", [fr.Csv(), fr.Sheet()], ids=["csv", "sheet"])
+    def test_a_joined_field_that_is_no_date_read_by_its_format_is_refused_when_built(
+        self, annotation: object, words: str, kind: fr.Csv | fr.Sheet
+    ) -> None:
+        row = msgspec.defstruct("Row", [("a", annotation)], frozen=True)
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(row, kind)
+
+
+_DAY = dt.date(2026, 1, 2)
+
+
+class TestACellField:
+    """A sheet's field one cell states for every row (``Cell``), read from the whole sheet by its kind, as in 7.x."""
+
+    class Stated(msgspec.Struct, frozen=True, gc=False):
+        code: Annotated[str, At("A1")]
+        as_of: Annotated[dt.date | None, At("C1")]
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+        size: Annotated[float | None, At("E1")] = None
+
+    class Over(msgspec.Struct, frozen=True, gc=False):
+        """A date and a time stated over the table's column of whole numbers."""
+
+        as_of: Annotated[dt.date, At("B1")]
+        at: Annotated[dt.time | None, At("B2")]
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+
+    _READER = fr.Reader(Stated, fr.Sheet(), table=fr.Header(header_row=2), null_values=["NA"])
+
+    @staticmethod
+    def _body(*over: Cell) -> bytes:
+        return workbook({"S": [list(over), ["Name", "Count"], ["a", 1], ["b", 2]]})
+
+    def test_a_date_cell_and_a_text_code_over_the_table_state_every_row(self) -> None:
+        assert self._READER.rows(self._body("X1", None, _DAY)) == [
+            self.Stated("X1", _DAY, "a", 1),
+            self.Stated("X1", _DAY, "b", 2),
+        ]
+
+    def test_a_number_cell_is_typed_as_its_field(self) -> None:
+        assert self._READER.rows(self._body("X1", None, _DAY, None, 7))[0] == self.Stated("X1", _DAY, "a", 1, 7.0)
+
+    @pytest.mark.parametrize("cell", [None, "NA", "  "], ids=["empty", "a null word", "spaces"])
+    def test_an_empty_cell_or_a_null_word_holds_none(self, cell: Cell) -> None:
+        assert self._READER.rows(self._body("X1", None, cell, None, cell))[0] == self.Stated("X1", None, "a", 1)
+
+    def test_a_required_empty_cell_raises(self) -> None:
+        with pytest.raises(ReadError, match=r"^the \['code'\] columns have an empty cell"):
+            self._READER.rows(self._body(None, None, _DAY))
+
+    def test_a_cell_outside_the_sheet_is_empty(self) -> None:
+        class Far(msgspec.Struct, frozen=True, gc=False):
+            right: Annotated[dt.date | None, At("Z1")]
+            below: Annotated[str | None, At("A99")]
+            name: Annotated[str, Label("Name")]
+
+        reader = fr.Reader(Far, fr.Sheet(), table=fr.Header(header_row=2))
+        assert reader.rows(workbook({"S": [["As of"], ["Name"], ["a"]]})) == [Far(None, None, "a")]
+
+    @pytest.mark.parametrize(
+        ("over", "words"),
+        [
+            (["X1", None, "soon"], r"'as_of' cell 'soon' is not a date written %Y-%m-%d: row 1"),
+            (["X1", None, 46000], r"'as_of' cell '46000' is not a date cell or text: row 1"),
+            (["X1", None, _DAY, None, "1.5"], r"'size' cell '1\.5' is not a number cell: row 1"),
+            (["X1", None, _DAY, None, True], r"'size' cell 'true' is not a number cell: row 1"),
+            ([7, None, _DAY], r"'code' cell '7' is not a text cell: mark the field AsWritten\(\): row 1"),
+        ],
+        ids=["text for a date", "a number for a date", "text for a number", "a boolean for a number", "a number"],
+    )
+    def test_a_cell_of_a_kind_its_field_refuses_raises_naming_it_by_its_sheet_row(
+        self, over: list[Cell], words: str
+    ) -> None:
+        with pytest.raises(ReadError, match=f"^the {words}$") as caught:
+            self._READER.rows(self._body(*over))
+        assert caught.value.row == 1
+
+    def test_a_number_cell_is_its_text_where_the_field_is_as_written(self) -> None:
+        class Coded(msgspec.Struct, frozen=True, gc=False):
+            code: Annotated[str, At("A1"), AsWritten()]
+            name: Annotated[str, Label("Name")]
+
+        reader = fr.Reader(Coded, fr.Sheet(), table=fr.Header(header_row=2))
+        assert reader.rows(workbook({"S": [[12345], ["Name"], ["a"]]})) == [Coded("12345", "a")]
+
+    def test_a_date_and_a_time_over_a_column_of_numbers_are_their_cells(self) -> None:
+        body = workbook({"S": [["As of", _DAY], ["At", dt.time(16)], ["Name", "Count"], ["a", 1]]})
+        reader = fr.Reader(self.Over, fr.Sheet(), table=fr.Header(header_row=3))
+        assert reader.rows(body) == [self.Over(_DAY, dt.time(16), "a", 1)]
+
+    def test_a_table_beside_others_and_a_header_rule_leave_it_out(self) -> None:
+        body = workbook({"S": [["X1", None, _DAY, "note"], ["Name", "Count", None, "aside"], ["a", 1, None, "x"]]})
+        beside = fr.Reader(self.Stated, fr.Sheet(), table=fr.Beside(table=fr.Header(header_row=2)))
+        assert beside.rows(body) == [self.Stated("X1", _DAY, "a", 1)]
+        named = fr.Reader(self.Stated, fr.Sheet(), table=fr.Header(header_row=2, header=fr.Named()))
+        assert named.rows(workbook({"S": [["X1", None, _DAY], ["Count", "Name"], [1, "a"]]})) == [
+            self.Stated("X1", _DAY, "a", 1)
+        ]
+        with pytest.raises(LayoutError, match=r"the headers lack \['as_of'\], which are no fields read from a column"):
+            fr.Reader(self.Stated, fr.Sheet(), table=fr.Header(header=fr.Headers(lacking=((), ("as_of",)))))
+
+    def test_a_reader_of_one_reads_no_sheet_typed_in_one_load(self) -> None:
+        assert fr.Reader(self.Stated, fr.Sheet())._typed is None
+
+    @pytest.mark.parametrize("kind", [fr.Csv(), fr.Fixed()], ids=["csv", "fixed"])
+    def test_a_format_but_a_sheet_refuses_it_when_built(self, kind: fr.Csv | fr.Fixed) -> None:
+        with pytest.raises(LayoutError, match=r"^the field 'code' is a Cell's, which only a sheet's reader reads$"):
+            fr.Reader(self.Stated, kind)
+
+    @pytest.mark.parametrize("address", ["1A", "a1", "A0", "ABCD1", ""])
+    def test_an_address_excel_does_not_write_is_refused_when_built(self, address: str) -> None:
+        row = msgspec.defstruct("Row", [("day", Annotated[dt.date, At(address)])], frozen=True)
+        with pytest.raises(LayoutError, match=f"^{re.escape(repr(address))} is no cell"):
+            fr.Reader(row, fr.Sheet())
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            ["X1", None, _DAY],
+            ["X1", None, None, None, 2.5],
+            ["X1", None, _DAY, None, "NA"],
+            [None, None, _DAY],
+            ["X1", None, "soon"],
+            ["X1", None, 46000],
+            ["X1", None, _DAY, None, "1.5"],
+            ["X1", None, _DAY, None, True],
+        ],
+    )
+    def test_a_sheet_reads_or_raises_as_7x_sheet_file_does(self, over: list[Cell]) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = self._body(*over)
+
+        def outcome(read: typing.Callable[[bytes], list[TestACellField.Stated]]) -> object:
+            try:
+                return read(body)
+            except ReadError as e:
+                return type(e)
+
+        seven = SheetFile(self.Stated, sheet="S", header_row=2, null_values=["NA"])
+        assert outcome(self._READER.rows) == outcome(seven.rows)
+
+    def test_a_date_and_a_time_over_numbers_read_as_7x_sheet_file_does(self) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = workbook({"S": [["As of", _DAY], ["At", dt.time(16)], ["Name", "Count"], ["a", 1], ["b", 2]]})
+        reader = fr.Reader(self.Over, fr.Sheet(), table=fr.Header(header_row=3))
+        assert reader.rows(body) == SheetFile(self.Over, sheet="S", header_row=3).rows(body)

@@ -1,6 +1,7 @@
 # A native core and the 1.0 API
 
-Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, 2026-11-27.
+Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, and step 4's ports on `claude/flatread-1.0-ports`,
+2026-11-27.
 
 ## Intent
 
@@ -98,7 +99,39 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    and dropped: `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per
    100k rows), which Rust would have to do as well.
 3. The API moves above. (Done.)
-4. Porting the 7.x readers `next` still lacks (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
-   `flatread.next` to the top level: 1.0. This is its own project.
+4. Porting the 7.x readers `next` lacked (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
+   `flatread.next` to the top level: 1.0. This is its own project. The ports are done on the
+   `claude/flatread-1.0-ports` branch (`Fixed`, `Joined`, `Cell`, `Xml` and `XmlRecords`). Deleting 7.x and the
+   move to the top level wait on the gaps below.
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
    read) and the SDMX grid (a Python loop over lxml's events).
+
+## What `next` still lacks before 7.x goes
+
+An audit of every 7.x reader class, switch and hook against `next`'s stages (2026-11-27) found more than the four
+ports above. 7.x cannot be deleted until each of these has a `next` stage or option, or is consciously dropped:
+
+1. **Non-finite floats** (`_non_finite`): a field that accepts NaN, infinity and overflow; the engine refuses them in
+   every float field. `SdmxCsv` needs it too, with a strict `OBS_VALUE` check.
+2. **`SdmxSeries`**: an `Sdmx` mode reading one row per series (its attributes, then its annotations by type).
+3. **`SectionedCsv`**: table *n* of *k*, cut at lines matching a pattern, each read as a file of its own.
+4. **`SpilledCsv`**: one text field that takes the extra separators of a wide row (unquoted files).
+5. **`ZippedFiles`**: every member of a zip read in name order, a name's groups stating fields, a check per part.
+6. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`).
+7. **A zip's member count** (`ZippedFile._members`).
+8. **`EverySheet`**: every sheet read, the sheet's name stating fields.
+9. **`BiffSheet`**: BIFF3/4 workbooks through xlrd; `Sheet` reads through fastexcel alone.
+10. **A sheet's blank rows kept** (`_blank_rows="keep"`), and `"drop"` checked against `Cut`.
+11. **A sheet's header cells stripped** (`_strip`) under a positional `Header`.
+12. **`Headerless` below a header row** (7.x's `header_row` with `_header=False`).
+13. **Text numbers per field** (`_number_text` as a set); `Sheet(text_numbers=)` is all or nothing.
+14. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
+15. **A reader-wide label rule and format** (the `_label` and `_format` hooks): a callable from field name to label,
+    and a `Format` per type; today each field must say its own.
+16. **`Carried`**: a forward-filled field, built in.
+17. **`Numbered` by the file's row number**, not the row's place in the table.
+18. **The first of several sheets** (`FoundSheet`, `OneSheet` on a workbook of several).
+19. **A body check** (`CsvFile._check`) short of a format of one's own.
+20. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
+    `Column` is part of `next`'s protocols, so it stays public.
