@@ -126,7 +126,10 @@ ports above. 7.x cannot be deleted until each of these has a `next` stage or opt
 12. **Text numbers per field** (`_number_text` as a set); `Sheet(text_numbers=)` is all or nothing.
 13. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
 14. **The first of several sheets** (`FoundSheet`, `OneSheet` on a workbook of several).
-15. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+15. **A shape after another**: a `Reader` takes one shape, so `Numbered` and `Long` do not combine (7.x's `LongFile`
+    with `_numbered`), and a `Carried` field under a `Long` that drops cells or runs key by key is refused, where it
+    would need filling before the shape.
+16. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
     live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
     `Column` is part of `next`'s protocols, so it stays public.
 
