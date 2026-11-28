@@ -9,8 +9,9 @@ format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-w
 its column's position, :class:`Span` (``Annotated[int, Label("FIRM"), Span(22, 31)]``), and an HTML page's field read
 from a link, :class:`Link` (``Annotated[str, Label("File"), Link()]``); a float field that holds NaN and the infinities,
 :class:`NonFinite`, a sheet's number field whose cells may be stored as text, :class:`NumberText`, and a group's label
-written on its first row alone, :class:`Carried`; a field no cell holds, each row's number, :class:`Numbered`. msgspec
-ignores the metadata: the struct's JSON keys stay its field names.
+written on its first row alone, :class:`Carried`; a field no cell holds, each row's number, :class:`Numbered`; and an
+unquoted file's text field that may hold its separator, :class:`Spilled`. msgspec ignores the metadata: the struct's
+JSON keys stay its field names.
 """
 
 import dataclasses
@@ -30,6 +31,7 @@ __all__ = [
     "Numbered",
     "Shape",
     "Span",
+    "Spilled",
 ]
 
 
@@ -92,6 +94,20 @@ class Numbered:
 
     of: Literal["file", "table"]
     start: int = 1
+
+
+@dataclasses.dataclass(frozen=True)
+class Spilled:
+    """A text field an unquoted file may write its separator in (SEC's ``BAM| ENTMT INC``), ``flatread.next``'s readers.
+
+    A row wider than the header holds its surplus cells in the field: the cells from the header's place of its label
+    on, one more for each the row is wider, are its text, joined back by the separator, as 7.x's ``SpilledCsv`` reads
+    them. A row as wide as the header, or narrower, reads as any row does, and a header that lacks the label raises
+    ``UnknownLayoutError``. One field of a struct spills, a ``str`` a column holds, read by a ``Csv`` that quotes
+    nothing (``quote=None``) under a finder that cuts its table below a header line (``Header``, ``Preamble``,
+    ``Titled``, ``Trailer``, ``Noted``, or a ``Given`` or ``Sectioned`` over one); otherwise the reader raises
+    ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    """
 
 
 class Label(NamedTuple):

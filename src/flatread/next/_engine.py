@@ -56,6 +56,7 @@ from flatread.fields import (
     NumberText,
     Shape,
     Span,
+    Spilled,
 )
 from flatread.next._model import Cleaner, ReadContext, Table
 
@@ -137,6 +138,12 @@ class Engine[RowT: msgspec.Struct]:
         self.carried = frozenset(
             field.name for field in fields if any(isinstance(meta, Carried) for meta in _metadata(field.type))
         )
+        spilled = [field.name for field in fields if _marker(_metadata(field.type), Spilled) is not None]
+        if len(spilled) > 1:
+            msg = f"the fields {spilled} are Spilled, and a wide row's surplus cells spill into one field"
+            raise LayoutError(msg)
+        #: The field marked ``Spilled()``, if one is: a line wider than its header holds its surplus cells there.
+        self.spilled = spilled[0] if spilled else None
         self._exact = exact
         self._text_numbers = text_numbers
         self._defaults = {
@@ -454,7 +461,8 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     (a sheet's date cells): then a field of none reads a moment cell alone, and refuses a text one. A ``Joined`` field
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
     whose address is no cell as Excel names one, a ``NonFinite`` field that is no float, a ``NumberText`` one that is
-    no number, a carried ``Cell``, or a ``Numbered`` field that is no int or takes another marker.
+    no number, a carried ``Cell``, a ``Numbered`` field that is no int or takes another marker, or a ``Spilled`` one
+    that is no text or a ``Cell``'s.
     """
     metadata = _metadata(field.type)
     if (numbered := _marker(metadata, Numbered)) is not None:
@@ -475,6 +483,13 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         raise LayoutError(msg)
     if _marker(metadata, NumberText) is not None and scalar not in (int, float):
         msg = f"the field {field.name!r} is no int or float, so it takes no NumberText"
+        raise LayoutError(msg)
+    if _marker(metadata, Spilled) is not None and (scalar is not str or cell is not None):
+        msg = (
+            f"the field {field.name!r} is no text, so it takes no Spilled"
+            if cell is None
+            else f"the field {field.name!r} is a Cell's, one cell for every row, so no row spills into it"
+        )
         raise LayoutError(msg)
     written = _marker(metadata, Format)
     if written is None and scalar is dt.date and joined is None:
@@ -513,6 +528,7 @@ _CELL_MARKERS: typing.Final = (
     NumberText,
     Shape,
     Span,
+    Spilled,
 )
 
 

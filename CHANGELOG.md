@@ -126,6 +126,20 @@ where 7.x numbered a table's rows from its own header, so an error names the fil
 is no row's start, so it opens no table, where 7.x matched it and so counted one table more; and a body opening with a
 byte order mark is read, `Csv` dropping the mark first, where 7.x found no table at its first byte.
 
+`flatread.next` reads the `Spilled` marker (`flatread.fields`), 7.x's `SpilledCsv` as a field's own: in a clean,
+unquoted file whose one text field may write its separator (SEC's `BAM| ENTMT INC`), a row wider than the header holds
+its surplus cells in the field marked `Spilled()`, the cells from the header's place of its label on joined back by the
+separator. A row as wide as the header, or narrower, reads as any row does, and a header that lacks the label raises
+`UnknownLayoutError`. The finder joins them, as it cuts a text table below its header line: `Header`, `Preamble`,
+`Titled`, `Trailer`, `Noted`, and a `Given` or `Sectioned` over one each say so (`spills`), as a finder of one's own
+that hands its grid to one of them may. Two spilled fields, one that is no `str`, a `Cell`'s or a `Numbered` one, one
+a stage states, a format other than a `Csv` that quotes nothing (`quote=None`), or a finder that does not spill
+(`Headerless`, `Cut`, `Found`, `Report`, `Beside`) raise `LayoutError` when the reader is built. In
+`flatread.next.extend`, a `Lines` grid holds the `separator` its cells were split at, and a `ReadContext` the `spilled`
+field. Two reads differ from 7.x's: a header in another order than the struct's reads under `Header(header=Named())`,
+as any `flatread.next` header does, where 7.x's `CsvFile` read it by its labels; and a body holding every character
+7.x carried the separator by while polars read it (U+001C to U+001F) is read, where 7.x refused it.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and

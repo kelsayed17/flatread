@@ -100,6 +100,7 @@ def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> L
         widths=table["width"],
         raw=table["raw"],
         numbers=table["number"],
+        separator=separator,
     )
 
 
@@ -1020,10 +1021,11 @@ class Derived:
 # --- Table finders ---
 
 
-def _header_table(grid: Grid, *, strip: bool = False) -> Table:
+def _header_table(grid: Grid, read: ReadContext, *, strip: bool = False) -> Table:
     """Return *grid*'s table: its first row the header (or the header its format states), every other row a row.
 
-    With *strip*, each header cell is read stripped of its whitespace.
+    With *strip*, each header cell is read stripped of its whitespace. A line wider than the header holds its surplus
+    cells in the field *read* names spilled (:func:`_spilled`).
     """
     if isinstance(grid, Cells) and grid.header is not None:
         return _named(grid, grid.text.columns, list(grid.header))
@@ -1046,6 +1048,8 @@ def _header_table(grid: Grid, *, strip: bool = False) -> Table:
             raise RaggedRowError(msg, row=number)
         header = [(cell or "").strip() if strip else cell or "" for cell in grid.cells.row(0)[:width]]
         rows = grid.slice(1)
+        if read.spilled is not None:
+            rows = _spilled(rows, header, read.columns[read.spilled].label)
         if (wrong := (rows.widths != width).arg_true()).len():
             at = int(wrong[0])
             msg = f"row {rows.numbers[at]} has {rows.widths[at]} fields, not the header's {width}"
@@ -1067,6 +1071,44 @@ def _header_table(grid: Grid, *, strip: bool = False) -> Table:
     kept = rows.text.columns[:width]
     _check_header(header)
     return _blanks(_named(rows, kept, _unique(header)), grid.blank_rows)
+
+
+def _spilled(rows: Lines, header: Sequence[str], label: str) -> Lines:
+    """Return *rows*, each line wider than *header* holding its surplus cells in *label*'s column, as one text.
+
+    The cells from the header's place of *label* on, one more for each the line is wider, are joined back by the
+    separator they were split at, as 7.x's ``SpilledCsv`` joins them: the file quotes nothing, so a line's cells are
+    its raw text split at it. A line as wide or narrower is as it was. A header without *label* raises
+    ``UnknownLayoutError``.
+    """
+    named = _unique(header)
+    if label not in named:
+        msg = f"the header {list(header)!r} lacks {label!r}, the column a wide row spills into"
+        raise UnknownLayoutError(msg)
+    width, at = len(named), named.index(label)
+    if not (wide := (rows.widths > width).arg_true()).len():
+        return rows
+    assert rows.separator is not None  # noqa: S101 (a Csv's grid, as the reader checked when built)
+    cells = pl.col("raw").str.split(rows.separator)
+    surplus = cells.list.len() - width
+    texts = (
+        rows.raw.gather(wide)
+        .to_frame("raw")
+        .select(
+            (
+                cells.list.get(place)
+                if place < at
+                else cells.list.slice(at, surplus + 1).list.join(rows.separator)
+                if place == at
+                else cells.list.get(place - width)  # from the line's end, past its surplus
+            )
+            .replace("", None)
+            .alias(name)
+            for place, name in enumerate(rows.cells.columns[:width])
+        )
+    )
+    joined = rows.cells.select(rows.cells[name].clone().scatter(wide, texts[name]) for name in texts.columns)
+    return dataclasses.replace(rows, cells=joined, widths=rows.widths.clip(upper_bound=width))
 
 
 def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) -> Table:
@@ -1138,6 +1180,7 @@ class Header:
     header_row: int = 1
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
     strip: bool = False
 
@@ -1151,7 +1194,7 @@ class Header:
         if 1 < self.header_row > grid.height:
             msg = f"the body has {grid.height} rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(self.header_row - 1), strip=self.strip), self.header, read)
+        return _matched(_header_table(grid.slice(self.header_row - 1), read, strip=self.strip), self.header, read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1167,6 +1210,7 @@ class Preamble:
     label: str | None = None
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
@@ -1178,7 +1222,7 @@ class Preamble:
         if found is None or not found.len():
             msg = f"no row opens with the header's first label {label!r}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(int(found[0]))), self.header, read)
+        return _matched(_header_table(grid.slice(int(found[0])), read), self.header, read)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1192,6 +1236,7 @@ class Trailer:
 
     pattern: re.Pattern[str]
     vouches: typing.ClassVar[bool] = True
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     @property
@@ -1207,7 +1252,7 @@ class Trailer:
             raise TruncatedFileError(msg)
         read.matches["trailer"] = match
         read.stated.update({field: match[field] for field in self.stated})
-        table = _matched(_header_table(grid.slice(0, -1)), self.header, read)
+        table = _matched(_header_table(grid.slice(0, -1), read), self.header, read)
         if "count" in self.pattern.groupindex and int(match["count"]) != table.cells.height:
             msg = f"the trailer counts {match['count']} rows, and the body holds {table.cells.height}"
             raise ControlTotalError(msg)
@@ -1229,6 +1274,7 @@ class Noted:
     ends: typing.Literal["bare", "undated"] = "bare"
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
@@ -1255,7 +1301,7 @@ class Noted:
             ends = int(below.numbers[end])
             msg = f"row {row} holds a cell past its first column under the table, ending at row {ends}: notes go there"
             raise ReadError(msg, row=row)
-        return _matched(_header_table(grid.slice(self.header_row - 1, self.header_row + end)), self.header, read)
+        return _matched(_header_table(grid.slice(self.header_row - 1, self.header_row + end), read), self.header, read)
 
     def _ended(self, below: Grid, text: pl.DataFrame) -> pl.Series:
         """Return, for each row below the header, whether it is past the table's end."""
@@ -1357,6 +1403,11 @@ class Given:
     def vouches(self) -> bool:
         """Whether the table's own finder vouches for a table of no rows."""
         return self.table.vouches
+
+    @property
+    def spills(self) -> bool:
+        """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
+        return bool(getattr(self.table, "spills", False))
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
@@ -1463,6 +1514,11 @@ class Sectioned:
         """Whether the table's own finder vouches for a table of no rows."""
         return self.table.vouches
 
+    @property
+    def spills(self) -> bool:
+        """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
+        return bool(getattr(self.table, "spills", False))
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds in table *at*'s rows."""
         starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.match(raw)]
@@ -1484,6 +1540,7 @@ class Titled:
 
     titles: Sequence[re.Pattern[str]]
     vouches: typing.ClassVar[bool] = False
+    spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
@@ -1508,7 +1565,7 @@ class Titled:
                 raise UnknownLayoutError(msg, row=int(grid.numbers[at]))
             read.stated.update({group: match[group] for group in title.groupindex if group != "count"})
             read.matches[f"title {at}"] = match
-        table = _matched(_header_table(grid.slice(len(self.titles))), self.header, read)
+        table = _matched(_header_table(grid.slice(len(self.titles)), read), self.header, read)
         for match in read.matches.values():
             if "count" in match.re.groupindex and int(match["count"]) != table.cells.height:
                 msg = f"a title counts {match['count']} rows, and the body holds {table.cells.height}"

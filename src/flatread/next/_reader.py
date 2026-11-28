@@ -92,6 +92,7 @@ class Reader[RowT: msgspec.Struct]:
         )
         self._parted, by_name = _parted(source, format, self._engine, self._table)
         celled = _check_layout(format, self._table, shape, self._engine)
+        _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
         # refused. Its every field is a plain one, as a column's kind then says all its cells are: a text column of a
@@ -175,6 +176,7 @@ class Reader[RowT: msgspec.Struct]:
             required=self._engine.required - self._engine.numbered.keys(),
             null_values=frozenset(self._null_values),
             empty=self._empty,
+            spilled=self._engine.spilled,
         )
 
     def _part(
@@ -351,6 +353,35 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
         msg = f"the fields {aliased} name Label alternatives, which only a header read by name takes"
         raise LayoutError(msg)
     return celled
+
+
+def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any], stated: Collection[str]) -> None:  # noqa: A002
+    """Raise ``LayoutError`` where the stages could never join a wide line back into the struct's ``Spilled`` field.
+
+    The field is none of *stated*, the fields a stage states, which no line holds. A wide line's surplus cells are
+    joined back by the separator, so the format is a ``Csv`` that quotes nothing, and by the header's place of the
+    field's label, so the finder cuts the table below a header line and says it joins them (``spills``: ``Header``,
+    ``Preamble``, ``Titled``, ``Trailer``, ``Noted``, a ``Given`` or ``Sectioned`` over one), where any other refuses
+    the line, or reads no header.
+    """
+    from flatread.next._stages import Csv  # noqa: PLC0415 (built on this module)
+
+    if (spilled := engine.spilled) is None:
+        return
+    if not isinstance(format, Csv) or format.quote is not None:
+        msg = (
+            f"the field {spilled!r} is Spilled, which only a Csv that quotes nothing (quote=None) reads, not {format!r}"
+        )
+        raise LayoutError(msg)
+    if spilled in stated:
+        msg = f"the field {spilled!r} is Spilled, and a stage states it, so no row spills into it"
+        raise LayoutError(msg)
+    if not getattr(table, "spills", False):
+        msg = (
+            f"the field {spilled!r} is Spilled, which only a table below its header line reads (Header, Preamble,"
+            f" Titled, Trailer, Noted, or a Given or Sectioned over one), not {table!r}"
+        )
+        raise LayoutError(msg)
 
 
 #: What a stage read part by part yields: each part's match (its name the matched string) and what reads it.

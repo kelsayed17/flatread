@@ -62,12 +62,15 @@ class Lines:
     *cells* is a String frame, its columns ``0``, ``1``, ... and a row narrower than the widest padded with nulls;
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
     *numbers* each row's number in the file, which an error names it by. A blank line is a row of one empty cell.
+    *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
+    otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field.
     """
 
     cells: pl.DataFrame
     widths: pl.Series
     raw: pl.Series
     numbers: pl.Series
+    separator: str | None = None
 
     @property
     def height(self) -> int:
@@ -77,7 +80,8 @@ class Lines:
     def slice(self, start: int, end: int | None = None) -> Lines:
         """Return the rows from *start* up to *end* (Python's slice, the last row ``-1``)."""
         at, length = _span(self.height, start, end)
-        return Lines(
+        return dataclasses.replace(
+            self,
             cells=self.cells.slice(at, length),
             widths=self.widths.slice(at, length),
             raw=self.raw.slice(at, length),
@@ -175,7 +179,8 @@ class ReadContext:
     records, an SDMX message's attributes) lays its cells out by them. *required* are the fields that hold a value on
     every row (none admits ``None`` or has a default), whose column every header names; *null_values* the reader's words
     for no value, which a stage that tells an empty cell (a grid's cut) reads as one; *empty* whether a table of no
-    rows is an answer, as the reader was built.
+    rows is an answer, as the reader was built; *spilled* the field marked ``Spilled()``, if one is, whose column holds
+    the surplus cells of a line wider than its header.
     """
 
     body: bytes
@@ -188,6 +193,7 @@ class ReadContext:
     required: frozenset[str] = frozenset()
     null_values: frozenset[str] = frozenset()
     empty: bool = False
+    spilled: str | None = None
 
 
 class Source(typing.Protocol):
@@ -217,7 +223,12 @@ class Records(typing.Protocol):
 
 
 class TableFinder(typing.Protocol):
-    """Finds a file's table in its grid: where its header is, where its rows start and end, what it states."""
+    """Finds a file's table in its grid: where its header is, where its rows start and end, what it states.
+
+    A finder that joins a line wider than its header back into the field ``read.spilled`` names (a ``Spilled`` one),
+    as the built-in finders that cut a table below its header line do, sets ``spills`` true: a reader of a spilled
+    field refuses any other when it is built.
+    """
 
     @property
     def stated(self) -> frozenset[str]:
