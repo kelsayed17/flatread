@@ -13,7 +13,9 @@ in the README, under "Versions".
   stage that two readers share as a value of its own. A reader shows itself as it was built (`repr`).
 - `Reader(as_written=[...])` is gone; mark the field `AsWritten()` instead, now in `flatread.fields`, beside the other
   markers (it was `flatread.next.AsWritten`). The marker means both what each meant: a cell is its text exactly as the
-  file writes it, none blanked or trimmed, and a sheet's number, boolean or moment cell is read as its text.
+  file writes it, none blanked or trimmed, and a sheet's number, boolean or moment cell is read as its text. So a
+  field marked `AsWritten()` for a sheet's numbers alone now keeps a word for no value and a cell of spaces as their
+  text: `Annotated[str | None, AsWritten()]` read with `null_values=["N/A"]` reads `"N/A"`, where 0.5.0 read `None`.
 - The protocols and grids a stage of a format's own implements (`Source`, `Format`, `TableFinder`, `HeaderRule`,
   `Shape`, `Cleaner`, `Records`, `ReadContext`, `Lines`, `Cells`, `Table`, `Grid`, `Kind`, `Stream`, `HtmlRows`) are in
   `flatread.next.extend`, not `flatread.next`; `Engine` is no longer exported.
@@ -26,9 +28,9 @@ now needs a Rust toolchain (1.88 or later). `flatread.next`'s `Csv` splits every
 body's lines, where it tried four readings in polars and Python in turn. Cell for cell, it reads what it read
 before (`tests/test_native.py` holds it to `csv` on generated bodies), and faster: a `Csv(misquoted=True)` read of
 3 MB takes 11 ms, where it took 137 ms. The engine types a text table's plain fields (text, whole numbers, numbers,
-booleans) there too, a column a thread, by the rules it typed them by in polars (`tests/test_native.py` holds them to
-those expressions), so the CSV fast path that read through polars' parser is gone: the benchmark's 3 MB CSV reads in
-8.4 ms, where it read in 13.7 (7.x's `CsvFile` takes 9.9). Two bodies read otherwise:
+booleans) there too, the columns over a thread a core, by the rules it typed them by in polars (`tests/test_native.py`
+holds them to those expressions), so the CSV fast path that read through polars' parser is gone: the benchmark's 3 MB
+CSV reads in 8.4 ms, where it read in 13.7 (7.x's `CsvFile` takes 9.9). Two bodies read otherwise:
 
 - A body that is a byte order mark alone raises `EmptyBodyError`, where `Csv(misquoted=True)` let a plain
   `ValueError` escape.

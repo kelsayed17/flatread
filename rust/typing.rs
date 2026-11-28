@@ -16,7 +16,7 @@ use arrow_array::builder::{BooleanBuilder, Float64Builder, Int64Builder, StringV
 use arrow_array::cast::AsArray;
 use arrow_array::iterator::ArrayIter;
 use arrow_array::{Array, ArrayAccessor, ArrayRef, StringViewArray};
-use arrow_buffer::NullBuffer;
+use arrow_buffer::{Buffer, NullBuffer};
 use arrow_schema::DataType;
 
 /// The field a column is typed as.
@@ -75,15 +75,18 @@ pub fn type_column(cells: &dyn Array, rules: &Rules<'_>) -> Option<ArrayRef> {
     }
 }
 
-/// A view column's text, blanked: its views as they are, under new nulls.
+/// A view column's text, blanked: its views as they are, under new nulls, its text copied out of buffers it holds
+/// less than half of (a CSV's body, which every column's views share), so a frame does not keep the whole body alive.
 fn text_view(cells: &StringViewArray, rules: &Rules<'_>) -> StringViewArray {
     let nulls = NullBuffer::from_iter(ArrayIter::new(cells).map(|cell| rules.blanked(cell).is_some()));
     // SAFETY: the views and buffers are a valid array's, unchanged; only which cells are null changes, and a null's
     // view need be no particular one. So `try_new` would not error, as `new_unchecked` requires.
     #[allow(unsafe_code)]
-    unsafe {
-        StringViewArray::new_unchecked(cells.views().clone(), Arc::clone(cells.data_buffers()), Some(nulls))
-    }
+    let text =
+        unsafe { StringViewArray::new_unchecked(cells.views().clone(), Arc::clone(cells.data_buffers()), Some(nulls)) };
+    let buffers: usize = text.data_buffers().iter().map(Buffer::len).sum();
+    let held: usize = text.iter().flatten().map(str::len).filter(|&len| len > 12).sum();
+    if held * 2 < buffers { text.gc() } else { text }
 }
 
 fn typed<'a, A: ArrayAccessor<Item = &'a str> + Copy>(cells: A, rules: &Rules<'_>) -> Option<ArrayRef> {

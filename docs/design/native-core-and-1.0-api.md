@@ -68,8 +68,8 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   separator or a line end raises; in loose mode (`misquoted`), it is text, and a quoted cell open at the end runs to
   the end. The errors carry `csv`'s own wording, so messages do not change.
 - `type_plain(frame, fields, null_values, exact)`: one pass over each text column for an `int`, `float`, `bool` or
-  `str` field, with null words, exact mode and underflow, a column a thread past 50,000 cells. A column holding a cell
-  its field refuses comes back refused, and the engine types it again in polars to name the cell.
+  `str` field, with null words, exact mode and underflow, the columns over a thread a core past 50,000 cells. A
+  column holding a cell its field refuses comes back refused, and the engine types it again in polars to name the cell.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' and calamine's already are.
 
 ### Public API (1.0)
@@ -94,9 +94,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 ## Order of work
 
 1. Packaging (maturin), `split_csv`, and the CSV format rebuilt on it; the four readings deleted. (Done.)
-2. `type_plain`, a column a thread, and the CSV typed path deleted. (Done.) `build_rows` was measured and dropped:
-   `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per 100k rows),
-   which Rust would have to do as well.
+2. `type_plain`, its columns over a thread a core, and the CSV typed path deleted. (Done.) `build_rows` was measured
+   and dropped: `rows()` is Python object creation (polars' `to_list` and msgspec's constructor, about 5 ms each per
+   100k rows), which Rust would have to do as well.
 3. The API moves above. (Done.)
 4. Porting the 7.x readers `next` still lacks (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
    `flatread.next` to the top level: 1.0. This is its own project.

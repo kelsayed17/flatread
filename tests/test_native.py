@@ -90,7 +90,7 @@ def test_split_csv_refuses_a_separator_of_two_characters() -> None:
 
 
 def test_split_csv_refuses_a_body_not_utf8() -> None:
-    with pytest.raises(ValueError, match="not UTF-8"):
+    with pytest.raises(UnicodeDecodeError, match="can't decode byte 0xff in position 0"):
         _native.split_csv(b"\xff", ",", '"', True)  # noqa: FBT003
 
 
@@ -172,3 +172,25 @@ def test_type_plain_keeps_a_column_split_into_chunks_and_types_each_chunk() -> N
     frame = pl.concat([pl.DataFrame({"0": ["1", None]}), pl.DataFrame({"0": ["3"]})], rechunk=False)
     stream, refused = _native.type_plain(frame, [("n", "int", False)], [], True)  # noqa: FBT003
     assert (pl.DataFrame(stream)["n"].to_list(), refused) == ([1, None, 3], [])
+
+
+def test_type_plain_types_a_table_past_its_threads_threshold_as_polars_typed() -> None:
+    # 60 columns of 1,000 cells: past PARALLEL's 50,000 (rust/lib.rs), and more columns than a machine has cores, so
+    # each thread types several, dealt round. Column 31's one bad cell refuses it alone.
+    scalars = [str, int, float, bool]
+    words = {str: ["a", " ", "", None, "ND"], int: ["1", " 2", "-3", None, ""], float: ["1.5", "nan", "-0", None, "ND"],
+             bool: ["true", "false", None, "", " "]}  # fmt: skip
+    columns = [[words[scalars[at % 4]][(at + row) % 5] for row in range(1_000)] for at in range(60)]
+    columns[31][500] = "x"
+    fields = [(f"f{at}", scalars[at % 4].__name__, False) for at in range(60)]
+    frame = pl.DataFrame(
+        {str(at): cells for at, cells in enumerate(columns)}, schema={str(at): pl.String for at in range(60)}
+    )
+    stream, refused = _native.type_plain(frame, fields, ["ND"], False)  # noqa: FBT003
+    typed = pl.DataFrame(stream)
+    assert refused == ["f31"]
+    for at, cells in enumerate(columns):
+        expected = _polars_typed(cells, scalars[at % 4], ["ND"], exact=False, as_written=False)
+        assert (at == 31) is (expected is None)
+        if expected is not None:
+            assert _same(typed[f"f{at}"].to_list(), expected), at

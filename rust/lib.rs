@@ -11,7 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema};
 use pyo3::types::PyBytes;
 
@@ -30,8 +30,9 @@ create_exception!(
 ///
 /// Returns an Arrow stream of one batch: the cell columns `0`, `1`, ... (an empty cell null, a row narrower than the
 /// widest padded with nulls), then `width` (each row's cells, a blank line's 1), `raw` (its text, less its line break)
-/// and `number` (its first line, from 1). Raises `SplitError` for a body `csv` refuses under *strict*, and
-/// `ValueError` for a body not UTF-8 or a separator or quote that is not one character.
+/// and `number` (its first line, from 1). Raises `SplitError` for a body `csv` refuses under *strict*,
+/// `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and `ValueError` for a separator or quote
+/// that is not one character.
 #[pyfunction]
 fn split_csv(
     py: Python<'_>,
@@ -43,8 +44,11 @@ fn split_csv(
     if separator.chars().count() != 1 || quote.is_some_and(|q| q.chars().count() != 1) {
         return Err(PyValueError::new_err("the separator and the quote are each one character"));
     }
-    let text = std::str::from_utf8(body.as_bytes())
-        .map_err(|e| PyValueError::new_err(format!("the body is not UTF-8: {e}")))?;
+    let Ok(text) = std::str::from_utf8(body.as_bytes()) else {
+        // Python's own decoder raises the error, naming the byte as `bytes.decode` names it.
+        body.call_method1("decode", ("utf-8",))?;
+        return Err(PyValueError::new_err("the body is not UTF-8"));
+    };
     match py.detach(|| csv::split(text, separator, quote, strict)) {
         Ok(batch) => {
             let schema = batch.schema();
@@ -58,7 +62,7 @@ fn split_csv(
     }
 }
 
-/// The cells a table holds at which its columns are typed each on a thread of its own: a thread costs some 20 us.
+/// The cells a table holds at which its columns are typed on a thread a core: a thread costs some 20 us.
 const PARALLEL: usize = 50_000;
 
 /// Type each text column of *frame* (a polars `DataFrame`) as its field in *fields*, by position: the field's name,
@@ -97,16 +101,31 @@ fn type_plain(
     let column = |at: usize| {
         batches.iter().map(|batch| typing::type_column(batch.column(at), &rules[at])).collect::<Option<Vec<_>>>()
     };
-    let cells: usize = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * rules.len();
+    let count = rules.len();
+    let cells: usize = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * count;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(count);
     let typed = py.detach(|| {
-        if rules.len() > 1 && cells >= PARALLEL {
-            // Each column on a thread of its own: none reads another's.
+        if threads > 1 && cells >= PARALLEL {
+            // A thread a core, the columns dealt round them (none reads another's), so a table thousands of columns
+            // wide asks the OS for no more threads than a narrow one.
+            let mut typed: Vec<Option<Vec<ArrayRef>>> = vec![None; count];
             std::thread::scope(|scope| {
-                let threads: Vec<_> = (0..rules.len()).map(|at| scope.spawn(move || column(at))).collect();
-                threads.into_iter().map(|thread| thread.join().expect("a typing thread does not panic")).collect()
-            })
+                let dealt: Vec<_> = (0..threads)
+                    .map(|first| {
+                        scope.spawn(move || {
+                            (first..count).step_by(threads).map(|at| (at, column(at))).collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                for thread in dealt {
+                    for (at, chunks) in thread.join().expect("a typing thread does not panic") {
+                        typed[at] = chunks;
+                    }
+                }
+            });
+            typed
         } else {
-            (0..rules.len()).map(column).collect::<Vec<_>>()
+            (0..count).map(column).collect::<Vec<_>>()
         }
     });
     let mut kept = Vec::new();

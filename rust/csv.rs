@@ -56,6 +56,9 @@ impl Column {
     }
 }
 
+/// The most bytes of text an Arrow view holds inline.
+const INLINE: usize = 12;
+
 /// A body's rows, built column by column as they are split. Each cell is an Arrow view: text of 12 bytes or fewer
 /// inline, a longer slice of the body a view into it, and a quoted cell's unescaped text a view into `held`.
 struct Grid<'a> {
@@ -72,6 +75,8 @@ impl Grid<'_> {
     fn view(&mut self, text: &Text<'_>) -> u128 {
         match *text {
             Text::Body(from, to) => make_view(&self.text.as_bytes()[from..to], 0, from as u32),
+            // Text an inline view holds whole needs no copy in `held`: its block and offset are never read.
+            Text::Own(value) if value.len() <= INLINE => make_view(value.as_bytes(), 1, 0),
             Text::Own(value) => {
                 let at = self.held.len() as u32;
                 self.held.extend_from_slice(value.as_bytes());

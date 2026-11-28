@@ -83,7 +83,7 @@ def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> L
     """Return the lines grid of *body*, UTF-8 delimited text, as ``csv.reader`` reads its lines (``_native.split_csv``).
 
     A quoted cell open at the body's end was cut (``TruncatedFileError``, where *strict*); any other quote out of place
-    is a malformed row.
+    is a malformed row, and a body not UTF-8 raises ``EncodingError``.
     """
     try:
         table = pl.DataFrame(_native.split_csv(body, separator, quote, strict))
@@ -91,6 +91,9 @@ def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> L
         message, row, cut = e.args
         msg = f"row {row}: {message}"
         raise (TruncatedFileError if cut else ReadError)(msg) from e
+    except UnicodeDecodeError as e:
+        msg = f"the body is not UTF-8: {e}"
+        raise EncodingError(msg) from e
     return Lines(
         cells=table.drop("width", "raw", "number"),
         widths=table["width"],
@@ -249,9 +252,8 @@ class Csv:
         The rows are ``csv.reader``'s, of the body's lines split at LF (a lone CR is a cell's text), split natively.
         """
         del read
-        body = self._closed(stream.read())
-        self._text(body)
-        return _split(body.removeprefix(_BOM), self.separator, self.quote, strict=not self.misquoted)
+        body = self._checked(self._closed(stream.read()))
+        return _split(body, self.separator, self.quote, strict=not self.misquoted)
 
     def _closed(self, body: bytes) -> bytes:
         """Return *body* without the separator closing its lines (*closing*), refusing a line without one (always)."""
@@ -267,8 +269,10 @@ class Csv:
                 raise RaggedRowError(msg, row=line)
         return re.sub(sep + rb"(?=\r?\n|\Z)", b"", body)
 
-    def _text(self, body: bytes) -> str:
-        """Return *body*'s text, or raise for a body empty, cut (by *final_line_ending*) or not UTF-8.
+    def _checked(self, body: bytes) -> bytes:
+        """Return *body* less its byte order mark, or raise for a body empty, cut or opening with two marks.
+
+        *final_line_ending* says whether it is cut. :func:`_split` refuses a body not UTF-8, as it reads it.
 
         A blank line where the header stands is the table finder's to refuse: a preamble may open with one.
         """
@@ -277,16 +281,12 @@ class Csv:
             raise EmptyBodyError(msg)
         if self.final_line_ending is not None:
             _check_ending(body, final_line_ending=self.final_line_ending)
-        try:
-            text = body.removeprefix(_BOM).decode("utf-8")
-        except UnicodeDecodeError as e:
-            msg = f"the body is not UTF-8: {e}"
-            raise EncodingError(msg) from e
+        body = body.removeprefix(_BOM)
         # polars' parser drops a byte order mark too: a second would leave the first label's text unread.
-        if text.startswith("\ufeff"):
+        if body.startswith(_BOM):
             msg = "the body opens with two byte order marks: the second, U+FEFF, is the first cell's text"
             raise EncodingError(msg)
-        return text
+        return body
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
