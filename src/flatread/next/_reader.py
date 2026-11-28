@@ -4,7 +4,7 @@ import contextlib
 import io
 import re
 import typing
-from collections.abc import Collection, Generator, Iterable, Mapping
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 
 import msgspec
@@ -13,7 +13,7 @@ import polars as pl
 from flatread.core import Column, _panicked
 from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread.next._engine import Engine
-from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder
+from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder, _check_stage
 
 __all__ = ["Reader", "frame_and_context"]
 
@@ -67,10 +67,13 @@ class Reader[RowT: msgspec.Struct]:
     ) -> None:
         from flatread.next._stages import Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
 
-        _stage(format, "grid", "format")
-        _stage(table, "find", "table finder")
-        _stage(shape, "shape", "shape")
-        _stage(source, "open", "source")
+        if format is None:
+            msg = "a reader reads its body by a format (Csv(), Sheet(), ...), not None"
+            raise LayoutError(msg)
+        _stage(format, "grid", "format", Parser)
+        _stage(table, "find", "table finder", TableFinder, ("stated", "vouches"))
+        _stage(shape, "shape", "shape", Shaper)
+        _stage(source, "open", "source", Source)
         cleaners = _cleaners(cells)
         given: dict[str, object] = {"table": table, "shape": shape, "source": source}
         given |= {"cells": cells if len(cleaners) == 1 and cleaners[0] is cells else list(cleaners)}
@@ -103,6 +106,7 @@ class Reader[RowT: msgspec.Struct]:
             and all(_plain(column) for column in self._engine.held)
             and isinstance(self._table, Header)
             and self._table.header is None
+            and self._table.header_row == 1  # the one load reads the sheet's first row as its header
             and shape is None
             and not cleaners
             and not self._engine.as_written
@@ -211,10 +215,9 @@ class Reader[RowT: msgspec.Struct]:
                 if (typed := self._direct(data, read, format)) is not None:
                     return typed
                 grid = format.grid(io.BytesIO(data), read)
-        table = self._table.find(grid, read)
-        if self._shape is not None:
-            table = self._shape.shape(table, self._engine.held, read)
-        return self._engine.frame(table, read, self._cells)
+        found = self._table.find(grid, read)
+        table = found if self._shape is None else self._shape.shape(found, self._engine.held, read)
+        return self._engine.frame(table, read, self._cells, found.numbers)
 
     def _direct(self, data: bytes, read: ReadContext, format: Parser) -> pl.DataFrame | None:  # noqa: A002
         """Return *data* read by *format*'s typed read, where it reads it and the engine takes its table."""
@@ -267,6 +270,9 @@ def _parted(
         return None, frozenset()
     what, stage = parted[0]
     by_name = frozenset(getattr(stage, "stated", ()))
+    if numbered := sorted(by_name & engine.numbered.keys()):
+        msg = f"the {what}'s groups {numbered} name Numbered fields, which no stage states: each is a row's number"
+        raise LayoutError(msg)
     if stray := by_name - {column.field for column in engine.held}:
         msg = f"the {what}'s groups {sorted(stray)} name no field of {engine.row.__name__}"
         raise LayoutError(msg)
@@ -276,13 +282,14 @@ def _parted(
     return stage, by_name
 
 
-def _stage(stage: object, method: str, what: str) -> None:
-    """Raise ``LayoutError`` for a *stage* given as a reader's *what* that is none: it has no callable *method*."""
-    if stage is not None and not callable(getattr(stage, method, None)):
-        msg = f"{stage!r} is no {what}: it has no {method}()"
-        if isinstance(stage, Collection) and what == "shape":
-            msg += ", and a reader takes one shape"
+def _stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:
+    """Raise ``LayoutError`` for a *stage* given as a reader's *what* that is none of its kind; ``None`` is none."""
+    if stage is None:
+        return
+    if isinstance(stage, Collection) and not callable(getattr(stage, method, None)) and what == "shape":
+        msg = f"{stage!r} is no shape: it has no shape(), and a reader takes one shape"
         raise LayoutError(msg)
+    _check_stage(stage, method, what, protocol, attributes)
 
 
 def _cleaners(cells: object) -> tuple[Cleaner, ...]:
@@ -294,13 +301,14 @@ def _cleaners(cells: object) -> tuple[Cleaner, ...]:
     if cells is None:
         return ()
     if callable(getattr(cells, "clean", None)):
+        _check_stage(cells, "clean", "cleaner", Cleaner)
         return (typing.cast("Cleaner", cells),)
     if isinstance(cells, (str, bytes, AbstractSet, Mapping)) or not isinstance(cells, Iterable):
         msg = f"{cells!r} is no cleaner, nor cleaners in order: cells takes a cleaner or a sequence of them"
         raise LayoutError(msg)
     cleaners = tuple(cells)
     for cleaner in cleaners:
-        _stage(cleaner, "clean", "cleaner")
+        _check_stage(cleaner, "clean", "cleaner", Cleaner)
     return typing.cast("tuple[Cleaner, ...]", cleaners)
 
 
@@ -314,6 +322,9 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
     from flatread.next._stages import Fixed, Long, Sheet  # noqa: PLC0415 (built on this module)
 
     held = engine.held
+    if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value
+        msg = f"the table finder states the fields {numbered}, which are Numbered: each is a row's number"
+        raise LayoutError(msg)
     # A Cell field takes no column: one sheet cell states it (Sheet.grid notes it), so no header names it.
     celled = [column.field for column in held if column.cell is not None]
     # A NumberText field's text cells are told from its number cells by their kind, which only a sheet stores.

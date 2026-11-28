@@ -14,6 +14,7 @@ kind (text, a number, a boolean, a moment) its format knows, with its native val
 
 import contextlib
 import dataclasses
+import inspect
 import re
 import typing
 from collections.abc import Collection, Mapping, Sequence
@@ -21,6 +22,7 @@ from collections.abc import Collection, Mapping, Sequence
 import polars as pl
 
 from flatread.core import Column
+from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
     from flatread.next._stages import Layout
@@ -171,9 +173,11 @@ class ReadContext:
     stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind kept, typed as a cell
     of its column would be. *matches* holds the regex matches a stage found (``matches["trailer"]``); *member* the name
     of the zip member opened, if one was.
-    *columns* are the row struct's columns, by field, and *row* the struct: a format with no header (a document's
-    records, an SDMX message's attributes) lays its cells out by them. *required* are the fields that hold a value on
-    every row (none admits ``None`` or has a default), whose column every header names; *null_values* the reader's words
+    *columns* are the row struct's columns its cells hold, by field, and *row* the struct: a format with no header (a
+    document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell, so
+    it is none of them: the engine fills it, and every stage reads the struct as if it lacked the field. *required* are
+    the fields of *columns* that hold a value on every row (none admits ``None`` or has a default), whose column every
+    header names; *null_values* the reader's words
     for no value, which a stage that tells an empty cell (a grid's cut) reads as one; *empty* whether a table of no
     rows is an answer, as the reader was built.
     """
@@ -256,7 +260,10 @@ class Shaper(typing.Protocol):
     """Reshapes a table into its row struct's columns (a wide table read long), what a reader's *shape* takes."""
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* as the struct's *columns*' labels, or raise ``ReadError``."""
+        """Return *table* as the struct's *columns*' labels, or raise ``ReadError``.
+
+        *columns* are the struct's columns its cells hold, in order: a ``Numbered`` field's is none of them.
+        """
         ...
 
 
@@ -266,3 +273,24 @@ class Cleaner(typing.Protocol):
     def clean(self, cells: pl.Series, column: Column) -> pl.Series:
         """Return *column*'s *cells* cleaned, or raise ``ReadError`` naming the cell."""
         ...
+
+
+def _check_stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:
+    """Raise ``LayoutError`` for *stage*, given as a *what*, that is none: it has no *method* of its own to call.
+
+    A stage's class given for the stage (``Csv`` for ``Csv()``) is none, as is a class that leaves the *protocol*'s own
+    stub as its *method*; a class whose *method* is a static or class method is a stage of its own. A stage lacking one
+    of *attributes* (a table finder's ``stated`` and ``vouches``) is none either.
+    """
+    if not callable(getattr(stage, method, None)):
+        msg = f"{stage!r} is no {what}: it has no {method}()"
+        raise LayoutError(msg)
+    if isinstance(stage, type) and inspect.isfunction(inspect.getattr_static(stage, method)):
+        msg = f"{stage.__name__} is a {what}'s class, not a {what}: a reader takes {stage.__name__}(...)"
+        raise LayoutError(msg)
+    if getattr(type(stage), method, None) is getattr(protocol, method, None):
+        msg = f"{stage!r} is no {what}: its {method}() is the {protocol.__name__} protocol's, which reads nothing"
+        raise LayoutError(msg)
+    if lacked := [name for name in attributes if not hasattr(stage, name)]:
+        msg = f"{stage!r} is no {what}: it has no {lacked[0]}"
+        raise LayoutError(msg)

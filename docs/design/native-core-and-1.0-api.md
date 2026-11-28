@@ -128,7 +128,8 @@ ports above. 7.x cannot be deleted until each of these has a `next` stage or opt
 Done since the audit, on `claude/flatread-next-markers`: a float field of NaN and the infinities (the `NonFinite`
 marker, for `_non_finite`), a zip's member count (`Zip(members=)`, for `ZippedFile._members`), a forward-filled field
 (the `Carried` marker; under a `Long` it refuses a table that drops cells or runs key by key, whose long rows are out
-of the wide table's order), a row numbered by the file (the `Numbered(of="file")` marker, for `_numbered`), and a table in parts
+of the wide table's order), a row numbered by the file (`Numbered(of="file")`, for `_numbered`; a shape there, a
+marker since), and a table in parts
 (`Zip(every=True)`, for `ZippedFiles`: every member read in name order, a name's groups stating fields). On
 `claude/flatread-next-sheets`: a workbook in parts (`Sheet(sheet=re.compile(...), every=True)`, for `EverySheet`: every
 sheet read in workbook order through the reader's parts, as a zip's members are), the first of several sheets and one
@@ -137,9 +138,9 @@ BIFF4 workbooks (`Sheet` reads one through xlrd, known by its opening record, fo
 dropped or kept (`Sheet(blank_rows=)`, for `_blank_rows`; `Cut` drops them too, but places its header otherwise), a
 header's cells stripped (`Header(strip=True)`, for `_strip`), a headerless table below rows it does not read
 (`Headerless(skip=n)`, for `header_row` with no `_header`), and a number field a sheet may store as text (the
-`NumberText` marker, for `_number_text` as a set). On `claude/flatread-next-api-polish`: `Numbered` made a marker, so a long table numbered by
-the file reads as 7.x's `LongFile` with `_numbered` does (`row: Annotated[int, Numbered(of="file")]` beside
-`shape=Long(keys=...)`).
+`NumberText` marker, for `_number_text` as a set). On `claude/flatread-next-api-polish`: `Numbered` made a marker,
+so a long table numbered by the file reads as 7.x's `LongFile` with `_numbered` does (`row: Annotated[int,
+Numbered(of="file")]` beside `shape=Long(keys=...)`).
 
 Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
 (`CsvFile._check`), and a check per part of a zip (`ZippedFiles._part`). The struct is the schema: a field states its
