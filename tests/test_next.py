@@ -37,6 +37,7 @@ from flatread.pdf import PdfLine
 from tests import test_pages as _page_tests
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
+from tests.test_flat_stacks import _DASH, _WPSR, _Stub, _Wpsr, _wpsr
 from tests.test_hardening_archives import _HOSTILE
 from tests.test_native import _reference as _by_csv
 
@@ -1769,6 +1770,25 @@ class TestLong:
         reader = fr.Reader(row, fr.Csv(), table=fr.Cut(), shape=long)
         assert reader.rows(body) == self._old(row, long.keys, switches).rows(body)
 
+    @pytest.mark.parametrize("empty_cells", ["keep", "drop"])
+    def test_a_value_cell_that_is_a_word_for_none_is_empty_as_long_file_reads_it(
+        self, empty_cells: Literal["keep", "drop"]
+    ) -> None:
+        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
+        from flatread.layout import LongFile  # noqa: PLC0415
+
+        class Seven(LongFile[TestLong.One], CsvFile[TestLong.One]):
+            _keys = re.compile(r"\d{4}")
+            _empty_cells = empty_cells
+
+        body = b"Name,2001,2002\na,1,NA\nb,NA,\n"
+        long = fr.Long(keys=self._YEAR, empty_cells=empty_cells)
+        reader = fr.Reader(self.One, fr.Csv(), shape=long, null_values=["NA"])
+        one = self.One
+        kept = [one("a", 2001, 1.0), one("a", 2002, None), one("b", 2001, None), one("b", 2002, None)]
+        expected = kept if empty_cells == "keep" else kept[:1]
+        assert reader.rows(body) == Seven(self.One, null_values=["NA"]).rows(body) == expected
+
     def test_a_key_written_twice_is_two_keys_by_their_place_where_headings_repeat(self) -> None:
         long = fr.Long(keys=re.compile(r"(?P<year>\d{4})"), key_count=2, repeats=True)
         rows = fr.Reader(self.Placed, fr.Csv(), shape=long).rows(b"Name,2001,2001\na,1,2\n")
@@ -3419,8 +3439,9 @@ class TestANumberedField:
             (Annotated[int, fr.Numbered(of="sheet")], "by the file or the table, not 'sheet'"),  # ty: ignore[invalid-argument-type]
             (Annotated[int, fr.Numbered(of="file"), fr.Numbered(of="table")], "Numbered 2 times"),
             (Annotated[int, fr.Numbered(of="table", start=1.5)], r"from a whole number, not 1\.5"),  # ty: ignore[invalid-argument-type]
+            (Annotated[int, fr.Numbered(of="file"), fr.Spilled()], "no cell holds it and it takes no Spilled"),
         ],
-        ids=["a str", "an optional int", "a label", "a start", "neither", "twice", "a start of no int"],
+        ids=["a str", "an optional int", "a label", "a start", "neither", "twice", "a start of no int", "spilled"],
     )
     def test_a_numbered_field_declared_wrong_is_refused_when_built(self, annotation: object, words: str) -> None:
         row = msgspec.defstruct("Row", [("row", annotation), ("name", str)])
@@ -3505,6 +3526,54 @@ def _any(stage: object) -> typing.Any:  # noqa: ANN401 (a stage of another kind,
 class _Counted(msgspec.Struct, frozen=True, gc=False):
     name: Annotated[str, Label("Name")]
     count: Annotated[int, Label("Count")]
+
+
+class TestAWrappedFinder:
+    """A finder that wraps another (``Given``, ``Beside``, ``Sectioned``) shows the reader its finder's header rule."""
+
+    class Titled(msgspec.Struct, frozen=True, gc=False):
+        table: str
+        name: Annotated[str, Label("Name", ("Title",))]  # an alternative a header read by name takes
+        count: Annotated[int, Label("Count")]
+
+    @staticmethod
+    def _wrapped(inner: fx.TableFinder) -> list[fx.TableFinder]:
+        return [
+            fr.Given({"table": "T"}, table=inner),
+            fr.Given({"table": "T"}, table=fr.Beside(table=inner)),
+            fr.Given({"table": "T"}, table=fr.Sectioned(re.compile("Count"), table=inner)),
+        ]
+
+    def test_a_label_s_alternative_is_read_through_it(self) -> None:
+        body = workbook({"S": [["Count", "Title"], [1, "a"]]})  # a sheet's, as Beside reads one
+        for finder in self._wrapped(fr.Header(header=fr.Named())):
+            assert fr.Reader(self.Titled, fr.Sheet(), table=finder).rows(body) == [self.Titled("T", "a", 1)]
+
+    def test_its_finder_s_rule_is_checked_when_the_reader_is_built(self) -> None:
+        for finder in self._wrapped(fr.Header(header=fr.Named(required=["nope"]))):
+            with pytest.raises(LayoutError, match=r"^the required fields \['nope'\] are no fields read from a column$"):
+                fr.Reader(self.Titled, fr.Csv(), table=finder)
+
+    def test_a_finder_that_reads_by_name_reads_so_through_it(self) -> None:
+        class Filer(msgspec.Struct, frozen=True, gc=False):
+            table: str
+            cik: Annotated[str, Label("CIK", alternatives=("Cik",))]
+            n: Annotated[int | None, Label("N")]
+
+        for finder in (
+            fr.Given({"table": "T"}, table=fr.Found(key="cik")),
+            fr.Given({"table": "T"}, table=fr.Sectioned(re.compile("Title"), table=fr.Found(key="cik"))),
+        ):
+            assert fr.Reader(Filer, fr.Csv(), table=finder).rows(b"Title\nCik,N\n1,2\n") == [Filer("T", "1", 2)]
+        beside = fr.Reader(
+            Filer, fr.Sheet(), table=fr.Given({"table": "T"}, table=fr.Beside(table=fr.Found(key="cik")))
+        )
+        assert beside.rows(workbook({"S": [["Title"], ["Cik", "N"], ["1", 2]]})) == [Filer("T", "1", 2)]
+
+    def test_its_finder_s_rule_takes_no_shape(self) -> None:
+        for finder in self._wrapped(fr.Header(header=fr.Headers())):
+            with pytest.raises(LayoutError, match="a reader takes one"):
+                fr.Reader(self.Titled, fr.Csv(), table=finder, shape=fr.Long(keys=re.compile(r"\d{4}")))
 
 
 class TestAReaderStages:
@@ -4422,3 +4491,371 @@ class TestANumberTextField:
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             build()
+
+
+class TestASectionedFile:
+    """``Sectioned(pattern, at=..., count=...)``: one table of a file of several, as 7.x's ``SectionedCsv`` reads it."""
+
+    _STUB = re.compile(r'"?STUB_1"?,')
+
+    @classmethod
+    def _wpsr(cls, at: int, count: int = 2, pattern: re.Pattern[str] | None = None) -> fr.Reader[_Stub]:
+        """Return EIA's ``_Table`` as next's stages (``tests.test_flat_stacks._Wpsr`` is 7.x's): its table *at*."""
+        long = fr.Long(
+            keys=re.compile(r"(?!STUB_)\s*(?P<heading>.*?)\s*", re.DOTALL),
+            key_count=2,
+            repeats=True,
+            empty_cells="drop",
+            needs_rows=True,
+        )
+        return fr.Reader(
+            _Stub,
+            fr.Csv(final_line_ending=True),
+            source=fr.Transcoded(["cp1252"], eof=b"\x1a"),
+            table=fr.Sectioned(cls._STUB if pattern is None else pattern, at=at, count=count),
+            shape=long,
+            cells=[fr.Padded(), fr.Thousands()],
+            null_values=[_DASH, f"{_DASH} {_DASH}"],
+            empty=True,
+        )
+
+    @staticmethod
+    def _seven(reader: type[_Wpsr] = _Wpsr, count: int = 2) -> _Wpsr:
+        return reader(_Stub, section=0, sections=count, null_values=(_DASH, f"{_DASH} {_DASH}"), final_line_ending=True)
+
+    @pytest.mark.parametrize(
+        ("at", "expected"),
+        [
+            (
+                0,
+                [
+                    _Stub("Crude", 1, "Week", 1234.5),
+                    _Stub("Crude", 3, "Difference", -12.0),
+                    _Stub("Café", 1, "Week", 7.0),
+                    _Stub("Café", 3, "Difference", 1000.0),
+                ],
+            ),
+            (1, [_Stub("Total", 1, "Year", 5.0)]),
+        ],
+    )
+    def test_each_of_eia_s_tables_reads_as_7x_sectioned_csv_reads_it(self, at: int, expected: list[_Stub]) -> None:
+        assert self._wpsr(at).rows(_WPSR) == _wpsr(at).rows(_WPSR) == expected
+
+    def test_a_row_keeps_its_number_in_the_file_where_7x_numbered_it_from_its_table_s_header(self) -> None:
+        body = _WPSR.replace(b'"Total","5"', b'"Total","x"')
+        with pytest.raises(ReadError, match=r"^the 'value' cell 'x' is not a number: row 5$") as caught:
+            self._wpsr(1).rows(body)
+        assert caught.value.row == 5
+        with pytest.raises(ReadError, match=r"'x' is not a number: row 1$"):
+            _wpsr(1).rows(body)
+
+        class Line(msgspec.Struct, frozen=True, gc=False):
+            row: Annotated[int, fr.Numbered(of="file")]
+            name: Annotated[str, Label("LINE")]
+
+        reader = fr.Reader(Line, fr.Csv(), table=fr.Sectioned(re.compile("LINE$"), at=1, count=2))
+        assert reader.rows(b"LINE\na\nLINE\nb\nc\n") == [Line(4, "b"), Line(5, "c")]
+
+    @pytest.mark.parametrize(
+        ("body", "count", "words"),
+        [
+            (_WPSR, 3, r"2 tables, at rows \[1, 4\], not 3"),
+            (_WPSR.split(b'"STUB_1","Year"')[0], 2, r"1 tables, at rows \[1\], not 2"),
+            (b"junk\r\n" + _WPSR, 2, r"2 tables, at rows \[2, 5\], not 2"),
+        ],
+        ids=["another count", "one table of two", "a line above the first"],
+    )
+    def test_a_body_of_another_count_or_not_opening_with_a_table_is_refused_as_7x_refuses_it(
+        self, body: bytes, count: int, words: str
+    ) -> None:
+        with pytest.raises(UnknownLayoutError, match=rf"^the body has {words} from its first row$"):
+            self._wpsr(0, count).rows(body)
+        with pytest.raises(UnknownLayoutError):
+            self._seven(count=count).rows(body)
+
+    def test_a_pattern_matching_no_row_finds_no_table_as_7x_finds_none(self) -> None:
+        class Nowhere(_Wpsr):
+            _section = re.compile(rb"NOPE")
+
+        with pytest.raises(
+            UnknownLayoutError, match=r"^the body has 0 tables, at rows \[\], not 2 from its first row$"
+        ):
+            self._wpsr(0, pattern=re.compile("NOPE")).rows(_WPSR)
+        with pytest.raises(UnknownLayoutError, match="the body has 0 tables"):
+            self._seven(Nowhere).rows(_WPSR)
+
+    def test_a_line_in_a_quoted_cell_or_a_byte_order_mark_opens_no_table_where_7x_refuses_the_body(self) -> None:
+        from flatread.delimited import SectionedCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        class Seven(SectionedCsv[_WhereName]):
+            _section = re.compile(r"Name$", re.MULTILINE)
+
+        reader = fr.Reader(_WhereName, fr.Csv(), table=fr.Sectioned(re.compile("Name$"), at=1, count=2))
+        for body in (b'Name\n"a\nName\n"\nName\nb\n', b"\xef\xbb\xbfName\na\nName\nb\n"):
+            assert reader.rows(body) == [_WhereName("b")]
+            with pytest.raises(UnknownLayoutError, match=r"^the body has \d tables, at bytes"):
+                Seven(_WhereName, section=1, sections=2).rows(body)
+
+    def test_a_sheet_s_tables_are_found_by_their_rows_text(self) -> None:
+        body = workbook({"S": [["Name"], ["a"], ["Name"], ["b"], [None], ["c"]]})
+        reader = fr.Reader(_WhereName, fr.Sheet(), table=fr.Sectioned(re.compile("Name$"), at=1, count=2))
+        with pytest.raises(ReadError, match=r"^row 5 is empty, and a table's rows run to its end$"):
+            reader.rows(body)
+        assert reader.rows(workbook({"S": [["Name"], ["a"], ["Name"], ["b"]]})) == [_WhereName("b")]
+
+    def test_a_table_s_own_finder_states_and_vouches_for_it(self) -> None:
+        trailer = fr.Trailer(re.compile(r"as of (?P<stamp>\d{8})"))
+        sectioned = fr.Sectioned(re.compile("symbol$"), at=1, count=2, table=trailer)
+        assert (sectioned.stated, sectioned.vouches) == (frozenset({"stamp"}), True)
+        reader = fr.Reader(_Stamped, fr.Csv(), table=sectioned)
+        assert reader.rows(b"symbol\nACME\nas of 20261116\nsymbol\nBETA\nas of 20261117\n") == [
+            _Stamped("BETA", dt.date(2026, 11, 17))
+        ]
+        assert reader.rows(b"symbol\nACME\nas of 20261116\nsymbol\nas of 20261117\n") == []
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (lambda: fr.Sectioned(re.compile("x"), at=2, count=2), r"^the file's 2 tables have no table 2$"),
+            (lambda: fr.Sectioned(re.compile("x"), at=-1), r"^the file's 1 tables have no table -1$"),
+            (
+                lambda: fr.Sectioned(re.compile(rb"x")),  # ty: ignore[invalid-argument-type] (7.x's _section may be)
+                r"^a table's header line is matched by a regex compiled from str, not re\.compile\(b'x'\)$",
+            ),
+        ],
+        ids=["past its count", "below 0", "of bytes"],
+    )
+    def test_a_table_the_file_has_not_or_a_pattern_of_bytes_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
+
+
+class TestASpilledField:
+    """``Spilled()``: an unquoted file's text field that may hold its separator, as 7.x's ``SpilledCsv`` reads it."""
+
+    class Spills(msgspec.Struct, frozen=True, gc=False):
+        id: Annotated[int, Label("ID")]
+        name: Annotated[str, Label("NAME"), fr.Spilled()]
+        value: Annotated[float, Label("VALUE")]
+
+    class Noted(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("NAME")]
+        value: Annotated[float, Label("VALUE")]
+        note: Annotated[str, Label("NOTE"), fr.Spilled()]
+
+    _PIPED = fr.Csv(separator="|", quote=None)
+    _COUNT = re.compile(r"Trailer record count (?P<count>\d+)")
+
+    @staticmethod
+    def _seven(row: type[msgspec.Struct], spilled: str, *pieces: typing.Any, **switches: object) -> typing.Any:  # noqa: ANN401 (7.x's)
+        """Return 7.x's ``SpilledCsv`` of *row*, split at ``|``, its field *spilled*, over *pieces*, with *switches*."""
+        from flatread.delimited import SpilledCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        named = {"_quote_char": None, "_spilled": spilled, **switches}
+        bases = (SpilledCsv[row], *(piece[row] for piece in pieces))  # ty: ignore[invalid-type-form]
+        seven = types.new_class("Seven", bases, exec_body=lambda namespace: namespace.update(named))
+        return seven(row, separator="|")
+
+    @staticmethod
+    def _outcome(read: typing.Callable[[bytes], list[typing.Any]], body: bytes) -> object:
+        try:
+            return read(body)
+        except ReadError as e:
+            return type(e)
+
+    def test_a_wide_row_holds_its_surplus_in_the_field_as_7x_reads_it(self) -> None:
+        body = b"ID|NAME|VALUE\n1|BAM| ENTMT INC|1.5\n2|PLAIN|2.5\n3|A|B|C|3.5\n4||B|4.5\n"
+        expected = [
+            self.Spills(1, "BAM| ENTMT INC", 1.5),
+            self.Spills(2, "PLAIN", 2.5),
+            self.Spills(3, "A|B|C", 3.5),
+            self.Spills(4, "|B", 4.5),
+        ]
+        assert fr.Reader(self.Spills, self._PIPED).rows(body) == self._seven(self.Spills, "name").rows(body) == expected
+
+    def test_the_last_field_and_crlf_lines_read_as_7x_reads_them(self) -> None:
+        body = b"NAME|VALUE|NOTE\r\na|1.5|x|y|z\r\nb|2.5|w\r\n"
+        expected = [self.Noted("a", 1.5, "x|y|z"), self.Noted("b", 2.5, "w")]
+        assert fr.Reader(self.Noted, self._PIPED).rows(body) == self._seven(self.Noted, "note").rows(body) == expected
+
+    def test_a_header_in_another_order_spills_by_its_own_place_of_the_label_as_7x_reads_it(self) -> None:
+        body = b"NAME|ID|VALUE\nBAM| X|7|1.5\nPLAIN|8|2.5\n"
+        named = fr.Reader(self.Spills, self._PIPED, table=fr.Header(header=fr.Named()))
+        expected = [self.Spills(7, "BAM| X", 1.5), self.Spills(8, "PLAIN", 2.5)]
+        assert named.rows(body) == self._seven(self.Spills, "name").rows(body) == expected
+        with pytest.raises(UnknownLayoutError, match=r"^the header \['NAME', 'ID', 'VALUE'\] is not \['ID',"):
+            fr.Reader(self.Spills, self._PIPED).rows(body)  # Header reads the struct's order, 7.x's CsvFile any
+
+    @pytest.mark.parametrize(
+        ("body", "error", "words"),
+        [
+            (b"ID|NAME|VALUE\n1|BAM|1.5\n2|BAM\n", RaggedRowError, r"^row 3 has 2 fields, not the header's 3$"),
+            (
+                b"ID|VALUE\n1|1.5\n",
+                UnknownLayoutError,
+                r"^the header \['ID', 'VALUE'\] is not \['ID', 'NAME', 'VALUE'\]$",
+            ),
+        ],
+        ids=["a narrow row", "a header without the label"],
+    )
+    def test_a_narrow_row_or_a_header_without_the_label_is_refused_as_7x_refuses_it(
+        self, body: bytes, error: type[ReadError], words: str
+    ) -> None:
+        with pytest.raises(error, match=words):
+            fr.Reader(self.Spills, self._PIPED).rows(body)
+        assert self._outcome(self._seven(self.Spills, "name").rows, body) is error
+
+    class Titled(msgspec.Struct, frozen=True, gc=False):
+        id: Annotated[int, Label("ID")]
+        name: Annotated[str, Label("NAME", ("TITLE",)), fr.Spilled()]
+        value: Annotated[float, Label("VALUE")]
+
+    class Optional(msgspec.Struct, frozen=True, gc=False):
+        id: Annotated[int, Label("ID")]
+        name: Annotated[str | None, Label("NAME"), fr.Spilled()]
+        value: Annotated[float, Label("VALUE")]
+
+    def test_its_column_is_found_as_the_header_rule_finds_it(self) -> None:
+        by_name = fr.Header(header=fr.Named())
+        alternative = fr.Reader(self.Titled, self._PIPED, table=by_name)
+        assert alternative.rows(b"ID|TITLE|VALUE\n1|A|1.5\n2|B|C|2.5\n") == [
+            self.Titled(1, "A", 1.5),
+            self.Titled(2, "B|C", 2.5),
+        ]
+        folded = fr.Reader(self.Spills, self._PIPED, table=fr.Header(header=fr.Named(heading=str.upper)))
+        assert folded.rows(b"id|name|value\n1|B|C|2.5\n") == [self.Spills(1, "B|C", 2.5)]
+
+    def test_a_header_its_rule_reads_without_the_column_is_read_where_no_line_is_wide(self) -> None:
+        reader = fr.Reader(self.Optional, self._PIPED, table=fr.Header(header=fr.Named()))
+        assert reader.rows(b"VALUE|ID\n1.5|1\n") == [self.Optional(1, None, 1.5)]
+        with pytest.raises(
+            UnknownLayoutError, match=r"^row 2 is wider than the header \['VALUE', 'ID'\], which has no"
+        ):
+            reader.rows(b"VALUE|ID\n1.5|1|x\n")
+
+    def test_a_finder_s_own_lines_without_their_separator_is_refused_on_a_wide_line(self) -> None:
+        @dataclasses.dataclass(frozen=True)
+        class Commented:
+            """A finder of one's own that drops ``#`` lines, rebuilding its grid without the separator."""
+
+            stated: typing.ClassVar[frozenset[str]] = frozenset()
+            vouches: typing.ClassVar[bool] = False
+            spills: typing.ClassVar[bool] = True
+
+            def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+                assert isinstance(grid, fx.Lines)
+                kept = ~grid.raw.str.starts_with("#")
+                lines = fx.Lines(
+                    grid.cells.filter(kept), grid.widths.filter(kept), grid.raw.filter(kept), grid.numbers.filter(kept)
+                )
+                return fr.Header().find(lines, read)
+
+        reader = fr.Reader(self.Spills, self._PIPED, table=Commented())
+        assert reader.rows(b"#c\nID|NAME|VALUE\n1|A|1.5\n") == [self.Spills(1, "A", 1.5)]
+        with pytest.raises(LayoutError, match=r"^the grid holds no separator to join a wide line's cells back by"):
+            reader.rows(b"#c\nID|NAME|VALUE\n1|A|B|1.5\n")
+
+    def test_a_body_holding_every_character_7x_carries_the_separator_by_reads(self) -> None:
+        body = b"ID|NAME|VALUE\n1|A\x1f\x1e\x1d\x1cB|C|1.5\n"
+        assert fr.Reader(self.Spills, self._PIPED).rows(body) == [self.Spills(1, "A\x1f\x1e\x1d\x1cB|C", 1.5)]
+        assert self._outcome(self._seven(self.Spills, "name").rows, body) is ReadError
+
+    def test_a_trailer_s_table_spills_as_7x_spilled_and_trailer_csvs_read_it(self) -> None:
+        from flatread.delimited import TrailerCsv  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        body = b"ID|NAME|VALUE\n1|BAM| ENTMT INC|1.5\n2|PLAIN|2.5\nTrailer record count 2\n"
+        reader = fr.Reader(self.Spills, self._PIPED, table=fr.Trailer(self._COUNT))
+        expected = [self.Spills(1, "BAM| ENTMT INC", 1.5), self.Spills(2, "PLAIN", 2.5)]
+        seven = self._seven(self.Spills, "name", TrailerCsv, _trailer=self._COUNT)
+        assert reader.rows(body) == seven.rows(body) == expected
+
+    @pytest.mark.parametrize(
+        ("table", "body"),
+        [
+            (fr.Preamble(), b"Fails\n\nID|NAME|VALUE\n1|A|B|1.5\n"),
+            (fr.Titled([re.compile("Fails")]), b"Fails\nID|NAME|VALUE\n1|A|B|1.5\n"),
+            (fr.Noted(), b"ID|NAME|VALUE\n1|A|B|1.5\nSource: SEC\n"),
+            (fr.Given({"id": "1"}), b"NAME|VALUE\nA|B|1.5\n"),
+            (fr.Sectioned(re.compile("ID"), at=1, count=2), b"ID|NAME|VALUE\n0|Z|0\nID|NAME|VALUE\n1|A|B|1.5\n"),
+        ],
+        ids=["Preamble", "Titled", "Noted", "Given", "Sectioned"],
+    )
+    def test_every_finder_cutting_a_table_below_its_header_line_spills_a_wide_row(
+        self, table: fx.TableFinder, body: bytes
+    ) -> None:
+        assert fr.Reader(self.Spills, self._PIPED, table=table).rows(body) == [self.Spills(1, "A|B", 1.5)]
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: msgspec.defstruct(
+                    "Two", [("a", Annotated[str, fr.Spilled()]), ("b", Annotated[str, fr.Spilled()])]
+                ),
+                r"^the fields \['a', 'b'\] are Spilled, and a wide row's surplus cells spill into one field$",
+            ),
+            (
+                lambda: msgspec.defstruct("Count", [("a", Annotated[int, fr.Spilled()])]),
+                r"^the field 'a' is no text, so it takes no Spilled$",
+            ),
+            (
+                lambda: msgspec.defstruct("Celled", [("a", Annotated[str, At("A1"), fr.Spilled()])]),
+                r"^the field 'a' is a Cell's, one cell for every row, so no row spills into it$",
+            ),
+            (
+                lambda: msgspec.defstruct("Counted", [("a", Annotated[int, fr.Numbered(of="file"), fr.Spilled()])]),
+                r"^the field 'a' is Numbered, so no cell holds it and it takes no Spilled$",
+            ),
+        ],
+        ids=["two fields", "no text", "a Cell", "Numbered"],
+    )
+    def test_a_struct_whose_rows_cannot_spill_so_is_refused_when_built(
+        self, build: typing.Callable[[], type[msgspec.Struct]], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(build(), self._PIPED)
+
+    @pytest.mark.parametrize(
+        ("keywords", "words"),
+        [
+            (
+                {"format": fr.Csv(separator="|")},
+                r"which only a Csv that quotes nothing \(quote=None\) reads, not Csv\(",
+            ),
+            ({"format": fr.Sheet()}, r"which only a Csv that quotes nothing \(quote=None\) reads, not Sheet\("),
+            ({"table": fr.Given({"name": "x"})}, r"and a stage states it, so no row spills into it$"),
+            ({"table": fr.Trailer(re.compile(r"(?P<name>.+)"))}, r"and a stage states it, so no row spills into it$"),
+            ({"source": fr.Zip(re.compile(r"(?P<name>.+)\.csv"), every=True)}, r"and a stage states it, so no row"),
+            ({"table": fr.Headerless()}, r"only a table below its header line reads .*, not Headerless\("),
+            ({"table": fr.Cut()}, r"only a table below its header line reads .*, not Cut\("),
+            ({"table": fr.Found(key="id")}, r"only a table below its header line reads .*, not Found\("),
+            (
+                {"table": fr.Given({}, table=fr.Headerless())},
+                r"only a table below its header line reads .*, not Given\(",
+            ),
+            (
+                {"table": fr.Sectioned(re.compile("ID"), table=fr.Cut())},
+                r"below its header line reads .*, not Sectioned\(",
+            ),
+        ],
+        ids=[
+            "a quoted Csv",
+            "a sheet",
+            "given",
+            "a trailer's group",
+            "a part's name",
+            "Headerless",
+            "Cut",
+            "Found",
+            "Given over Headerless",
+            "Sectioned over Cut",
+        ],
+    )
+    def test_a_stage_that_cannot_spill_a_wide_row_is_refused_when_built(
+        self, keywords: dict[str, typing.Any], words: str
+    ) -> None:
+        stages: dict[str, typing.Any] = {"format": self._PIPED, **keywords}
+        with pytest.raises(LayoutError, match=rf"^the field 'name' is Spilled, .*{words}"):
+            fr.Reader(self.Spills, stages.pop("format"), **stages)

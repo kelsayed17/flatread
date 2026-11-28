@@ -113,6 +113,37 @@ sheet-wide switch. On a field that is no int or float, or under a format other t
 cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a field's text by the format's own
 `_value`, or as fastexcel coerced it; `flatread.next` reads it strictly, as `text_numbers` does.
 
+`flatread.next`'s `Long` reads a value cell that is one of the reader's words for no value as empty, as 7.x's
+`LongFile` does (it typed the wide table first): under `empty_cells="drop"` it is no row (EIA's dashes), where it was a
+row whose value is `None`, and so refused where the value field admits no `None`. A word is matched as written, as
+`Cut` matches one, so a padded word that only a `Padded()` cleaner strips is still a row of no value, where 7.x's
+`PaddedCsv` dropped it.
+
+`flatread.next` reads one table of a file of several one after another, as 7.x's `SectionedCsv` does (EIA's WPSR
+tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where `pattern`, a `str`
+regex, matches at the start of its raw text; the grid opens with one and holds `count`; and table `at` (from 0), its
+rows up to the next table's, is handed to `table` (`Header()` by default), as `Beside` and `Given` hand theirs on. A
+grid of another count, or one opening otherwise, raises `UnknownLayoutError`; an `at` that is no table of `count`, or a
+pattern compiled from bytes (as 7.x's `_section` may be), raises `LayoutError` when built. A sheet's tables are found
+by their rows' raw text too, as `Titled` reads them. Three reads differ from 7.x's: a row keeps its number in the file,
+where 7.x numbered a table's rows from its own header, so an error names the file's line; a line inside a quoted cell
+is no row's start, so it opens no table, where 7.x matched it and so counted one table more; and a body opening with a
+byte order mark is read, `Csv` dropping the mark first, where 7.x found no table at its first byte.
+
+`flatread.next` reads the `Spilled` marker (`flatread.fields`), 7.x's `SpilledCsv` as a field's own: in a clean,
+unquoted file whose one text field may write its separator (SEC's `BAM| ENTMT INC`), a row wider than the header holds
+its surplus cells in the field marked `Spilled()`, the cells from the header's place of its label on joined back by the
+separator. A row as wide as the header, or narrower, reads as any row does, and a header that lacks the label raises
+`UnknownLayoutError`. The finder joins them, as it cuts a text table below its header line: `Header`, `Preamble`,
+`Titled`, `Trailer`, `Noted`, and a `Given` or `Sectioned` over one each say so (`spills`), as a finder of one's own
+that hands its grid to one of them may. Two spilled fields, one that is no `str`, a `Cell`'s or a `Numbered` one, one
+a stage states, a format other than a `Csv` that quotes nothing (`quote=None`), or a finder that does not spill
+(`Headerless`, `Cut`, `Found`, `Report`, `Beside`) raise `LayoutError` when the reader is built. In
+`flatread.next.extend`, a `Lines` grid holds the `separator` its cells were split at, and a `ReadContext` the `spilled`
+field. Two reads differ from 7.x's: a header in another order than the struct's reads under `Header(header=Named())`,
+as any `flatread.next` header does, where 7.x's `CsvFile` read it by its labels; and a body holding every character
+7.x carried the separator by while polars read it (U+001C to U+001F) is read, where 7.x refused it.
+
 `flatread.next`'s public surface is smaller, what a reader declared for 0.5.0 changing so:
 
 - A `Reader` has two public methods, `frame` and `rows`. `Reader.read` (the frame and the read's `ReadContext`) and
@@ -216,6 +247,18 @@ a sheet repeating its header on row 1 and row 3 read row 2 and row 3's header as
 its grid, from row *n*, as it always meant to. The one-load read also skipped the sheet's leading empty rows, as
 fastexcel does by default, so it took a header under empty rows for row 1's and numbered its rows from 2, where the
 grid refuses it; it now reads the sheet from its first row, as the grid does.
+
+`flatread.next`'s `Given`, `Beside` and `Sectioned` show the reader their own finder's header rule and whether it
+finds a column by its label. A reader of a `Label` with alternatives under `Given(table=Header(header=Named()))`, or
+over a `Found`, was refused when built as though no header read by name; the rule's own check (`Named(required=...)`)
+now runs when the reader is built, and a rule beside a shape is refused through them as it is without them.
+
+`flatread.next`'s `Spilled` field's column is found as the header rule finds it, by its label or an alternative, each
+heading folded by the rule's `heading`, and only where a line is wider than the header: a header its rule reads
+without the column, or under another of its words, was refused on every read. A finder of one's own whose grid holds
+no separator raises `LayoutError` on a wide line, where it failed an assertion. A field a stage states for every row
+(a finder's group, a given value, a part's name's) is none of `ReadContext.columns`, so a format that lays its cells
+out by the struct (`XmlRecords`) lays out none for it: such a reader built, then refused every read.
 
 ## 0.5.0
 

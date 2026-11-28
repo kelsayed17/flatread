@@ -8,15 +8,17 @@ too, beside the stages that read them (defined in :mod:`flatread.fields`); a rea
 
 * field markers: :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`, :class:`Joined`, :class:`Span`,
   :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`, :class:`Carried`, :class:`Numbered` (a
-  field no cell holds, each row's number); a text field's pattern is
-  msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape`` marker, still read, is not exported);
+  field no cell holds, each row's number), :class:`Spilled` (an unquoted file's text field that may hold its
+  separator); a text field's pattern is msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape``
+  marker, still read, is not exported);
 * sources: :class:`Zip`, :class:`Transcoded`;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
   :class:`Layout`), :class:`Sdmx`, :class:`Html`, :class:`HtmlRecords`, :class:`Xml`, :class:`XmlRecords`, and
   :class:`Derived` (a file another reader reads first);
 * table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
-  :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`;
-  a finder's header rule: :class:`Headers`, :class:`Named`;
+  :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Sectioned` (one of several tables one after another),
+  :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`; a finder's header rule: :class:`Headers`,
+  :class:`Named`;
 * shapes: :class:`Long`, :class:`Keyed`, :class:`Observations`;
 * cleaners: :class:`Padded`, :class:`Thousands`.
 
@@ -36,6 +38,7 @@ from flatread.fields import (
     Numbered,
     NumberText,
     Span,
+    Spilled,
 )
 from flatread.next._headers import Headers, Named
 from flatread.next._markup import Xml, XmlRecords
@@ -60,6 +63,7 @@ from flatread.next._stages import (
     Pdf,
     Preamble,
     Sdmx,
+    Sectioned,
     Sheet,
     Thousands,
     Titled,
@@ -104,8 +108,10 @@ __all__ = [
     "Reader",
     "Report",
     "Sdmx",
+    "Sectioned",
     "Sheet",
     "Span",
+    "Spilled",
     "Text",
     "Thousands",
     "Titled",
