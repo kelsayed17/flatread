@@ -4692,7 +4692,11 @@ class TestASpilledField:
         ("body", "error", "words"),
         [
             (b"ID|NAME|VALUE\n1|BAM|1.5\n2|BAM\n", RaggedRowError, r"^row 3 has 2 fields, not the header's 3$"),
-            (b"ID|VALUE\n1|1.5\n", UnknownLayoutError, r"^the header \['ID', 'VALUE'\] lacks 'NAME', the column a"),
+            (
+                b"ID|VALUE\n1|1.5\n",
+                UnknownLayoutError,
+                r"^the header \['ID', 'VALUE'\] is not \['ID', 'NAME', 'VALUE'\]$",
+            ),
         ],
         ids=["a narrow row", "a header without the label"],
     )
@@ -4702,6 +4706,56 @@ class TestASpilledField:
         with pytest.raises(error, match=words):
             fr.Reader(self.Spills, self._PIPED).rows(body)
         assert self._outcome(self._seven(self.Spills, "name").rows, body) is error
+
+    class Titled(msgspec.Struct, frozen=True, gc=False):
+        id: Annotated[int, Label("ID")]
+        name: Annotated[str, Label("NAME", ("TITLE",)), fr.Spilled()]
+        value: Annotated[float, Label("VALUE")]
+
+    class Optional(msgspec.Struct, frozen=True, gc=False):
+        id: Annotated[int, Label("ID")]
+        name: Annotated[str | None, Label("NAME"), fr.Spilled()]
+        value: Annotated[float, Label("VALUE")]
+
+    def test_its_column_is_found_as_the_header_rule_finds_it(self) -> None:
+        by_name = fr.Header(header=fr.Named())
+        alternative = fr.Reader(self.Titled, self._PIPED, table=by_name)
+        assert alternative.rows(b"ID|TITLE|VALUE\n1|A|1.5\n2|B|C|2.5\n") == [
+            self.Titled(1, "A", 1.5),
+            self.Titled(2, "B|C", 2.5),
+        ]
+        folded = fr.Reader(self.Spills, self._PIPED, table=fr.Header(header=fr.Named(heading=str.upper)))
+        assert folded.rows(b"id|name|value\n1|B|C|2.5\n") == [self.Spills(1, "B|C", 2.5)]
+
+    def test_a_header_its_rule_reads_without_the_column_is_read_where_no_line_is_wide(self) -> None:
+        reader = fr.Reader(self.Optional, self._PIPED, table=fr.Header(header=fr.Named()))
+        assert reader.rows(b"VALUE|ID\n1.5|1\n") == [self.Optional(1, None, 1.5)]
+        with pytest.raises(
+            UnknownLayoutError, match=r"^row 2 is wider than the header \['VALUE', 'ID'\], which has no"
+        ):
+            reader.rows(b"VALUE|ID\n1.5|1|x\n")
+
+    def test_a_finder_s_own_lines_without_their_separator_is_refused_on_a_wide_line(self) -> None:
+        @dataclasses.dataclass(frozen=True)
+        class Commented:
+            """A finder of one's own that drops ``#`` lines, rebuilding its grid without the separator."""
+
+            stated: typing.ClassVar[frozenset[str]] = frozenset()
+            vouches: typing.ClassVar[bool] = False
+            spills: typing.ClassVar[bool] = True
+
+            def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+                assert isinstance(grid, fx.Lines)
+                kept = ~grid.raw.str.starts_with("#")
+                lines = fx.Lines(
+                    grid.cells.filter(kept), grid.widths.filter(kept), grid.raw.filter(kept), grid.numbers.filter(kept)
+                )
+                return fr.Header().find(lines, read)
+
+        reader = fr.Reader(self.Spills, self._PIPED, table=Commented())
+        assert reader.rows(b"#c\nID|NAME|VALUE\n1|A|1.5\n") == [self.Spills(1, "A", 1.5)]
+        with pytest.raises(LayoutError, match=r"^the grid holds no separator to join a wide line's cells back by"):
+            reader.rows(b"#c\nID|NAME|VALUE\n1|A|B|1.5\n")
 
     def test_a_body_holding_every_character_7x_carries_the_separator_by_reads(self) -> None:
         body = b"ID|NAME|VALUE\n1|A\x1f\x1e\x1d\x1cB|C|1.5\n"

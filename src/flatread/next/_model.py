@@ -65,7 +65,8 @@ class Lines:
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
     *numbers* each row's number in the file, which an error names it by. A blank line is a row of one empty cell.
     *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
-    otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field.
+    otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field: a finder
+    of one's own that builds a grid of its lines keeps its format's (``dataclasses.replace(grid, ...)``).
     """
 
     cells: pl.DataFrame
@@ -178,13 +179,14 @@ class ReadContext:
     of its column would be. *matches* holds the regex matches a stage found (``matches["trailer"]``); *member* the name
     of the zip member opened, if one was.
     *columns* are the row struct's columns its cells hold, by field, and *row* the struct: a format with no header (a
-    document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell, so
-    it is none of them: the engine fills it, and every stage reads the struct as if it lacked the field. *required* are
-    the fields of *columns* that hold a value on every row (none admits ``None`` or has a default), whose column every
-    header names; *null_values* the reader's words
-    for no value, which a stage that tells an empty cell (a grid's cut) reads as one; *empty* whether a table of no
-    rows is an answer, as the reader was built; *spilled* the field marked ``Spilled()``, if one is, whose column holds
-    the surplus cells of a line wider than its header.
+    document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell,
+    nor does one a stage states for every row as the reader was built to (a finder's groups, a given value, a part's
+    name's), so neither is one of them: the engine fills it, and every stage reads the struct as if it lacked the
+    field. *required* are the fields of *columns* that hold a value on every row (none admits ``None`` or has a
+    default), whose column every header names; *null_values* the reader's words for no value, which a stage that
+    tells an empty cell (a grid's cut) reads as one; *empty* whether a table of no rows is an answer, as the reader was
+    built; *spilled* the field marked ``Spilled()``, if one is, whose column holds the surplus cells of a line wider
+    than its header.
     """
 
     body: bytes

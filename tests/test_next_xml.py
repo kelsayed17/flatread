@@ -1,6 +1,9 @@
 """flatread.next's XML formats, Xml and XmlRecords, held to 7.x's XmlFile and NestedXml on the same bodies."""
 
+import io
+import re
 import typing
+import zipfile
 from typing import Annotated
 
 import msgspec
@@ -280,3 +283,24 @@ def test_a_path_that_is_no_xpath_or_a_prefix_unbound_is_refused_when_built() -> 
 
 def test_an_xml_reader_shows_itself_as_it_was_built() -> None:
     assert repr(_PAIRS) == "Reader(_Pair, Xml(root='t', record='r', namespaces={}))"
+
+
+class _Sourced(msgspec.Struct, frozen=True, gc=False):
+    id: Annotated[str, Label("@id")]
+    source: str
+
+
+def test_a_field_a_stage_states_is_no_record_s_cell() -> None:
+    # A format that lays its cells out by the struct lays out none for a field a finder or a part's name states.
+    given = fr.Reader(_Sourced, fr.XmlRecords(root="t", record="r"), table=fr.Given({"source": "S"}))
+    assert given.rows(b'<t><r id="1"/><r id="2"/></t>') == [_Sourced("1", "S"), _Sourced("2", "S")]
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        for name in ("a", "b"):
+            archive.writestr(
+                zipfile.ZipInfo(f"{name}.xml", date_time=(2026, 1, 1, 0, 0, 0)), f'<t><r id="{name}1"/></t>'
+            )
+    parts = fr.Reader(
+        _Sourced, fr.XmlRecords(root="t", record="r"), source=fr.Zip(re.compile(r"(?P<source>\w+)\.xml"), every=True)
+    )
+    assert parts.rows(body.getvalue()) == [_Sourced("a1", "a"), _Sourced("b1", "b")]

@@ -49,6 +49,7 @@ class Reader[RowT: msgspec.Struct]:
         "_parted",
         "_shape",
         "_source",
+        "_stated",
         "_table",
         "_typed",
     )
@@ -94,6 +95,10 @@ class Reader[RowT: msgspec.Struct]:
             text_numbers=getattr(format, "text_numbers", False),
         )
         self._parted, by_name = _parted(source, format, self._engine, self._table)
+        #: The fields a stage states for every row, known when the reader is built (a finder's, a part's name's): no
+        #: column of the file holds one, so a format that lays its cells out by the struct (an XML record's, an SDMX
+        #: message's) lays out none for one.
+        self._stated = frozenset(self._table.stated) | by_name
         celled = _check_layout(format, self._table, shape, self._engine)
         _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
@@ -175,9 +180,9 @@ class Reader[RowT: msgspec.Struct]:
     def _context(self, body: bytes) -> ReadContext:
         return ReadContext(
             body,
-            columns={column.field: column for column in self._engine.held},
+            columns={column.field: column for column in self._engine.held if column.field not in self._stated},
             row=self._engine.row,
-            required=self._engine.required - self._engine.numbered.keys(),
+            required=self._engine.required - self._engine.numbered.keys() - self._stated,
             null_values=frozenset(self._null_values),
             empty=self._empty,
             spilled=self._engine.spilled,
