@@ -113,10 +113,9 @@ ports above. 7.x cannot be deleted until each of these has a `next` stage or opt
 
 1. **`StreamedZip`**: an async, forward-only source (`_alone`, `_nested`). It needs `Reader` to take an async,
    forward-only stream, a change to the reader's input of its own.
-2. **A sheet cell's value hook** (`_value`): a cleaner sees text alone, and the engine still checks the cell's kind.
-3. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
+2. **A field carried before its table is read long**: a `Carried` field under a `Long` that drops cells or runs key
    by key is refused, where 7.x filled it in the wide table, before reading it long.
-4. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
+3. **The helpers**: `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers and `Column`
    live in 7.x's modules, and `next` imports them from there. Deleting 7.x means moving them, not deleting them;
    `Column` is part of `next`'s protocols, so it stays public.
 
@@ -146,7 +145,11 @@ infinity refused, natively and in polars; `+INF`, which 7.x took, is refused), a
 `_described`, its annotations' texts, in the struct's order).
 
 Dropped by design: a reader-wide label rule and format (the `_label` and `_format` hooks), a body check
-(`CsvFile._check`), and a check per part of a zip (`ZippedFiles._part`). The struct is the schema: a field states its
-own label, and a type alias states a format once for every field that uses it (`UsDate = Annotated[dt.date,
-Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or `rows()` (a part's rows carry the fields its
-name states), or in a table finder of one's own.
+(`CsvFile._check`), a check per part of a zip (`ZippedFiles._part`), and a sheet cell's value hook (`SheetFile._value`).
+The struct is the schema: a field states its own label, and a type alias states a format once for every field that
+uses it (`UsDate = Annotated[dt.date, Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or
+`rows()` (a part's rows carry the fields its name states), or in a table finder of one's own. A cleaner of one's own,
+with `NumberText`, reads what `_value` did (a close written with its change, an erratum blanked, a text column's
+stamps, dates written as text beside starred figures; `tests/test_next.py` holds each to 7.x's), but for a date cell
+in a text field (EIA's, `2025-01-15`): a text field takes one only `AsWritten()`, as its text (`2025-01-15 00:00:00`),
+which no cleaner rewrites, so its rewrite, as a check, belongs after `frame()` or `rows()`.

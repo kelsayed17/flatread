@@ -275,6 +275,13 @@ in theirs, so a mapping in another order read each text into another field; a se
 annotation may write no annotations element, which 7.x required; and an empty attribute or annotation text is an
 empty cell, refused unless the field admits `None` (or keeps its text, `AsWritten()`), where 7.x read `""`.
 
+7.x's `SheetFile._value`, a sheet cell's value hook, is not ported to `flatread.next`: a `Cleaner` of one's own
+(`cells=`), which sees each column's text and its `Column`, with `NumberText()` for a number field whose cells may be
+text, reads what it read (a close and its change in one cell, `13.25 (+0.75)`, as its first number; a known erratum
+in a first cell as no value, refused once it is gone; a text column's `2026-01-02 00:00:00` as `2026-01-02`; dates
+written as text, ` 01/13/2026 `, beside starred figures, `1,234*`). A date cell in a text field is read only
+`AsWritten()`, as its text (`2026-01-02 00:00:00`), which no cleaner rewrites: rewrite it after `frame()` or `rows()`.
+
 ## 0.5.0
 
 Numbering restarts at 0.5.0. Releases 1.0.0 through 7.2.0 came out within one week while the API was still being

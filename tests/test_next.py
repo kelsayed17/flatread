@@ -5098,3 +5098,228 @@ class TestAnSdmxDataSetsSeries:
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             build()
+
+
+class TestASheetCellReadByACleanerOfOnesOwn:
+    """7.x's ``SheetFile._value`` hook, read in ``flatread.next`` by a ``Cleaner`` of one's own (``cells=``).
+
+    A cleaner sees each column's text and its ``Column``; a number field whose cells may be text is ``NumberText()``.
+    Each use is read as a 7.x ``SheetFile`` overriding ``_value`` the same way reads the same workbook.
+    """
+
+    @staticmethod
+    def _read_alike(body: bytes, expected: object, *reads: typing.Callable[[bytes], list[typing.Any]]) -> None:
+        """Hold each of *reads* of *body* to *expected*: its rows as tuples, or a refusal matching it (a regex)."""
+        for read in reads:
+            if isinstance(expected, str):
+                with pytest.raises(ReadError, match=expected):
+                    read(body)
+            else:
+                assert [tuple(msgspec.structs.astuple(row)) for row in read(body)] == expected
+
+    #: A close and its change in one text cell, ``13.25 (+0.75)`` (Cboe's VXO archive has one): the first is the close.
+    _CLOSE: typing.ClassVar = r"^(\d+\.\d+) \([+-]\d+\.\d+\)$"
+
+    class Day(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[dt.date, Label("Date")]
+        close: Annotated[float, Label("Close"), NumberText()]
+
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            (
+                [[dt.date(2026, 1, 2), 13.5], [dt.date(2026, 1, 5), "13.25 (+0.75)"], [dt.date(2026, 1, 6), "13.5"]],
+                [(dt.date(2026, 1, 2), 13.5), (dt.date(2026, 1, 5), 13.25), (dt.date(2026, 1, 6), 13.5)],
+            ),
+            ([[dt.date(2026, 1, 2), "13.25 0.75"]], r"^the 'Close' cell '13\.25 0\.75' is not a number: row 2$"),
+            ([[dt.date(2026, 1, 2), "13.25 (+x)"]], r"^the 'Close' cell '13\.25 \(\+x\)' is not a number: row 2$"),
+        ],
+        ids=["read", "two numbers", "no change"],
+    )
+    def test_a_close_written_with_its_change_is_its_first_number(
+        self, rows: list[list[Cell]], expected: object
+    ) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        close = self._CLOSE
+
+        class First:
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                return cells.str.replace(close, "${1}") if column.field == "close" else cells
+
+        class Seven(SheetFile[TestASheetCellReadByACleanerOfOnesOwn.Day]):
+            _number_text = ("close",)
+
+            @typing.override
+            def _value(self, column: Column, text: pl.Series, typed: pl.Series) -> pl.Series:
+                if column.field != "close":
+                    return super()._value(column, text, typed)
+                first = text.str.extract(close).cast(pl.Float64)
+                read = first.is_not_null() & typed.is_null()
+                values = super()._value(column, text.set(read, None), typed)
+                return pl.select(pl.when(read).then(first).otherwise(values)).to_series().alias(values.name)
+
+        body = workbook({"S": [["Date", "Close"], *rows]})
+        reader = fr.Reader(self.Day, fr.Sheet(), cells=First())
+        self._read_alike(body, expected, reader.rows, Seven(self.Day, sheet="S").rows)
+
+    #: A month's total a file publishes in error (SF Fed's PCE distribution writes its first a lone backtick).
+    _ERRATUM: typing.ClassVar = "`"
+
+    class Month(msgspec.Struct, frozen=True, gc=False):
+        month: Annotated[str, Label("Month")]
+        total: Annotated[float | None, Label("Total")]
+
+    @pytest.mark.parametrize(
+        ("first", "expected"),
+        [
+            ("`", [("1960-01", None), ("1960-02", 1.5)]),
+            (2.5, r"^the first month's total is no longer the erratum '`': re-read the file$"),
+            (None, r"^the first month's total is no longer the erratum '`': re-read the file$"),
+            ("x", r"^the first month's total is no longer the erratum '`': re-read the file$"),
+        ],
+        ids=["the erratum", "a number", "empty", "other text"],
+    )
+    def test_a_known_erratum_in_a_first_cell_is_no_value_and_raises_once_it_is_gone(
+        self, first: Cell, expected: object
+    ) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        erratum = self._ERRATUM
+
+        def blanked(text: pl.Series) -> pl.Series:
+            """Return *text* without its erratum, its first cell; raise where that is no longer the erratum."""
+            if text.is_empty() or text[0] != erratum:
+                msg = f"the first month's total is no longer the erratum {erratum!r}: re-read the file"
+                raise ReadError(msg)
+            return text.scatter(0, None)
+
+        class Erratum:
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                return blanked(cells) if column.field == "total" else cells
+
+        class Seven(SheetFile[TestASheetCellReadByACleanerOfOnesOwn.Month]):
+            @typing.override
+            def _value(self, column: Column, text: pl.Series, typed: pl.Series) -> pl.Series:
+                return super()._value(column, blanked(text) if column.field == "total" else text, typed)
+
+        body = workbook({"S": [["Month", "Total"], ["1960-01", first], ["1960-02", 1.5]]})
+        reader = fr.Reader(self.Month, fr.Sheet(), cells=Erratum())
+        self._read_alike(body, expected, reader.rows, Seven(self.Month, sheet="S").rows)
+
+    #: A date written in a text column's cell as fastexcel writes a date cell's text, read as the date alone.
+    _STAMP: typing.ClassVar = r"^(\d{4}-\d{2}-\d{2}) 00:00:00$"
+
+    class Source(msgspec.Struct, frozen=True, gc=False):
+        code: Annotated[str, Label("Code")]
+        since: Annotated[str, Label("Since")]
+
+    def test_a_text_column_s_stamps_are_their_dates(self) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        stamp = self._STAMP
+
+        class Dates:
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                return cells.str.replace(stamp, "${1}") if column.scalar is str else cells
+
+        class Seven(SheetFile[TestASheetCellReadByACleanerOfOnesOwn.Source]):
+            @typing.override
+            def _value(self, column: Column, text: pl.Series, typed: pl.Series) -> pl.Series:
+                return super()._value(column, text.str.replace(stamp, "${1}"), typed)
+
+        body = workbook({"S": [["Code", "Since"], ["A", "2026-01-02 00:00:00"], ["B", "Not yet"]]})
+        rows = fr.Reader(self.Source, fr.Sheet(), cells=Dates()).rows(body)
+        assert (
+            rows
+            == Seven(self.Source, sheet="S").rows(body)
+            == [
+                self.Source("A", "2026-01-02"),
+                self.Source("B", "Not yet"),
+            ]
+        )
+
+    def test_a_text_column_s_date_cell_is_its_text_as_written_rewritten_once_read(self) -> None:
+        """A date cell (EIA's) is a text field's only ``AsWritten()``, as its text: no cleaner rewrites that text."""
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        stamp = self._STAMP
+
+        class Written(msgspec.Struct, frozen=True, gc=False):
+            code: Annotated[str, Label("Code")]
+            since: Annotated[str, Label("Since"), AsWritten()]
+
+        class Seven(SheetFile[TestASheetCellReadByACleanerOfOnesOwn.Source]):
+            @typing.override
+            def _value(self, column: Column, text: pl.Series, typed: pl.Series) -> pl.Series:
+                return super()._value(column, text.str.replace(stamp, "${1}"), typed)
+
+        body = workbook({"S": [["Code", "Since"], ["A", dt.date(2026, 1, 2)], ["B", "Not yet"]]})
+        with pytest.raises(ReadError, match=r"^the 'Since' cell .* is not a text cell: mark the field AsWritten\(\)"):
+            fr.Reader(self.Source, fr.Sheet()).rows(body)
+        frame = fr.Reader(Written, fr.Sheet()).frame(body)
+        assert frame["since"].to_list() == ["2026-01-02 00:00:00", "Not yet"]
+        read = frame.with_columns(pl.col("since").str.replace(stamp, "${1}"))
+        assert read.rows() == [tuple(msgspec.structs.astuple(row)) for row in Seven(self.Source, sheet="S").rows(body)]
+
+    #: A figure written as text with thousands and a star (CFTC's FCM sheets: ``-1,249,056*``).
+    _STARRED: typing.ClassVar = r"^-?(\d+|\d{1,3}(,\d{3})+)(\.\d+)?\*$"
+
+    class Firm(msgspec.Struct, frozen=True, gc=False):
+        as_of: Annotated[dt.date, Label("As of"), Format("%m/%d/%Y")]
+        figure: Annotated[float | None, Label("Figure"), NumberText()]
+
+    class FirmOfTheSheet(msgspec.Struct, frozen=True, gc=False):
+        """:class:`Firm` as 7.x reads it: its date's text read as a date cell's by its ``_value``."""
+
+        as_of: Annotated[dt.date, Label("As of")]
+        figure: Annotated[float | None, Label("Figure")]
+
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            (
+                [[_DAY, 1234.5], [" 01/13/2026 ", "1,234*"], ["01/14/2026", "-1,249,056*"], [_DAY, None]],
+                [(_DAY, 1234.5), (dt.date(2026, 1, 13), 1234.0), (dt.date(2026, 1, 14), -1249056.0), (_DAY, None)],
+            ),
+            ([[" 01/13/2026 ", "1,234"]], r"^the 'Figure' cell '1,234' is not a number: row 2$"),
+            ([["13/01/2026", 1.0]], r"^the 'As of' cell '13/01/2026' is not a date"),
+            ([[_DAY, "12*3"]], r"^the 'Figure' cell '12\*3' is not a number: row 2$"),
+        ],
+        ids=["read", "unstarred", "no date", "no figure"],
+    )
+    def test_dates_written_as_text_beside_starred_figures(self, rows: list[list[Cell]], expected: object) -> None:
+        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+
+        starred = self._STARRED
+
+        class Figures:
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                if column.scalar is dt.date:
+                    return cells.str.strip_chars(" ")
+                if column.scalar is not float:
+                    return cells
+                figures = cells.str.replace_all("[,*]", "")
+                return pl.select(pl.when(cells.str.contains(starred)).then(figures).otherwise(cells)).to_series()
+
+        class Seven(SheetFile[TestASheetCellReadByACleanerOfOnesOwn.FirmOfTheSheet]):
+            _number_text = ("figure",)
+
+            @typing.override
+            def _value(self, column: Column, text: pl.Series, typed: pl.Series) -> pl.Series:
+                if column.scalar is dt.date:
+                    written = text.str.strip_chars().str.to_date("%m/%d/%Y", strict=False)
+                    typed = pl.select(pl.coalesce(typed.cast(pl.Date), written)).to_series()
+                    cells = written.dt.to_string("%Y-%m-%d 00:00:00")
+                    text = pl.select(pl.when(written.is_not_null()).then(cells).otherwise(text)).to_series()
+                    return super()._value(column, text.alias(column.label), typed)
+                if column.scalar is not float:
+                    return super()._value(column, text, typed)
+                read = text.str.contains(starred).fill_null(value=False)
+                figures = text.str.replace_all("[,*]", "").cast(pl.Float64, strict=False)
+                values = super()._value(column, text.set(read, None), typed.set(read, None))
+                return pl.select(pl.when(read).then(figures).otherwise(values)).to_series().alias(values.name)
+
+        body = workbook({"S": [["As of", "Figure"], *rows]})
+        reader = fr.Reader(self.Firm, fr.Sheet(), cells=Figures())
+        self._read_alike(body, expected, reader.rows, Seven(self.FirmOfTheSheet, sheet="S").rows)
