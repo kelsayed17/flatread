@@ -41,7 +41,7 @@ from flatread.core import (
     _temporal,
     _typed,
 )
-from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
+from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 from flatread.fields import AsWritten, Carried, Cell, Flag, Format, Joined, Label, NonFinite, Shape, Span
 from flatread.next._model import Cleaner, ReadContext, Table
 
@@ -62,19 +62,18 @@ class Engine[RowT: msgspec.Struct]:
 
     *null_values* are the file's words for no value; a field marked ``AsWritten()`` keeps its text exactly as the
     file writes it, whitespace included, and a cell its format stored as a number, a boolean or a moment as its
-    text; *rows_required* is whether a table of no rows is refused.
+    text. A table of no rows is the reader's to refuse or take.
     *exact* is whether the format writes each cell exactly as its value (a CSV's, as 7.x's ``CsvFile`` reads it): a
     number cell padded with whitespace (`` 5``) is refused, not trimmed, and a text cell of spaces is that text, not
     no value; a :class:`~flatread.next.Padded` cleaner strips them first. In every format a float cell whose digits
     are not all zero but which reads as ``0.0`` (``1e-400``, an underflow) is refused.
     """
 
-    def __init__(  # noqa: PLR0913 (a field's rules each format sets)
+    def __init__(
         self,
         row: type[RowT],
         *,
         null_values: Collection[str] = (),
-        rows_required: bool = True,
         exact: bool = False,
         moments: bool = False,
         text_numbers: bool = False,
@@ -114,7 +113,6 @@ class Engine[RowT: msgspec.Struct]:
         self.carried = frozenset(
             field.name for field in fields if any(isinstance(meta, Carried) for meta in _metadata(field.type))
         )
-        self._rows_required = rows_required
         self._exact = exact
         self._text_numbers = text_numbers
         self._defaults = {
@@ -370,9 +368,6 @@ class Engine[RowT: msgspec.Struct]:
             raise LayoutError(msg)
         if self._defaults:
             frame = frame.with_columns(pl.col(name).fill_null(value) for name, value in self._defaults.items())
-        if self._rows_required and frame.is_empty():
-            msg = "the body is a header and no rows"
-            raise EmptyBodyError(msg)
         labels = {column.field: _shown(column.label) for column in self._own}
         for name, dtype in frame.schema.items():
             if (
