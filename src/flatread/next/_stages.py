@@ -484,9 +484,12 @@ class Sheet:
         from flatread.sheets import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
 
         pattern = typing.cast("re.Pattern[str]", self.sheet)
-        biff = _biff(body)
-        book = _biff_book(body) if biff else _workbook(body)
-        names = book.sheet_names() if biff else book.sheet_names
+        if _biff(body):
+            book = _biff_book(body)
+            names = typing.cast("list[str]", book.sheet_names())  # xlrd's Book, which xlrd does not type
+        else:
+            book = _workbook(body)
+            names = book.sheet_names
         matched = [match for match in map(pattern.fullmatch, names) if match is not None]
         if not names or len(matched) != len(names):
             msg = f"the workbook holds the sheets {names[:5]!r}, not one or more, each matching {pattern.pattern!r}"
