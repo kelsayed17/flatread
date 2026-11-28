@@ -43,7 +43,9 @@ async def test_the_member_is_found_past_the_members_before_it(method: int, *, de
 
 async def test_a_stored_member_with_a_descriptor_is_refused() -> None:
     """Its size is only in the descriptor after its data, which a forward read cannot find the end of."""
-    with pytest.raises(ReadError, match=r"^the zip's 'a\.txt' is stored with its size in a data descriptor after its"):
+    with pytest.raises(
+        ReadError, match=r"^the zip's 'a\.txt' is stored with its size only after its data, which is not"
+    ):
         await _read(zipped(("a.txt", b"skip", _S), ("x.csv", _TEXT, _D), described=True))
 
 

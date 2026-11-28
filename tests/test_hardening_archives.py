@@ -192,15 +192,14 @@ async def test_a_streamed_name_not_its_flag_s_utf8_raises() -> None:
         await _streamed(_bad_name())
 
 
-@pytest.mark.parametrize("described", [False, True], ids=["sized", "described"])
-@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED], ids=["stored", "deflated"])
+@pytest.mark.parametrize(
+    ("method", "described"),
+    [(zipfile.ZIP_STORED, False), (zipfile.ZIP_DEFLATED, False), (zipfile.ZIP_DEFLATED, True)],
+    ids=["stored", "deflated", "deflated-described"],
+)
 async def test_a_zip64_member_reads_by_its_zip64_record_or_its_descriptor(method: int, *, described: bool) -> None:
-    body = zipped(("x.csv", _CSV, method), described=described, zip64=True)
-    if method == zipfile.ZIP_STORED and described:  # its size is in its descriptor alone, after its data
-        with pytest.raises(ReadError, match=r"^the zip's 'x\.csv' is stored with its size in a data descriptor after"):
-            await _streamed(body)
-    else:
-        assert await _streamed(body) == _CSV
+    """A stored one whose size its descriptor alone states is refused, its end no forward read can find: elsewhere."""
+    assert await _streamed(zipped(("x.csv", _CSV, method), described=described, zip64=True)) == _CSV
 
 
 async def test_a_zip_in_the_stored_zip_raises() -> None:

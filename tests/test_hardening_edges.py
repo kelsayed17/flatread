@@ -97,6 +97,10 @@ def test_a_zip64_record_is_found_among_a_headers_extra_records() -> None:
     assert _zip64_sizes(struct.pack("<HHQ", 1, 8, 5 << 32), 7, 0xFFFFFFFF) == (7, 5 << 32)  # one, the header's to give
     assert _zip64_sizes(struct.pack("<HHQ", 1, 8, 4 << 32), 0xFFFFFFFF, 9) == (4 << 32, 9)
     assert _zip64_sizes(struct.pack("<HH", 1, 0), 7, 9) == (7, 9)
+    offset = struct.pack("<HHQQQ", 1, 24, 5 << 32, 4 << 32, 3 << 32)  # a central header's offset too: past the two
+    assert _zip64_sizes(offset, 0xFFFFFFFF, 0xFFFFFFFF) == (4 << 32, 5 << 32)
+    disk = struct.pack("<HHQQQI", 1, 28, 5 << 32, 4 << 32, 3 << 32, 0)  # and its disk's number
+    assert _zip64_sizes(disk, 0xFFFFFFFF, 0xFFFFFFFF) == (4 << 32, 5 << 32)
     assert _zip64_sizes(timestamp, 7, 9) == (7, 9)
     assert _zip64_sizes(b"", 7, 9) == (7, 9)
 
