@@ -97,9 +97,12 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   A number cell's text is its shortest round-trip (ryu); a date cell's moment is calamine's, its milliseconds rounded,
   and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word for none names are refused
   (`SheetError`), naming the cell.
-- `shared_strings(body)`: the count of shared strings calamine reserves room for as it opens an `.xlsx`, unchecked,
-  before it reads one, its part found as calamine finds it, by calamine's own zip and XML readers (`rust/xlsx.rs`). The
-  Python side holds it to 2^23 strings before calamine opens the body.
+- `Workbook(body, strings, inflated)` checks each part calamine reads of an `.xlsx`, as it opens it and as it reads a
+  sheet, before calamine reads it, found as calamine finds it by calamine's own zip and XML readers (`rust/xlsx.rs`):
+  the bytes it inflates to, past *inflated* (`flatread._zip._INFLATED_MAX`, 1 GiB), whatever size the zip declares,
+  since zip 8.6 inflates a deflated part to its end; and the shared strings their part counts (`uniqueCount`, which
+  calamine reserves room for, unchecked) and holds (counted as it inflates), past *strings* (2^23). A part that could
+  not reach them at deflate's 1032 to 1 is not inflated twice.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' already are.
 
 ### Public API (1.0)

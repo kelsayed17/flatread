@@ -576,7 +576,7 @@ def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
 
 
 def _read(body: bytes, nulls: list[str] | None = None) -> tuple[list[pl.DataFrame], int]:
-    *frames, first = _native.Workbook(body).read("S", nulls or [], 1 << 23, 16_384)
+    *frames, first = _native.Workbook(body, 1 << 23, 1 << 30).read("S", nulls or [], 1 << 23, 16_384)
     return [pl.DataFrame(frame) for frame in frames], first
 
 
@@ -585,7 +585,7 @@ def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
     body = workbook(
         {"S": [[None, "Name", "N"], [None, "a", 1.5], [None, True, dt.datetime(2026, 1, 2, 3, 4, 5)], [None, "  ", 7]]}
     )
-    assert _native.Workbook(body).sheet_names == ["S"]
+    assert _native.Workbook(body, 1 << 23, 1 << 30).sheet_names == ["S"]
     (text, kinds, floats, moments), first = _read(body)
     assert first == 1
     assert text.rows() == [("Name", "N"), ("a", "1.5"), ("true", "2026-01-02 03:04:05"), (None, "7")]

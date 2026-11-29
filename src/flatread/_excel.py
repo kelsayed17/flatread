@@ -22,7 +22,7 @@ from typing import Final
 import polars as pl
 
 from flatread import _native
-from flatread._zip import _UNZIP_ERRORS, _inflated, _listed_once
+from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _inflated, _listed_once
 from flatread.errors import CorruptArchiveError, ReadError, UnknownLayoutError
 
 #: A boolean cell as the native reader writes it as text.
@@ -323,15 +323,11 @@ def _unzipped(body: bytes) -> Generator[zipfile.ZipFile]:
 
 
 def _check_xlsx(body: bytes) -> None:
-    """Refuse an ``.xlsx`` *body* that is no workbook's zip, or one calamine would reserve room in past the caps.
+    """Refuse an ``.xlsx`` *body* that is no workbook's zip, raising ReadError.
 
     That is a zip that will not open, or lists a name twice (:func:`_unzipped`), or holds no ``xl/workbook.xml`` and its
     rels (an ``.xlsb``, an ``.ods``), or whose workbook part or rels inflate past the cap or fail their CRC-32
-    (:func:`flatread._zip._inflated`); or whose shared strings part counts past :data:`_SPAN_MAX` strings, which
-    calamine reserves room for, unchecked, as it opens the workbook, before it reads one: 24 bytes a string, so a 2 KB
-    body counting 4 billion had it reserve 96 GB. The part and its count are found as calamine finds them, in the
-    native core (``rust/xlsx.rs``). The count is held to the cap, not to what the part's size could hold (5 bytes a
-    string at the least): that size is the zip's word, and calamine reserves before it inflates the part.
+    (:func:`flatread._zip._inflated`). What calamine reads of it is bounded as it opens it (:func:`_workbook`).
     """
     with _unzipped(body) as archive:
         names = {name.lower(): name for name in archive.namelist()}
@@ -342,25 +338,31 @@ def _check_xlsx(body: bytes) -> None:
             raise UnknownLayoutError(msg)
         _inflated(archive, book)
         _inflated(archive, links)
-    if (strings := _native.shared_strings(body)) is not None and strings > _SPAN_MAX:
-        msg = f"the workbook's shared strings part counts {strings} strings, past the {_SPAN_MAX} a workbook is read to"
-        raise ReadError(msg)
 
 
 def _workbook(body: bytes) -> _native.Workbook:
     """Return the workbook *body*, open, or raise ReadError for a body that is no workbook or spans too far.
 
     An Excel 97 or 95 workbook's sheets are bounded first, by their BIFF records (about 0.3 µs each, a quarter of a
-    second for a million cells), since calamine builds every sheet as it opens the workbook; an ``.xlsx`` is a zip,
-    checked first (:func:`_check_xlsx`), whose sheets are each bounded as they are read. A body that is neither is
-    calamine's to read or refuse.
+    second for a million cells), since calamine builds every sheet as it opens the workbook. An ``.xlsx`` is a zip,
+    checked first (:func:`_check_xlsx`), whose sheets are each bounded as they are read; and each part calamine reads
+    of it, as it opens it and as it reads a sheet, is held to :data:`flatread._zip._INFLATED_MAX` bytes as it inflates,
+    whatever size the zip declares (calamine's zip reader inflates a deflated part to its end), and its shared strings
+    to :data:`_SPAN_MAX`, as their part counts them and as it holds them, in the native core (``rust/xlsx.rs``):
+    calamine reserves room for the count, 24 bytes a string, unchecked (a 2 KB body counting 4 billion had it reserve
+    96 GB), and builds each string it holds. The count is held to the cap, not to what the part's size could hold (5
+    bytes a string at the least): that size is the zip's word, which calamine's reader does not read. A body that is
+    neither is calamine's to read or refuse.
     """
     if body.startswith(_COMPOUND):
         _check_xls_span(body)
     elif body.startswith(b"PK"):
         _check_xlsx(body)
     try:
-        return _native.Workbook(body)
+        return _native.Workbook(body, _SPAN_MAX, _INFLATED_MAX)
+    except _native.SheetError as e:
+        message, row = e.args
+        raise ReadError(message, row=row) from e
     except ValueError as e:
         msg = f"the body is not a workbook: {e}"
         raise ReadError(msg) from e

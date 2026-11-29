@@ -1130,6 +1130,109 @@ def test_an_xlsx_counting_past_the_cap_is_refused_and_a_count_calamine_fails_on_
         _grid(_added({"xl/sharedStrings.xml": f"<sst {_MAIN} uniqueCount=7></sst>"}))
 
 
+# --- An .xlsx's parts held to the bytes they inflate to, and its shared strings to the strings they hold ---
+
+#: The parts calamine reads of the one-cell workbook as it opens it and reads its sheet, in turn.
+_READ_PARTS = [
+    "_rels/.rels",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/_rels/workbook.xml.rels",
+    "xl/workbook.xml",
+    "xl/worksheets/sheet1.xml",
+]
+_NO_STRINGS = f"<sst {_MAIN}></sst>"
+
+
+def _rebuilt(parts: dict[str, str | bytes]) -> bytes:
+    """Return the one-cell workbook ``x`` with *parts* in place of its own, or past them, deflated as its own are."""
+    book, out = workbook({"S": [["x"]]}), io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(book)) as archive, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as patched:
+        names = archive.namelist()
+        for name in names:
+            patched.writestr(name, parts.get(name, archive.read(name)))
+        for name, part in parts.items():
+            if name not in names:
+                patched.writestr(name, part)
+    return out.getvalue()
+
+
+def _declared(body: bytes, name: str, size: int) -> bytes:
+    """Return the zip *body* declaring its member *name* *size* bytes inflated, in its local and central headers."""
+    patched = bytearray(body)
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        struct.pack_into("<I", patched, archive.getinfo(name).header_offset + 22, size)
+    at = 0
+    while (at := body.find(b"PK\x01\x02", at)) >= 0:
+        length = struct.unpack_from("<H", body, at + 28)[0]
+        if body[at + 46 : at + 46 + length] == name.encode():
+            struct.pack_into("<I", patched, at + 24, size)
+        at += 4
+    return bytes(patched)
+
+
+@pytest.mark.parametrize("name", _READ_PARTS)
+def test_each_part_calamine_reads_of_an_xlsx_is_held_to_the_bytes_it_inflates_to(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Here 10,000 bytes: a part inflating to them reads, one a byte past them is refused, naming it."""
+    monkeypatch.setattr(_excel, "_INFLATED_MAX", 10_000)
+    parts: dict[str, str | bytes] = {"xl/sharedStrings.xml": _NO_STRINGS}
+    with zipfile.ZipFile(io.BytesIO(_rebuilt(parts))) as archive:
+        own = archive.read(name)
+    assert _grid(_rebuilt({**parts, name: own.ljust(10_000)})).rows() == [("x",)]
+    with pytest.raises(
+        ReadError, match=f"^the workbook's part '{name}' inflates past the 10000 bytes a part is read to$"
+    ):
+        _grid(_rebuilt({**parts, name: own.ljust(10_001)}))
+
+
+def test_a_part_inflating_past_the_size_its_zip_declares_is_held_to_what_it_inflates_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inflated to its end by calamine's zip reader, its declared size unread: 100 bytes declared here, of 200,000."""
+    monkeypatch.setattr(_excel, "_INFLATED_MAX", 100_000)
+    sheet = "xl/worksheets/sheet1.xml"
+    with zipfile.ZipFile(io.BytesIO(_rebuilt({}))) as archive:
+        own = archive.read(sheet)
+    body = _declared(_rebuilt({sheet: own.ljust(200_000)}), sheet, 100)
+    with pytest.raises(ReadError, match=f"^the workbook's part '{sheet}' inflates past the 100000 bytes"):
+        _grid(body)
+
+
+_HELD = r"^the workbook's shared strings part holds more than the 6 strings a workbook is read to$"
+
+
+@pytest.mark.parametrize(
+    ("strings", "refused"),
+    [
+        pytest.param(f"<sst {_MAIN}>{'<si/>' * 6}</sst>", None, id="at the cap"),
+        pytest.param(f"<sst {_MAIN}>{'<si/>' * 7}</sst>", _HELD, id="one past"),
+        pytest.param(f"<sst {_MAIN}>{'<si><t>a</t></si>' * 7}</sst>", _HELD, id="of text"),
+        pytest.param(f'<x:sst xmlns:x="{_MAIN[7:-1]}">{"<x:si/>" * 7}</x:sst>', _HELD, id="prefixed"),
+        pytest.param(f"<sst {_MAIN}>{'<si/>' * 6}<!-- <si/> --></sst>", _HELD, id="a comment's, counted too"),
+    ],
+)
+def test_the_shared_strings_an_xlsx_holds_are_held_to_the_cap_whatever_it_counts(
+    strings: str, refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each a string calamine builds as it opens the workbook, counted as its part inflates: here held to 6."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    body = _rebuilt({"xl/sharedStrings.xml": strings})
+    if refused is None:
+        assert _grid(body).rows() == [("x",)]
+        return
+    with pytest.raises(ReadError, match=refused):
+        _grid(body)
+
+
+def test_a_bomb_of_empty_shared_strings_is_refused_before_calamine_builds_them() -> None:
+    """2^23 and one empty strings, 42 MB inflated from some 40 KB, their part counting none of them."""
+    body = _rebuilt({"xl/sharedStrings.xml": f"<sst {_MAIN}>{'<si/>' * (2**23 + 1)}</sst>"})
+    with pytest.raises(ReadError, match=r"^the workbook's shared strings part holds more than the 8388608 strings"):
+        _grid(body)
+
+
 # --- A sparse .xlsx refused before calamine builds its grid ---
 
 
@@ -1667,7 +1770,7 @@ def test_how_often_a_read_opens_the_workbook_and_reads_a_sheet(
     """
     calls: list[str] = []
     opened = _excel._native.Workbook
-    monkeypatch.setattr(_excel._native, "Workbook", lambda body: _Counted(calls, opened(body)))
+    monkeypatch.setattr(_excel._native, "Workbook", lambda *opening: _Counted(calls, opened(*opening)))
     assert reader.rows(body)
     assert collections.Counter(calls) == {"open": opens, "read": reads}
 

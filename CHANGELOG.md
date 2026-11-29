@@ -303,6 +303,15 @@ the body. A sheet reads as it did, but for these:
 - **Nothing else calamine reads as it opens an `.xlsx` reserves room by a count the file states.** Its zip's central
   directory is held to the file's own size by the zip crate, its relationships, styles, workbook and defined names grow
   only by what they hold, and its sheet's cells are streamed, the sheet's `dimension` reserving nothing.
+- **An `.xlsx`'s parts are held to the bytes they inflate to, and its shared strings to the strings they hold.**
+  calamine's zip reader inflates a deflated part to its end, whatever size the zip declares: a 16 KB workbook whose
+  shared strings part declared 100 bytes inflated it to 10 MB, 2 million strings, each of which calamine built. Each
+  part calamine reads, as it opens the workbook (its relationships, shared strings, styles and workbook part) and as it
+  reads a sheet (the sheet's own), is inflated as calamine would before calamine reads it, and refused past 1 GiB, the
+  cap flatread holds a zip's member to; the shared strings past 2^23, counted as they inflate, so a bomb of empty
+  strings (`<si/>`, some 200 million to the megabyte of file) is refused before calamine builds them. A part that
+  could not reach the caps, at deflate's 1032 to 1, is not inflated twice: the real workbook reads as fast as it did,
+  and 500,000 rows some 5% slower.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same

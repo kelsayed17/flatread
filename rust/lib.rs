@@ -50,11 +50,12 @@ struct Workbook(std::sync::Mutex<sheet::Book>);
 #[pymethods]
 impl Workbook {
     /// Open *body*, an `.xlsx` (a zip, by its first bytes) or an `.xls`; raise `ValueError`, calamine's message, for
-    /// a body that is neither.
+    /// a body that is neither. Each part calamine reads of an `.xlsx` inflates to at most *inflated* bytes, and its
+    /// shared strings number at most *strings*, or it raises `SheetError` (`rust/xlsx.rs`).
     #[new]
-    fn new(py: Python<'_>, body: &Bound<'_, PyBytes>) -> PyResult<Self> {
+    fn new(py: Python<'_>, body: &Bound<'_, PyBytes>, strings: usize, inflated: u64) -> PyResult<Self> {
         let body = body.as_bytes().to_vec();
-        let book = py.detach(|| sheet::open(body)).map_err(PyValueError::new_err)?;
+        let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
         Ok(Self(std::sync::Mutex::new(book)))
     }
 
@@ -79,11 +80,7 @@ impl Workbook {
         columns: usize,
     ) -> PyResult<(Stream, Stream, Stream, Stream, u32)> {
         let bounds = sheet::Bounds { cells, columns };
-        let read =
-            py.detach(|| sheet::read(&mut *self.0.lock()?, name, &nulls, bounds)).map_err(|failure| match failure {
-                Failure::Refused(message, row) => SheetError::new_err((message, row)),
-                Failure::Calamine(message) => PyValueError::new_err(message),
-            })?;
+        let read = py.detach(|| sheet::read(&mut *self.0.lock()?, name, &nulls, bounds)).map_err(raised)?;
         let [text, kinds, floats, moments] = read.frames.map(|batch| {
             let schema = batch.schema();
             Stream::new(vec![batch], schema)
@@ -92,11 +89,12 @@ impl Workbook {
     }
 }
 
-/// The count of shared strings calamine reserves room for as it opens the `.xlsx` *body*, its parts found as calamine
-/// finds them (`rust/xlsx.rs`); `None` where it reserves none.
-#[pyfunction]
-fn shared_strings(py: Python<'_>, body: &[u8]) -> Option<usize> {
-    py.detach(|| xlsx::shared_strings(body))
+/// A sheet's or a workbook's refusal as `SheetError`, its message and its row; calamine's own error as `ValueError`.
+fn raised(failure: Failure) -> PyErr {
+    match failure {
+        Failure::Refused(message, row) => SheetError::new_err((message, row)),
+        Failure::Calamine(message) => PyValueError::new_err(message),
+    }
 }
 
 /// Split *body*, UTF-8 text, into its rows of cells as `csv.reader` reads its lines split at LF.
@@ -411,7 +409,6 @@ fn read_moments(
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
     m.add_function(wrap_pyfunction!(read_moments, m)?)?;
-    m.add_function(wrap_pyfunction!(shared_strings, m)?)?;
     m.add_function(wrap_pyfunction!(reads_moments, m)?)?;
     m.add_function(wrap_pyfunction!(split_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(type_plain, m)?)?;

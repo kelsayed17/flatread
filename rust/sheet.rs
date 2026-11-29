@@ -2,8 +2,10 @@
 //!
 //! An `.xlsx` sheet is streamed cell by cell (calamine's `worksheet_cells_reader`), so a sheet declaring a huge span
 //! allocates nothing for it: only the cells it holds are kept, and a span of them past its [`Bounds`] is refused as it
-//! is found. An `.xls` workbook (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells at once:
-//! flatread bounds its sheets before (`flatread._excel._check_xls_span`).
+//! is found. Each part calamine reads of an `.xlsx`, as it opens it and as it reads a sheet, is held to the bytes it
+//! inflates to before calamine reads it, and its shared strings to their count (`rust/xlsx.rs`). An `.xls` workbook
+//! (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells at once: flatread bounds its sheets before
+//! (`flatread._excel._check_xls_span`).
 //!
 //! A sheet's grid is its rows from the first, to its last holding a cell, and its columns from the first holding one
 //! to the last: each cell a text, a number, a boolean or a moment (a date or time cell, on Excel's serial days), its
@@ -20,6 +22,8 @@ use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicroseco
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use calamine::{Data, DataRef, Reader, Xls, Xlsx};
+
+use crate::xlsx::{self, Limits};
 
 /// The most cells a sheet's grid holds, its rows by its columns, and the most columns: `flatread._excel`'s own bounds,
 /// which it bounds an `.xls` sheet by before it opens (2^23 cells and Excel's 16,384 columns).
@@ -44,9 +48,10 @@ const DAY_60: i64 = 60 - EPOCH_DAYS;
 /// The bound below which a whole number's text is its `i64`'s.
 const EXACT_INT: f64 = 9_007_199_254_740_992.0;
 
-/// A workbook open in calamine.
+/// A workbook open in calamine; an `.xlsx` beside its body, its sheets paired with their parts as calamine pairs them,
+/// and how far its parts are read, each sheet's checked before calamine reads it.
 pub enum Book {
-    Xlsx(Xlsx<Cursor<Vec<u8>>>),
+    Xlsx { book: Xlsx<Cursor<Arc<[u8]>>>, body: Arc<[u8]>, sheets: Vec<(String, String)>, limits: Limits },
     Xls(Xls<Cursor<Vec<u8>>>),
 }
 
@@ -62,19 +67,23 @@ impl<E: std::fmt::Display> From<E> for Failure {
     }
 }
 
-/// Open *body* as an `.xlsx` (a zip) or an `.xls` (a compound document), by the bytes it opens with.
-pub fn open(body: Vec<u8>) -> Result<Book, String> {
+/// Open *body* as an `.xlsx` (a zip) or an `.xls` (a compound document), by the bytes it opens with: an `.xlsx` whose
+/// parts calamine reads as it opens it pass *limits* (refused as [`Failure::Refused`]).
+pub fn open(body: Vec<u8>, limits: Limits) -> Result<Book, Failure> {
     if body.starts_with(b"PK") {
-        Xlsx::new(Cursor::new(body)).map(Book::Xlsx).map_err(|e| e.to_string())
+        let sheets = xlsx::open(&body, limits).map_err(|message| Failure::Refused(message, None))?;
+        let body: Arc<[u8]> = body.into();
+        let book = Xlsx::new(Cursor::new(Arc::clone(&body)))?;
+        Ok(Book::Xlsx { book, body, sheets, limits })
     } else {
-        Xls::new(Cursor::new(body)).map(Book::Xls).map_err(|e| e.to_string())
+        Ok(Book::Xls(Xls::new(Cursor::new(body))?))
     }
 }
 
 impl Book {
     pub fn sheet_names(&self) -> Vec<String> {
         match self {
-            Book::Xlsx(book) => book.sheet_names(),
+            Book::Xlsx { book, .. } => book.sheet_names(),
             Book::Xls(book) => book.sheet_names(),
         }
     }
@@ -337,7 +346,8 @@ pub struct Grid {
 /// error cell may be.
 pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Result<Grid, Failure> {
     match book {
-        Book::Xlsx(book) => {
+        Book::Xlsx { book, body, sheets, limits } => {
+            xlsx::sheet(body, sheets, name, *limits).map_err(|message| Failure::Refused(message, None))?;
             let is_1904 = book.has_1904_epoch();
             let mut reader = book.worksheet_cells_reader(name)?;
             let mut cells = Cells::new(nulls, is_1904, bounds);
