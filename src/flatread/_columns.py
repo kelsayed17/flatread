@@ -393,7 +393,7 @@ def _lines(body: bytes) -> pl.Series:
 
 
 def _flagged(cells: pl.Series, flag: Flag, row_one: int | pl.Series | str = 1) -> pl.Series:
-    """Read *cells* as booleans by *flag*'s words, refusing a cell that is neither where *row_one* says it stands."""
+    """Read *cells* as booleans by *flag*'s words, refusing a cell that is neither, named as *row_one* says."""
     values = cells.replace_strict({flag.true: True, flag.false: False}, default=None, return_dtype=pl.Boolean)
     _refused(cells.is_not_null() & values.is_null(), cells, cells.name, f"{flag.true!r} or {flag.false!r}", row_one)
     return values
@@ -526,7 +526,7 @@ def _moment(
     day writes a period, read as its first day by the pattern :func:`_period` gives it (``%YQ%q`` is ``2026Q1``,
     ``%Ym%-m`` ``2011m9``). A two-digit year, ``%y``, is read as ``strptime`` reads it (``69`` to ``99`` the 1900s,
     the rest the 2000s), a period's as a date's. A cell takes the first of the formats it is written in. A time in a
-    zone is read as an aware time in it, and written back in it. A refused cell stands where *row_one* says
+    zone is read as an aware time in it, and written back in it. A refused cell is named as *row_one* says
     (:func:`_refused`).
 
     *nulls*, where given, are a text table's words for no value, *cells* its cells as written: one blank, or one of

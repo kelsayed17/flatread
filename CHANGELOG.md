@@ -45,11 +45,11 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
 | `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
 | `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
-| `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as its `_grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
-| `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as each did, and `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` did |
+| `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as `HtmlFile._grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
+| `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as they did; `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` refused it |
 | `pages.text` | gone: `cell_text` reads a cell's text, each run stripped; an element's text with its runs as written is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
-| `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); lxml parses one that is no table, as it did with `etree.XMLParser(resolve_entities=False, no_network=True, recover=False)` |
+| `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); a document that is no table is lxml's to parse, by the parser it built (`etree.XMLParser(resolve_entities=False, no_network=True, recover=False)`) |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
 | `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
@@ -138,7 +138,7 @@ of these; a body read before to the right rows reads to the same rows:
   names the trailer's or the title's row, where it named row 1. One no row states, a given value or a part's name's,
   is named by what states it, with no row (`the 'stamp' value '20261340' of the given values is not a date written
   %Y%m%d`, `... of the part's name ...`), where it was the `'stamp'` cell of row 1; a stage of one's own that states
-  one says what does in `ReadContext.stated_by`. A body that is its trailer alone raises
+  one notes what states it in `ReadContext.stated_by`. A body that is its trailer alone raises
   `UnknownLayoutError`, its header missing, where it said the body was cut. `Observations` names the body outside a
   zip, where it said `None`, and the observation's row and column. Each error whose message names a row or a record
   sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
@@ -361,11 +361,11 @@ row whose value is `None`, and so refused where the value field admits no `None`
 `PaddedCsv` dropped it.
 
 `flatread.next` reads a sheet read long whose key columns sit under group headings, as 7.x's `GroupedSheet` does, by
-`Cut(header_row=n, above=1)` and `shape=Long(keys=..., key_count=2, spacers=True)`: each column's header is its
-heading over its label, joined by U+001F, a heading heading its own column and those to its right with none of their
-own, and `keys` reads the group and the label from it. Three reads differ from 7.x's: every heading and label is read
-stripped of its whitespace (EIA's ` East` reads `East`), where 7.x read each as written; a spacer, a key column with
-no label, that holds a cell raises `ReadError`, naming its row, where 7.x dropped it unread; and `above=n`, for 7.x's
+`Cut(header_row=n, above=1)` and `shape=Long(keys=..., key_count=2, spacers=True)`: each column's header is its group's
+heading over its label, joined by U+001F (a heading heads its own column and those to its right with none of their own),
+and `keys` reads the group and the label from it. Three reads differ from 7.x's: every heading and label is read
+stripped of its whitespace (EIA's ` East` reads `East`), where 7.x read each as written; a spacer, a key column with no
+label, that holds a cell raises `ReadError`, naming its row, where 7.x dropped it unread; and `above=n`, for 7.x's
 `_groups_row` *n* rows over the header, stacks every row in between into each column's header too, where 7.x read the
 headings' row alone, so a `keys` that skips them reads such a sheet
 (`re.compile(r"(?P<group>[^\x1f]+)\x1f[^\x1f]*\x1f(?P<label>[^\x1f]+)")`, for one row in between).
