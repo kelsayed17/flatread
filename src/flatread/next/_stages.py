@@ -972,7 +972,9 @@ class Sdmx:
         ]
         count = etree.XPath(f"count({self.observation}/@*)", namespaces=namespaces)
         notes = self._tag(self.annotations)
-        held: list[list[object]] = [[] for _ in labels]
+        keys: list[str] = []  # each series' key, a series of observations once
+        counts: list[int] = []
+        held: list[list[object]] = [[] for _ in attributes]
         name = read.member or "the body"
         for series in self._each(stream, name):
             if (series_key := series.get(key)) is None:
@@ -988,10 +990,15 @@ class Sdmx:
                     f" carries other than {attributes}"
                 )
                 raise UnknownLayoutError(msg)
-            held[0].extend([series_key] * observations)
-            for column, cells in zip(held[1:], found, strict=True):
+            if observations:  # a series of none is no row, whatever a polars release's explode makes of an empty list
+                keys.append(series_key)
+                counts.append(observations)
+            for column, cells in zip(held, found, strict=True):
                 column.extend(cells)
-        return records_of(pl.DataFrame(dict(zip(labels, held, strict=True)), schema=dict.fromkeys(labels, pl.String)))
+        # A key a series, repeated for its observations in polars: no Python string an observation.
+        repeated = pl.lit(pl.Series(keys, dtype=pl.String)).repeat_by(pl.lit(pl.Series(counts, dtype=pl.UInt32)))
+        cells = {label: pl.Series(column, dtype=pl.String) for label, column in zip(labels[1:], held, strict=True)}
+        return records_of(pl.DataFrame({labels[0]: pl.select(repeated.explode()).to_series(), **cells}))
 
     def _series(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the data set's series, each its attributes and its annotations' texts, every series' key once."""

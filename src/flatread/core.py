@@ -53,6 +53,7 @@ from typing import Final, Literal
 import msgspec
 import polars as pl
 
+from flatread import _native
 from flatread.errors import (
     EmptyBodyError,
     EncodingError,
@@ -1201,7 +1202,12 @@ def _read_period(cells: pl.Series, written_as: str, *, end: bool = False) -> pl.
 
 
 def _moment(
-    cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written: Format, row_one: int | pl.Series = 1
+    cells: pl.Series,
+    dtype: pl.Date | pl.Datetime | pl.Time,
+    written: Format,
+    row_one: int | pl.Series = 1,
+    *,
+    nulls: Collection[str] | None = None,
 ) -> pl.Series:
     """Parse *cells* as *dtype* by *written*, refusing a cell that is not its value written in one of its formats.
 
@@ -1211,9 +1217,87 @@ def _moment(
     ``%Ym%-m`` ``2011m9``). A two-digit year, ``%y``, is read as ``strptime`` reads it (``69`` to ``99`` the 1900s,
     the rest the 2000s), a period's as a date's. A cell takes the first of the formats it is written in. A time in a
     zone is read as an aware time in it, and written back in it. A row is numbered by *row_one* (:func:`_found`).
+
+    *nulls*, where given, are a text table's words for no value, *cells* its cells as written: one blank, or one of
+    them, holds none, as the engine blanks a date field's cells. The native core reads the formats it can
+    (:func:`_native_moments`), polars the rest, each cell alike.
     """
     formats = (written.strptime, *written.alternatives)
     periods = [dtype == pl.Date and not _DAY.search(written_as) for written_as in formats]
+    read = _native_moments(cells, dtype, written, periods, nulls)
+    if read is None:
+        read = _polars_moments(cells if nulls is None else _blank(cells, nulls), dtype, written, periods)
+    values, wrong = read
+    if (found := _found(wrong, row_one)) is not None:
+        place, row = found
+        what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
+        msg = f"the {cells.name!r} cell {cells[place]!r} is not a {what} written {' or '.join(formats)}: row {row}"
+        raise ReadError(msg, row=row, label=cells.name)
+    return values.alias(cells.name)
+
+
+def _native_parts(written: Format, periods: Sequence[bool]) -> list[tuple[list[str], bool]] | None:
+    """Return *written*'s formats as the native core takes them, or ``None`` for a time in a zone, polars' to read.
+
+    Each is its literal text and directives in turn, and whether it writes a period. A format no period is written in
+    raises ``LayoutError`` (:func:`_period`), as polars' read of it does.
+    """
+    if written.time_zone is not None:
+        return None
+    formats = (written.strptime, *written.alternatives)
+    for written_as, period in zip(formats, periods, strict=True):
+        if period:
+            _period(written_as)
+    return [(re.split(r"(%-?.)", written_as), period) for written_as, period in zip(formats, periods, strict=True)]
+
+
+def _moment_kind(dtype: pl.DataType) -> str:
+    return "date" if dtype == pl.Date else "time" if dtype == pl.Time else "datetime"
+
+
+def _reads_natively(written: Format, dtype: pl.DataType) -> bool:
+    """Whether the native core reads a column of *dtype* by *written* (``rust/moments.rs``), whatever its cells."""
+    periods = [
+        dtype == pl.Date and not _DAY.search(written_as) for written_as in (written.strptime, *written.alternatives)
+    ]
+    parts = _native_parts(written, periods)
+    return parts is not None and _native.reads_moments(parts, _moment_kind(dtype))
+
+
+def _blank(cells: pl.Series, nulls: Collection[str]) -> pl.Series:
+    """Return a text table's *cells* with each one blank, or one of *nulls*, no value (the engine's ``_blanked``)."""
+    blanked = cells.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
+    return blanked.replace(["", *nulls], None)
+
+
+def _native_moments(
+    cells: pl.Series,
+    dtype: pl.DataType,
+    written: Format,
+    periods: Sequence[bool],
+    nulls: Collection[str] | None = None,
+) -> tuple[pl.Series, pl.Series] | None:
+    """Return *cells* read as :func:`_polars_moments` reads them, by the native core, a thread a core past 50,000 cells.
+
+    ``None`` where polars must read them: a time in a zone, a directive the core does not read (``%j``, ``%e``,
+    ``%I``, ...), or a leap second, which the core leaves to polars.
+    """
+    if (parts := _native_parts(written, periods)) is None:
+        return None
+    # By place: Arrow's C schema names a column by a C string, which a repeated heading's NUL would end.
+    frame, kind = cells.alias("0").to_frame(), _moment_kind(dtype)
+    stream = _native.read_moments(frame, parts, kind, written.end, None if nulls is None else list(nulls))
+    if stream is None:
+        return None
+    read = pl.DataFrame(stream).rechunk()
+    return read["value"], read["wrong"]
+
+
+def _polars_moments(
+    cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written: Format, periods: Sequence[bool]
+) -> tuple[pl.Series, pl.Series]:
+    """Return *cells* read as :func:`_moment` reads them, in polars: the values, and whether each is one none reads."""
+    formats = (written.strptime, *written.alternatives)
     parsed = [
         _read_period(cells, written_as, end=written.end) if period else _strptime(cells, dtype, written_as)
         for written_as, period in zip(formats, periods, strict=True)
@@ -1231,13 +1315,8 @@ def _moment(
         for values, written_as, period in zip(parsed, formats, periods, strict=True)
     ]
     wrong = cells.is_not_null() & ~pl.select(pl.any_horizontal(exact)).to_series()
-    if (found := _found(wrong, row_one)) is not None:
-        place, row = found
-        what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
-        msg = f"the {cells.name!r} cell {cells[place]!r} is not a {what} written {' or '.join(formats)}: row {row}"
-        raise ReadError(msg, row=row, label=cells.name)
     taken = (pl.when(ok).then(values) for values, ok in zip(parsed, exact, strict=True))
-    return pl.select(pl.coalesce(taken)).to_series().alias(cells.name)
+    return pl.select(pl.coalesce(taken)).to_series(), wrong
 
 
 def _check_ending(body: bytes, *, final_line_ending: bool) -> None:

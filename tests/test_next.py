@@ -378,6 +378,18 @@ def test_an_sdmx_data_set_s_observations_with_their_status() -> None:
     ]
 
 
+def test_an_sdmx_series_of_no_observations_is_no_row_between_two_that_hold_some() -> None:
+    body = (
+        b"<message:MessageGroup " + _M + b" " + _X + b'><x:DataSet id="D" xmlns:k="urn:k">'
+        b'<k:Series SERIES_NAME="S1">' + _obs() + b'</k:Series><k:Series SERIES_NAME="S2"></k:Series>'
+        b'<k:Series SERIES_NAME="S3">' + _obs(b"2026-02") + b"</k:Series></x:DataSet></message:MessageGroup>"
+    )
+    assert _SDMX.rows(body) == [
+        _Observation("S1", dt.date(2026, 1, 1), 1.5, "A"),
+        _Observation("S3", dt.date(2026, 2, 1), 1.5, "A"),
+    ]
+
+
 @pytest.mark.parametrize(
     ("body", "words"),
     [

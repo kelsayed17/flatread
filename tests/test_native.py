@@ -10,6 +10,10 @@ as a plain field, the same values, or refused alike.
 
 ``split_fixed`` against ``_polars_cut``, the polars expressions ``Fixed``'s grid cut its lines by before it: lines
 dense in spaces and in characters of one to four bytes, cut at generated spans, each cell and width alike.
+
+``read_moments`` against ``flatread.core._polars_moments``, how ``_moment`` read dates and times in polars before it:
+generated formats of every directive the core reads (and periods, alternatives, a period's end), cells written in them
+beside cells near them, blank ones and words for no value, each value and each refusal alike.
 """
 
 import csv
@@ -23,8 +27,12 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from flatread import _native
+from flatread import _native, core
 from flatread import next as fr
+from flatread.fields import Format
+
+if typing.TYPE_CHECKING:
+    import datetime as dt
 
 _LONE_CR = re.compile(r"\r(?!\n)")
 
@@ -306,3 +314,143 @@ def test_a_tall_table_typed_piece_by_piece_reads_into_one_chunk_a_column() -> No
     body = b"a,b,c\n" + b"".join(b"%d,%d.5,x%d\n" % (row, row, row) for row in range(20_000))
     frame = fr.Reader(_Tall, fr.Csv()).frame(body)
     assert (frame.n_chunks("all"), frame.row(19_999)) == ([1, 1, 1], (19_999, 19_999.5, "x19999"))
+
+
+_SEPARATOR = st.sampled_from(["", "", "-", "/", " ", ".", ",", "T", "x", "m", "Q", ":"])
+_TIME = [st.sampled_from(["%H", "%-H"]), st.sampled_from(["%M", "%-M"])]
+_SECOND = st.sampled_from(["%S", "%-S"])
+
+
+@st.composite
+def _format(draw: st.DrawFn, kind: str) -> str:
+    """Draw a format of *kind*: its directives in any order, apart by literals of nothing or one character."""
+    year = draw(st.sampled_from(["%Y", "%y"]))
+    if kind == "period":
+        month = draw(st.sampled_from([[], ["%m"], ["%-m"], ["%b"], ["%B"], ["%q"]]))
+        directives = draw(st.permutations([year, *month]))
+    elif kind == "time":
+        directives = draw(
+            st.permutations([draw(part) for part in _TIME] + draw(st.sampled_from([[], [draw(_SECOND)]])))
+        )
+    else:
+        month, day = draw(st.sampled_from(["%m", "%-m", "%b", "%B"])), draw(st.sampled_from(["%d", "%-d"]))
+        directives = draw(st.permutations([year, month, day]))
+        if kind == "datetime" and draw(st.booleans()):
+            clock = [draw(part) for part in _TIME] + draw(st.sampled_from([[], [draw(_SECOND)]]))
+            directives = [*directives, *clock]
+    return "".join(draw(_SEPARATOR) + directive for directive in directives) + draw(_SEPARATOR)
+
+
+def _written(written_as: str, value: dt.date | dt.datetime | dt.time) -> str:
+    """*value* as strftime writes it in *written_as*, for the directives a generated format holds."""
+    parts = re.split(r"(%-?.)", written_as)
+    fields = {"Y": "year", "y": "year", "m": "month", "b": "month", "B": "month", "q": "month", "d": "day"}
+    fields |= {"H": "hour", "M": "minute", "S": "second"}
+    out = []
+    for at, part in enumerate(parts):
+        if at % 2 == 0:
+            out.append(part)
+            continue
+        n = getattr(value, fields[part[-1]])
+        names = {"%b": core._MONTH_NAMES, "%B": core._FULL_MONTH_NAMES}
+        out.append(
+            f"{n:04}"
+            if part == "%Y"
+            else f"{n % 100:02}"
+            if part == "%y"
+            else names[part][n - 1]
+            if part in names
+            else str((n - 1) // 3 + 1)
+            if part == "%q"
+            else str(n)
+            if part.startswith("%-")
+            else f"{n:02}"
+        )
+    return "".join(out)
+
+
+_NOISE = st.lists(
+    st.sampled_from([*"0123456789", "-", "/", " ", ":", "T", "Q", "m", "Jan", "June", "\u00a0"]), max_size=8
+).map("".join)
+_VALUES = {
+    "date": st.dates(),
+    "period": st.dates(),
+    "datetime": st.datetimes(),
+    "time": st.times(),
+}
+_DTYPES: dict[str, pl.Date | pl.Datetime | pl.Time] = {
+    "date": pl.Date(),
+    "period": pl.Date(),
+    "datetime": pl.Datetime("us"),
+    "time": pl.Time(),
+}
+_NULL_WORDS: list[list[str] | None] = [None, [], ["ND", "."]]
+_Moments = tuple[pl.Date | pl.Datetime | pl.Time, Format, list[str | None], list[str] | None]
+
+
+@st.composite
+def _moments(draw: st.DrawFn) -> _Moments:
+    kind = draw(st.sampled_from(["date", "period", "datetime", "time"]))
+    formats = draw(st.lists(_format(kind), min_size=1, max_size=3))
+    written = Format(formats[0], alternatives=tuple(formats[1:]), end=kind == "period" and draw(st.booleans()))
+    near = st.builds(_written, st.sampled_from(formats), _VALUES[kind])
+    cell = st.one_of(near, near, _NOISE, st.none(), st.sampled_from(["", "  ", "ND", "."]))
+    nulls = draw(st.sampled_from(_NULL_WORDS))
+    return _DTYPES[kind], written, draw(st.lists(cell, max_size=8)), nulls
+
+
+def _moments_alike(
+    dtype: pl.Date | pl.Datetime | pl.Time, written: Format, cells: list[str | None], nulls: list[str] | None
+) -> None:
+    periods = [dtype == pl.Date and not core._DAY.search(f) for f in (written.strptime, *written.alternatives)]
+    series = pl.Series("c", cells, pl.String)
+    native = core._native_moments(series, dtype, written, periods, nulls)
+    if native is None:  # a leap second, which the core leaves to polars: every generated format is the core's
+        assert "60" in "".join(cell or "" for cell in cells), cells
+        return
+    text = series if nulls is None else core._blank(series, nulls)
+    values, wrong = core._polars_moments(text, dtype, written, periods)
+    # By their physical values: a period of the year 0 reads, and no date of Python's is in that year.
+    assert (native[0].dtype, native[0].to_physical().to_list(), native[1].to_list()) == (
+        values.dtype,
+        values.to_physical().to_list(),
+        wrong.to_list(),
+    )
+
+
+@_SETTINGS
+@given(_moments())
+@example(
+    moments=(
+        pl.Date(),
+        Format("%Y-%m-%d"),
+        ["2026-02-29", "0000-01-01", "2026-1-05", " 2026-01-01", "2024-02-29"],
+        None,
+    )
+)
+@example(moments=(pl.Date(), Format("%-m/%-d/%Y"), ["1/5/2026", "01/05/2026", "11/1/2026", "12/31/9999"], ["ND"]))
+@example(moments=(pl.Date(), Format("%Y%m%d", alternatives=("%y%m%d",)), ["20260131", "260131", "690101"], None))
+@example(moments=(pl.Date(), Format("%Ym%-m"), ["2011m9", "2011m10", "2011m13", "0000m1"], None))
+@example(moments=(pl.Date(), Format("%YQ%q", end=True), ["2026Q1", "2026Q4", "2026Q5"], None))
+@example(
+    moments=(
+        pl.Date(),
+        Format("%b %Y", alternatives=("%B %Y", "%Y")),
+        ["Jan 2026", "May 2026", "2026", "jan 2026"],
+        None,
+    )
+)
+@example(moments=(pl.Datetime("us"), Format("%Y-%m-%dT%H:%M:%S"), ["2026-01-01T23:59:59", "2026-01-01T24:00:00"], None))
+@example(moments=(pl.Time(), Format("%-H:%M"), ["9:05", "09:05", "23:59", "24:00"], ["."]))
+def test_read_moments_reads_as_polars_read(moments: _Moments) -> None:
+    _moments_alike(*moments)
+
+
+def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
+    leap = pl.Series("c", ["2026-01-01 23:59:60"], pl.String)
+    periods = [False]
+    assert core._native_moments(leap, pl.Datetime("us"), Format("%Y-%m-%d %H:%M:%S"), periods) is None
+    zoned = Format("%Y-%m-%d %H:%M", time_zone="America/New_York")
+    assert not core._reads_natively(zoned, pl.Datetime("us", "America/New_York"))
+    assert not core._reads_natively(Format("%j/%Y"), pl.Date())
+    assert core._reads_natively(Format("%m/%d/%Y", alternatives=("%Y-%m",)), pl.Date())

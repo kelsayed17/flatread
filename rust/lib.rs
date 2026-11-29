@@ -4,6 +4,7 @@
 
 mod csv;
 mod fixed;
+mod moments;
 mod stream;
 mod typing;
 
@@ -71,14 +72,23 @@ const PARALLEL: usize = 50_000;
 /// table's) takes as many threads as a wide one.
 const PIECE: usize = 1 << 14;
 
+/// A date or time costs some four plain cells to read: its pieces are a quarter as tall, and a quarter as many of its
+/// cells repay the threads.
+const MOMENT: usize = 4;
+
 /// *batches* cut into pieces of at most [`PIECE`] rows, each a view of its batch (no cell is copied); a batch of no
 /// rows is one piece of none.
 fn pieces(batches: &[RecordBatch]) -> Vec<RecordBatch> {
+    pieces_of(batches, PIECE)
+}
+
+/// *batches* cut into pieces of at most *rows* rows, as [`pieces`] cuts them.
+fn pieces_of(batches: &[RecordBatch], rows: usize) -> Vec<RecordBatch> {
     batches
         .iter()
         .flat_map(|batch| {
-            let rows = batch.num_rows();
-            (0..rows.max(1)).step_by(PIECE).map(move |start| batch.slice(start, PIECE.min(rows - start)))
+            let held = batch.num_rows();
+            (0..held.max(1)).step_by(rows).map(move |start| batch.slice(start, rows.min(held - start)))
         })
         .collect()
 }
@@ -229,9 +239,77 @@ fn split_fixed(py: Python<'_>, frame: &Bound<'_, PyAny>, spans: Vec<(usize, usiz
     Ok(Stream::new(out, schema))
 }
 
+/// The kind of moment *kind* names, and the Arrow type its values are.
+fn moment_kind(kind: &str) -> PyResult<(moments::Kind, DataType)> {
+    match kind {
+        "date" => Ok((moments::Kind::Date, DataType::Date32)),
+        "datetime" => Ok((moments::Kind::Datetime, DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None))),
+        "time" => Ok((moments::Kind::Time, DataType::Time64(arrow_schema::TimeUnit::Nanosecond))),
+        other => Err(PyValueError::new_err(format!("a moment is a date, a datetime or a time, not {other}"))),
+    }
+}
+
+/// *formats* as the core reads them, or `None` where it reads one of them in no way.
+fn moment_formats(formats: &[(Vec<String>, bool)], kind: moments::Kind) -> Option<Vec<moments::Format<'_>>> {
+    formats.iter().map(|(parts, period)| moments::Format::new(parts, *period, kind)).collect()
+}
+
+/// Whether [`read_moments`] reads moments of *kind* by *formats*, whatever the cells: no leap second among them.
+#[pyfunction]
+fn reads_moments(formats: Vec<(Vec<String>, bool)>, kind: &str) -> PyResult<bool> {
+    Ok(moment_formats(&formats, moment_kind(kind)?.0).is_some())
+}
+
+/// Read *frame*'s one text column (a polars `DataFrame`) as dates or times by *formats* (`rust/moments.rs`): each a
+/// format's literal text and directives in turn (`re.split(r"(%-?.)", format)`) and whether it writes a period. *kind*
+/// is `date`, `datetime` (naive, in microseconds) or `time`, and *end* whether a period is read as its last day.
+/// *nulls*, where given, are the file's words for no value: the cells are a text table's as written, and one blank
+/// or one of them holds none.
+///
+/// Returns `value` (a cell no format reads null) and `wrong` (whether a cell is one no format reads) as an Arrow stream;
+/// or `None` where polars must read the column: a format of a directive the core does not read, or a leap second.
+#[pyfunction]
+#[pyo3(signature = (frame, formats, kind, end, nulls = None))]
+fn read_moments(
+    py: Python<'_>,
+    frame: &Bound<'_, PyAny>,
+    formats: Vec<(Vec<String>, bool)>,
+    kind: &str,
+    end: bool,
+    nulls: Option<Vec<String>>,
+) -> PyResult<Option<Stream>> {
+    let (batches, schema) = stream::import(frame)?;
+    if schema.fields().len() != 1 {
+        return Err(PyValueError::new_err("one column of cells"));
+    }
+    let (kind, dtype) = moment_kind(kind)?;
+    let Some(formats) = moment_formats(&formats, kind) else {
+        return Ok(None);
+    };
+    let pieces = pieces_of(&batches, PIECE / MOMENT);
+    let cells = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * MOMENT;
+    let reading = moments::Reading { formats, kind, end, nulls };
+    let read = py.detach(|| parallel(pieces.len(), cells, |at| moments::read_column(pieces[at].column(0), &reading)));
+    let Some(read) = read.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let schema =
+        Arc::new(Schema::new(vec![Field::new("value", dtype, true), Field::new("wrong", DataType::Boolean, false)]));
+    let out = read
+        .into_iter()
+        .map(|columns| {
+            RecordBatch::try_new(Arc::clone(&schema), columns.to_vec())
+                .map_err(|e| PyValueError::new_err(e.to_string()))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(Some(Stream::new(out, schema)))
+}
+
 #[pymodule(name = "_native", gil_used = false)]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
+    m.add_function(wrap_pyfunction!(read_moments, m)?)?;
+    m.add_function(wrap_pyfunction!(reads_moments, m)?)?;
     m.add_function(wrap_pyfunction!(split_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(type_plain, m)?)?;
     m.add_class::<Stream>()?;

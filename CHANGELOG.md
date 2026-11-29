@@ -199,10 +199,20 @@ engine types a table's plain columns in pieces of 16,384 rows, a thread a core, 
 take every core, as a wide table's many did. `Long` gathers each long column from the wide table, where it unpivoted
 the table and then put its rows in record order. `Fixed` cuts its lines at their spans in the native core
 (`tests/test_native.py` holds it to the polars expressions it replaces). `Sdmx` counts a series' observations in
-libxml2, and `Observations` checks its four rules in one pass. On the benchmark's bodies (`benchmarks/test_speed.py`,
-best of 15 on an M2 Pro), a long table reads in 5.8 ms where it read in 8.5 (7.x's `LongFile` takes 6.9), a
-fixed-width file in 2.9 ms where 4.8 (7.x's 4.2), the 3 MB CSV in 7.2 ms where 7.9, and an SDMX message in 34.5 ms
-where 36.8 (7.x's 33.4).
+libxml2, and `Observations` checks its four rules in one pass.
+
+A date or time cell is read in the native core too, in `flatread.next` and in 7.x alike, where the core reads its
+field's formats: `%Y`, `%y`, `%m`, `%d`, `%H`, `%M` and `%S` (the last five unpadded too, as `%-m` writes them), `%b`
+and `%B`, beside literal text, and every period's (`%q` too). Each cell reads as it read in polars: polars' chrono took
+each number greedily, then `strftime` refused a cell it writes otherwise, and a period is matched by its pattern
+(`tests/test_native.py` holds the core to those polars expressions on generated formats and cells). A time in a zone,
+any other directive and a leap second are read in polars, as before. A date field's cells are blanked in the same pass,
+and a run of one cell, a long table's date on each of its keys' rows, is read once, so the engine no longer types such
+a column's distinct cells and joins them back.
+
+On the benchmark's bodies (`benchmarks/test_speed.py`, best of 15 on an M2 Pro), a long table reads in 3.6 ms where it
+read in 7.9 (7.x's `LongFile`, its dates read in the core too, takes 6.1), a fixed-width file in 2.8 ms where 4.5 (7.x's
+3.9), the 3 MB CSV in 7.2 ms where 7.7, and an SDMX message in 32.1 ms where 34.9 (7.x's 32.2).
 
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
