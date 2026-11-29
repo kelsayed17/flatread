@@ -232,6 +232,20 @@ beside them, and an import contract in `pyproject.toml` holds `flatread.next` to
 `Column`, what a header rule, a shaper and a cleaner are handed, and `PdfLine`, a records stage's lines, which a stage
 of one's own imported from `flatread.core` and `flatread.pdf`. Nothing reads differently.
 
+`flatread.next` refuses what 7.x refused, where it let it pass, and reads one file 7.x read:
+
+- A stage or a marker whose setting its annotation does not admit (`Csv(closing="never")`, `Zip(bare="yes")`,
+  `Numbered(of="sheet")`, `Label(1)`) raises `LayoutError` when the reader is built, naming the setting and what it
+  takes, as 7.x's switches did; a stage a setting holds (a `Given`'s table) is checked too.
+- A table finder stating a field the row lacks (a trailer's or a title's group, a `Given` value) raises `LayoutError`
+  when the reader is built, and a `Given` value that is no text when it is built.
+- A trailer's or a title's count that is no number of rows (`1,000`, a group that takes no part) is a `ReadError`,
+  where Python's `ValueError` or `TypeError` escaped.
+- An `.xlsx` date cell on Excel's day 60, 1900-02-29, which no calendar has, is refused wherever its sheet holds it, as
+  a BIFF3 or BIFF4 one is; fastexcel reads it as 1900-02-28, and `next` did.
+- A fixed-width part of a zip read part by part (`Zip(every=True)`) reads the field its name states, which takes no
+  `Span`, where `Fixed` refused it; a name's group of a field that has a `Span` raises `LayoutError` when built.
+
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
 - A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;

@@ -16,9 +16,11 @@ import contextlib
 import dataclasses
 import inspect
 import re
+import types
 import typing
 from collections.abc import Collection, Mapping, Sequence
 
+import msgspec
 import polars as pl
 
 from flatread._columns import Column
@@ -333,3 +335,54 @@ def _check_stage(stage: object, method: str, what: str, protocol: type, attribut
     if lacked := [name for name in attributes if not hasattr(stage, name)]:
         msg = f"{stage!r} is no {what}: it has no {lacked[0]}"
         raise LayoutError(msg)
+
+
+def _plain(annotation: object) -> bool:
+    """Return whether *annotation* is of booleans, whole numbers, text, ``None`` and ``Literal`` values alone."""
+    if annotation in {bool, int, str, types.NoneType, None}:
+        return True
+    origin = typing.get_origin(annotation)
+    if origin is typing.Literal:
+        return True
+    return origin in {typing.Union, types.UnionType} and all(map(_plain, typing.get_args(annotation)))
+
+
+def _admitted(annotation: object) -> str:
+    """Return what an error says a setting of *annotation* takes: ``one of [...]``, or the kinds it takes."""
+    kinds = typing.get_args(annotation) if typing.get_origin(annotation) in {typing.Union, types.UnionType} else ()
+    leaves = [*kinds] or [annotation]
+    if all(typing.get_origin(leaf) is typing.Literal or leaf in {types.NoneType, None} for leaf in leaves):
+        values = [value for leaf in leaves for value in (typing.get_args(leaf) or (None,))]
+        return f"one of {values!r}"
+    kinds = " or ".join("None" if name == "NoneType" else name for leaf in leaves for name in [_named(leaf)])
+    return f"{'an' if kinds[0] in 'aeiou' else 'a'} {kinds}"
+
+
+def _named(annotation: object) -> str:
+    """Return the name an error gives a setting's kind: ``int``, ``bool``."""
+    name = getattr(annotation, "__name__", None)
+    return name if isinstance(name, str) else repr(annotation)
+
+
+def _check_settings(stage: object, owner: str = "the") -> None:
+    """Refuse a stage or a marker whose setting its annotation does not admit (``"never"``, ``"yes"``), and its stages'.
+
+    A setting annotated as booleans, whole numbers, text, ``None`` or ``Literal`` values is checked by msgspec's strict
+    conversion, as 7.x checked a reader's switches; one of any other kind (a pattern, a collection) is its own stage's
+    to check. A stage a setting holds (a finder's header rule, a ``Given``'s table) is checked as a stage is. *owner*
+    opens the error: a marker's names its field (``the field 'row''s``).
+    """
+    if not dataclasses.is_dataclass(stage) or isinstance(stage, type):
+        return
+    for field in dataclasses.fields(stage):
+        if not field.init:
+            continue
+        value = getattr(stage, field.name)
+        if not _plain(field.type):
+            _check_settings(value)
+            continue
+        try:
+            msgspec.convert(value, field.type, strict=True)
+        except msgspec.ValidationError:
+            msg = f"{owner} {type(stage).__name__}'s {field.name} is {value!r}, not {_admitted(field.type)}"
+            raise LayoutError(msg) from None

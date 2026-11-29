@@ -13,7 +13,17 @@ import polars as pl
 from flatread._columns import Column, _panicked
 from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread.next._engine import Engine
-from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder, _check_stage
+from flatread.next._model import (
+    Cleaner,
+    Parser,
+    ReadContext,
+    Shaper,
+    Source,
+    Stream,
+    TableFinder,
+    _check_settings,
+    _check_stage,
+)
 
 __all__ = ["Reader", "frame_and_context"]
 
@@ -76,6 +86,8 @@ class Reader[RowT: msgspec.Struct]:
         _stage(shape, "shape", "shape", Shaper)
         _stage(source, "open", "source", Source)
         cleaners = _cleaners(cells)
+        for stage in (format, table, shape, source, *cleaners):
+            _check_settings(stage)
         given: dict[str, object] = {"table": table, "shape": shape, "source": source}
         given |= {"cells": cells if len(cleaners) == 1 and cleaners[0] is cells else list(cleaners)}
         given |= {"null_values": list(null_values), "empty": empty}
@@ -99,7 +111,7 @@ class Reader[RowT: msgspec.Struct]:
         #: column of the file holds one, so a format that lays its cells out by the struct (an XML record's, an SDMX
         #: message's) lays out none for one.
         self._stated = frozenset(self._table.stated) | by_name
-        celled = _check_layout(format, self._table, shape, self._engine)
+        celled = _check_layout(format, self._table, shape, self._engine, by_name)
         _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
@@ -283,6 +295,9 @@ def _parted(
     if stray := by_name - {column.field for column in engine.held}:
         msg = f"the {what}'s groups {sorted(stray)} name no field of {engine.row.__name__}"
         raise LayoutError(msg)
+    if spanned := sorted(by_name & {column.field for column in engine.held if column.span is not None}):
+        msg = f"the {what}'s groups {spanned} name fields of a Span, which a stated field takes none"
+        raise LayoutError(msg)
     if twice := by_name & table.stated:
         msg = f"the fields {sorted(twice)} are stated by the {what}'s groups and the table finder both"
         raise LayoutError(msg)
@@ -319,7 +334,13 @@ def _cleaners(cells: object) -> tuple[Cleaner, ...]:
     return typing.cast("tuple[Cleaner, ...]", cleaners)
 
 
-def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engine: Engine[typing.Any]) -> list[str]:  # noqa: A002
+def _check_layout(
+    format: Parser,  # noqa: A002 (the stage's name)
+    table: TableFinder,
+    shape: Shaper | None,
+    engine: Engine[typing.Any],
+    parts: Collection[str],
+) -> list[str]:
     """Raise ``LayoutError`` for a struct the stages cannot read as declared; return its ``Cell`` fields.
 
     A ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes text; an
@@ -333,6 +354,9 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
     held = engine.held
     if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value
         msg = f"the table finder states the fields {numbered}, which are Numbered: each is a row's number"
+        raise LayoutError(msg)
+    if stray := sorted(table.stated - {column.field for column in held}):
+        msg = f"the table finder states {stray}, which are no fields of {engine.row.__name__}"
         raise LayoutError(msg)
     # A Cell field takes no column: one sheet cell states it (Sheet.grid notes it), so no header names it.
     celled = [column.field for column in held if column.cell is not None]
@@ -352,10 +376,12 @@ def _check_layout(format: Parser, table: TableFinder, shape: Shaper | None, engi
     if annotated and not (isinstance(format, Sdmx) and format.rows == "series"):
         msg = f"the fields {annotated} read an SDMX series' Annotation, which only Sdmx(rows='series') reads"
         raise LayoutError(msg)
+    # A field a part's name states is no column of the part: its cells hold none.
+    cells_hold = [column for column in held if column.field not in parts]
     if (check := getattr(format, "check", None)) is not None:
-        check(held, table)
+        check(cells_hold, table)
     if (check := getattr(shape, "check", None)) is not None:  # a shape that reads columns by name (Observations)
-        check(held, table)
+        check(cells_hold, table)
     if not isinstance(format, Fixed) and (spanned := [column.field for column in held if column.span is not None]):
         msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
         raise LayoutError(msg)

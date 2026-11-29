@@ -1002,3 +1002,139 @@ def test_an_xml_body_cut_or_not_its_encoding_keeps_its_kind_and_any_other_fault_
     with pytest.raises(ReadError, match=r"^the body is not well-formed XML: ") as raised:
         _ROWS.rows(body)
     assert type(raised.value) is kind
+
+
+# --- What a reader refuses when built, and a count it cannot read -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("table", "stated"),
+    [
+        (fr.Trailer(re.compile(r"Rows: (?P<count>\d+) at (?P<stamped>\S+)")), "stamped"),
+        (fr.Titled([re.compile(r"As of (?P<as_of>\S+)")]), "as_of"),
+        (fr.Given({"as_of": "2026-01-02"}), "as_of"),
+    ],
+    ids=["a trailer's group", "a title's group", "a given value"],
+)
+def test_a_finder_stating_a_field_the_row_lacks_is_refused_when_built(table: fx.TableFinder, stated: str) -> None:
+    with pytest.raises(LayoutError, match=rf"^the table finder states \['{stated}'\], which are no fields of _Volume$"):
+        fr.Reader(_Volume, fr.Csv(), table=table)
+
+
+@pytest.mark.parametrize(
+    ("table", "body", "message"),
+    [
+        (
+            fr.Trailer(re.compile(r"Rows: (?P<count>[\d,]+)")),
+            b"Symbol,Volume\nA,1\nRows: 1,000\n",
+            r"^the trailer's count '1,000' is not a number of rows$",
+        ),
+        (
+            fr.Trailer(re.compile(r"Rows:(?: (?P<count>\d+))?")),
+            b"Symbol,Volume\nA,1\nRows:\n",
+            r"^the trailer's count None is not a number of rows$",
+        ),
+        (
+            fr.Titled([re.compile(r"(?P<count>\S+) rows")]),
+            b"one rows\nSymbol,Volume\nA,1\n",
+            r"^the title's count 'one' is not a number of rows$",
+        ),
+    ],
+    ids=["grouped in thousands", "a group that takes no part", "a title's word"],
+)
+def test_a_count_that_is_no_number_of_rows_is_a_read_error(table: fx.TableFinder, body: bytes, message: str) -> None:
+    with pytest.raises(ReadError, match=message) as raised:
+        fr.Reader(_Volume, fr.Csv(), table=table).rows(body)
+    assert type(raised.value) is ReadError
+
+
+class _Coded(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, Format("%Y%m%d")]
+    code: Annotated[str, fr.Span(0, 3)]
+
+
+def test_a_fixed_width_part_s_name_states_a_field_that_takes_no_span() -> None:
+    reader = fr.Reader(
+        _Coded, fr.Fixed(), table=fr.Headerless(), source=fr.Zip(re.compile(r"f(?P<day>\d{8})\.txt"), every=True)
+    )
+    assert reader.rows(_zip(("f20240101.txt", b"ABC\n"))) == [_Coded(dt.date(2024, 1, 1), "ABC")]
+
+
+def test_a_part_s_name_stating_a_field_of_a_span_is_refused_when_built() -> None:
+    class Spanned(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[str, fr.Span(0, 8)]
+        code: Annotated[str, fr.Span(8, 11)]
+
+    with pytest.raises(
+        LayoutError, match=r"^the source's groups \['day'\] name fields of a Span, which a stated field takes none$"
+    ):
+        fr.Reader(
+            Spanned, fr.Fixed(), table=fr.Headerless(), source=fr.Zip(re.compile(r"f(?P<day>\d{8})\.txt"), every=True)
+        )
+
+
+def test_a_given_value_that_is_no_text_is_refused_when_built() -> None:
+    with pytest.raises(LayoutError, match=r"^the given value 3\.7 of 'volume' is no text, its field's cells' kind$"):
+        fr.Given({"volume": 3.7})  # ty: ignore[invalid-argument-type] (the value a reader refuses)
+
+
+def _with(stage: Callable[..., object], **settings: object) -> typing.Any:  # noqa: ANN401 (whichever stage it builds)
+    """Return *stage* built with *settings*, a wrong one among them, which a type checker refuses where written."""
+    return stage(**settings)
+
+
+class _Infinite(msgspec.Struct, frozen=True, gc=False):
+    value: Annotated[float, NonFinite(inf=1)]  # ty: ignore[invalid-argument-type] (the setting a reader refuses)
+
+
+class _NumberedBadly(msgspec.Struct, frozen=True, gc=False):
+    row: Annotated[int, fr.Numbered(of="zzz")]  # ty: ignore[invalid-argument-type] (the setting a reader refuses)
+    symbol: Annotated[str, Label("Symbol")]
+
+
+@pytest.mark.parametrize(
+    ("row", "stages", "message"),
+    [
+        (
+            _Volume,
+            {"format": _with(fr.Csv, closing="never")},
+            r"^the Csv's closing is 'never', not one of \['always', 'sometimes', None\]$",
+        ),
+        (_Volume, {"format": _with(fr.Csv, misquoted="yes")}, r"^the Csv's misquoted is 'yes', not a bool$"),
+        (
+            _Volume,
+            {"format": fr.Csv(), "source": _with(fr.Zip, member=_X_CSV, bare="yes")},
+            r"^the Zip's bare is 'yes', not a bool$",
+        ),
+        (
+            _Volume,
+            {"format": fr.Csv(), "table": _with(fr.Header, strip="yes")},
+            r"^the Header's strip is 'yes', not a bool$",
+        ),
+        (
+            _Volume,
+            {"format": fr.Csv(), "table": fr.Given({}, table=_with(fr.Cut, full_rows="yes"))},
+            r"^the Cut's full_rows is 'yes', not a bool$",
+        ),
+        (
+            _NumberedBadly,
+            {"format": fr.Csv()},
+            r"^the field 'row''s Numbered's of is 'zzz', not one of \['file', 'table'\]$",
+        ),
+        (_Infinite, {"format": fr.Csv()}, r"^the field 'value''s NonFinite's inf is 1, not a str or None$"),
+    ],
+    ids=[
+        "a format's word",
+        "a format's flag",
+        "a source's flag",
+        "a finder's flag",
+        "a finder within one",
+        "a marker's word",
+        "a marker's text",
+    ],
+)
+def test_a_setting_its_annotation_does_not_admit_is_refused_when_the_reader_is_built(
+    row: type[msgspec.Struct], stages: dict[str, typing.Any], message: str
+) -> None:
+    with pytest.raises(LayoutError, match=message):
+        fr.Reader(row, stages.pop("format"), **stages)
