@@ -323,11 +323,15 @@ def _unzipped(body: bytes) -> Generator[zipfile.ZipFile]:
 
 
 def _check_xlsx(body: bytes) -> None:
-    """Refuse an ``.xlsx`` *body* that is no workbook's zip, raising ReadError.
+    """Refuse an ``.xlsx`` *body* that is no workbook's zip, or one calamine would reserve room in past the caps.
 
     That is a zip that will not open, or lists a name twice (:func:`_unzipped`), or holds no ``xl/workbook.xml`` and its
     rels (an ``.xlsb``, an ``.ods``), or whose workbook part or rels inflate past the cap or fail their CRC-32
-    (:func:`flatread._zip._inflated`).
+    (:func:`flatread._zip._inflated`); or whose shared strings part counts past :data:`_SPAN_MAX` strings, which
+    calamine reserves room for, unchecked, as it opens the workbook, before it reads one: 24 bytes a string, so a 2 KB
+    body counting 4 billion had it reserve 96 GB. The part and its count are found as calamine finds them, in the
+    native core (``rust/xlsx.rs``). The count is held to the cap, not to what the part's size could hold (5 bytes a
+    string at the least): that size is the zip's word, and calamine reserves before it inflates the part.
     """
     with _unzipped(body) as archive:
         names = {name.lower(): name for name in archive.namelist()}
@@ -338,6 +342,9 @@ def _check_xlsx(body: bytes) -> None:
             raise UnknownLayoutError(msg)
         _inflated(archive, book)
         _inflated(archive, links)
+    if (strings := _native.shared_strings(body)) is not None and strings > _SPAN_MAX:
+        msg = f"the workbook's shared strings part counts {strings} strings, past the {_SPAN_MAX} a workbook is read to"
+        raise ReadError(msg)
 
 
 def _workbook(body: bytes) -> _native.Workbook:

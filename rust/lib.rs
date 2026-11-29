@@ -9,6 +9,7 @@ mod sdmx;
 mod sheet;
 mod stream;
 mod typing;
+mod xlsx;
 mod xml;
 
 use pyo3::create_exception;
@@ -89,6 +90,13 @@ impl Workbook {
         });
         Ok((text, kinds, floats, moments, read.first))
     }
+}
+
+/// The count of shared strings calamine reserves room for as it opens the `.xlsx` *body*, its parts found as calamine
+/// finds them (`rust/xlsx.rs`); `None` where it reserves none.
+#[pyfunction]
+fn shared_strings(py: Python<'_>, body: &[u8]) -> Option<usize> {
+    py.detach(|| xlsx::shared_strings(body))
 }
 
 /// Split *body*, UTF-8 text, into its rows of cells as `csv.reader` reads its lines split at LF.
@@ -403,6 +411,7 @@ fn read_moments(
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
     m.add_function(wrap_pyfunction!(read_moments, m)?)?;
+    m.add_function(wrap_pyfunction!(shared_strings, m)?)?;
     m.add_function(wrap_pyfunction!(reads_moments, m)?)?;
     m.add_function(wrap_pyfunction!(split_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(type_plain, m)?)?;

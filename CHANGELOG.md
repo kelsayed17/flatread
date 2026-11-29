@@ -295,6 +295,14 @@ the body. A sheet reads as it did, but for these:
   past 2^23 cells in all (calamine builds every one as it opens the workbook), sheets whose records overlap, and a
   compound document whose header has calamine reserve room for more FAT or DIFAT ids than it could hold. Each let a
   small crafted file make calamine reserve or build gigabytes.
+- **An `.xlsx` counting past 2^23 shared strings is refused** before calamine opens it. calamine reserves room for as
+  many strings as its shared strings part's `uniqueCount` says, 24 bytes each, unchecked, before it reads one: a 2 KB
+  workbook counting 4 billion had it reserve 96 GB. The part is the one calamine reads, found as calamine finds it, by
+  its own zip and XML readers in the native core: `sharedStrings.xml` in the folder of the workbook `_rels/.rels`
+  names, through calamine's zip path lookup.
+- **Nothing else calamine reads as it opens an `.xlsx` reserves room by a count the file states.** Its zip's central
+  directory is held to the file's own size by the zip crate, its relationships, styles, workbook and defined names grow
+  only by what they hold, and its sheet's cells are streamed, the sheet's `dimension` reserving nothing.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same

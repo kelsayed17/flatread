@@ -271,11 +271,14 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "atoi_simd",
  "calamine",
  "memchr",
  "pyo3",
+ "quick-xml 0.41.0",
  "quick-xml 0.42.0",
  "ryu",
+ "zip",
 ]
 
 [[package]]

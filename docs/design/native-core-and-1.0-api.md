@@ -97,6 +97,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   A number cell's text is its shortest round-trip (ryu); a date cell's moment is calamine's, its milliseconds rounded,
   and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word for none names are refused
   (`SheetError`), naming the cell.
+- `shared_strings(body)`: the count of shared strings calamine reserves room for as it opens an `.xlsx`, unchecked,
+  before it reads one, its part found as calamine finds it, by calamine's own zip and XML readers (`rust/xlsx.rs`). The
+  Python side holds it to 2^23 strings before calamine opens the body.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' already are.
 
 ### Public API (1.0)
@@ -139,7 +142,8 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    32.5, a 65 MB message of a million observations in 285 ms where it took 1,198, and 50,000 series by series in 106 ms
    where they took 728. `Sdmx` needs no extra installed. A message declaring a DTD or an encoding other than UTF-8 is
    refused, where lxml read it. The core links two quick-xml releases: 0.41, calamine 0.36.1's (held, above), with its
-   encoding feature, and 0.42, the SDMX kernel's, which reads UTF-8 as `str`.
+   encoding feature, which `rust/xlsx.rs` also reads an `.xlsx`'s parts with, as calamine does, under the key
+   `calamine-xml`; and 0.42, the SDMX kernel's, which reads UTF-8 as `str`.
 
 ## What `next` still lacks before 7.x goes
 

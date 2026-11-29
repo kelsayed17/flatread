@@ -1041,6 +1041,95 @@ def test_a_text_fields_word_for_none_and_an_empty_cell_read_as_written() -> None
     assert fr.Reader(_Kinds, fr.Sheet(sheet="S")).rows(body)[1] == _Kinds("NA", None, None, None)
 
 
+# --- An .xlsx's shared strings count, held to the cap before calamine reserves room for them ---
+
+_MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+
+
+def _strings(count: str, *, prefix: str = "", before: str = "") -> str:
+    """Return a shared strings part of no string counting *count* unique ones, its element prefixed, after *before*."""
+    return f'<?xml version="1.0"?>{before}<{prefix}sst {_MAIN} uniqueCount="{count}"></{prefix}sst>'
+
+
+def _added(parts: dict[str, str], *, folder: str | None = None) -> bytes:
+    """Return the one-cell workbook ``x`` with *parts* added, in order; with *folder*, its package's workbook there.
+
+    Under *folder*, the workbook's own parts are written there too, beside ``xl/``'s, and ``_rels/.rels`` names the
+    workbook there.
+    """
+    book, out = workbook({"S": [["x"]]}), io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(book)) as archive, zipfile.ZipFile(out, "w") as patched:
+        for name in archive.namelist():
+            part = archive.read(name)
+            if name == "_rels/.rels" and folder is not None:
+                part = part.replace(b'Target="xl/workbook.xml"', f'Target="/{folder}workbook.xml"'.encode())
+            patched.writestr(name, part)
+            if folder is not None and name.startswith("xl/"):
+                patched.writestr(folder + name.removeprefix("xl/"), part)
+        for name, part in parts.items():
+            patched.writestr(name, part)
+    return out.getvalue()
+
+
+_PAST = r"^the workbook's shared strings part counts 7 strings, past the 6 a workbook is read to$"
+
+
+@pytest.mark.parametrize(
+    ("parts", "refused"),
+    [
+        pytest.param({"xl/sharedStrings.xml": _strings("6")}, None, id="at the cap"),
+        pytest.param({"xl/sharedStrings.xml": _strings("7")}, _PAST, id="one past"),
+        pytest.param({"XL\\SHAREDSTRINGS.XML": _strings("7")}, _PAST, id="named in any case, its / a \\"),
+        pytest.param(
+            {"xl/sharedStrings.xml": _strings("1"), "XL/sharedstrings.xml": _strings("7")},
+            _PAST,
+            id="the last so named",
+        ),
+        pytest.param(
+            {"XL/sharedstrings.xml": _strings("7"), "xl/sharedStrings.xml": _strings("1")}, None, id="not the first"
+        ),
+        pytest.param({"xl/sharedStrings.xml": _strings("7", prefix="x:")}, _PAST, id="its local name"),
+        pytest.param({"xl/sharedStrings.xml": _strings("0007")}, _PAST, id="its count's leading zeros"),
+        pytest.param(
+            {"xl/sharedStrings.xml": _strings("1", before='<!-- <sst uniqueCount="7"> -->')}, None, id="a comment"
+        ),
+        pytest.param({"xl/sharedStrings.xml": _strings("+7")}, None, id="a count calamine does not read"),
+        pytest.param({"xl/sharedStrings.xml": f"<sst {_MAIN}></sst>"}, None, id="no count"),
+    ],
+)
+def test_an_xlsx_s_shared_strings_count_is_held_to_the_cap_as_calamine_finds_it(
+    parts: dict[str, str], refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Room calamine reserves for the strings the part counts, as it opens the workbook: here held to a cap of 6."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    body = _added(parts)
+    if refused is None:
+        assert _grid(body).rows() == [("x",)]
+        return
+    with pytest.raises(ReadError, match=refused):
+        _grid(body)
+
+
+def test_an_xlsx_s_shared_strings_are_those_of_the_folder_its_package_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The part calamine reads is ``{folder}sharedStrings.xml``: the folder of ``_rels/.rels``' officeDocument."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    named = {"xl/sharedStrings.xml": _strings("7"), "book/sharedStrings.xml": _strings("1")}
+    assert _grid(_added(named, folder="book/")).rows() == [("x",)]
+    named = {"xl/sharedStrings.xml": _strings("1"), "book/sharedStrings.xml": _strings("7")}
+    with pytest.raises(ReadError, match=r"^the workbook's shared strings part counts 7 strings"):
+        _grid(_added(named, folder="book/"))
+
+
+def test_an_xlsx_counting_past_the_cap_is_refused_and_a_count_calamine_fails_on_is_its_to_refuse() -> None:
+    """A count a string past 2^23 is refused before calamine reserves room for them; one unquoted calamine refuses."""
+    with pytest.raises(
+        ReadError, match=r"^the workbook's shared strings part counts 8388609 strings, past the 8388608"
+    ):
+        _grid(_added({"xl/sharedStrings.xml": _strings(str(2**23 + 1))}))
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+        _grid(_added({"xl/sharedStrings.xml": f"<sst {_MAIN} uniqueCount=7></sst>"}))
+
+
 # --- A sparse .xlsx refused before calamine builds its grid ---
 
 
