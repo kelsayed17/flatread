@@ -7,6 +7,9 @@ width, raw line and line number, or refuse the same body with the same words at 
 
 ``type_plain`` against ``_polars_typed``, the engine's polars expressions before it: each column of text cells typed
 as a plain field, the same values, or refused alike.
+
+``split_fixed`` against ``_polars_cut``, the polars expressions ``Fixed``'s grid cut its lines by before it: lines
+dense in spaces and in characters of one to four bytes, cut at generated spans, each cell and width alike.
 """
 
 import csv
@@ -194,3 +197,97 @@ def test_type_plain_types_a_table_past_its_threads_threshold_as_polars_typed() -
         assert (at == 31) is (expected is None)
         if expected is not None:
             assert _same(typed[f"f{at}"].to_list(), expected), at
+
+
+def test_type_plain_types_a_tall_table_piece_by_piece_as_polars_typed() -> None:
+    # 40,000 rows: three pieces of PIECE's 16,384 rows (rust/lib.rs) a column, past PARALLEL's 50,000 cells, each piece
+    # of each column typed on its own. Column 1's one bad cell, in its last piece, refuses it alone.
+    rows = 40_000
+    columns: list[list[str | None]] = [
+        [str(row % 97) for row in range(rows)],
+        [f"{row / 8}" for row in range(rows)],
+        [("a", "", "ND")[row % 3] for row in range(rows)],
+    ]
+    columns[1][rows - 1] = "x"
+    scalars = [int, float, str]
+    frame = pl.DataFrame({str(at): cells for at, cells in enumerate(columns)}, schema=dict.fromkeys("012", pl.String))
+    fields = [(f"f{at}", scalar.__name__, False) for at, scalar in enumerate(scalars)]
+    stream, refused = _native.type_plain(frame, fields, ["ND"], True)  # noqa: FBT003
+    typed = pl.DataFrame(stream)
+    assert (refused, typed.columns, typed.height) == (["f1"], ["f0", "f2"], rows)
+    for at in (0, 2):
+        expected = _polars_typed(columns[at], scalars[at], ["ND"], exact=True, as_written=False)
+        assert _same(typed[f"f{at}"].to_list(), expected), at
+
+
+_Cut = tuple[list[tuple[typing.Any, ...]], list[typing.Any]]
+
+
+def _polars_cut(lines: list[str | None], spans: list[tuple[int, int]]) -> _Cut:
+    """Cut *lines* at *spans* as flatread 0.5.0's ``Fixed`` grid did, in polars: the cells by row, and the widths."""
+    frame = pl.DataFrame({"line": lines}, schema={"line": pl.String})
+    line, ends = pl.col("line"), [0, *(end for _, end in spans)]
+    laid = frame.select(
+        pl.all_horizontal(
+            line.str.len_chars() == spans[-1][1],
+            *(
+                line.str.slice(end, start - end).str.strip_chars(" ") == ""
+                for (start, _), end in zip(spans, ends[:-1], strict=True)
+            ),
+        )
+    ).to_series()
+    cells = frame.select(
+        pl.when(laid)
+        .then(line.str.slice(start, end - start).str.strip_chars(" "))
+        .otherwise(pl.lit(None, pl.String))
+        .alias(str(at))
+        for at, (start, end) in enumerate(spans)
+    )
+    widths = pl.select(pl.when(laid).then(len(spans)).otherwise(0).cast(pl.Int64)).to_series()
+    return cells.rows(), widths.to_list()
+
+
+def _native_cut(lines: list[str | None], spans: list[tuple[int, int]]) -> _Cut:
+    cut = pl.DataFrame(_native.split_fixed(pl.DataFrame({"line": lines}, schema={"line": pl.String}), spans))
+    return cut.drop("width").rows(), cut["width"].to_list()
+
+
+@st.composite
+def _spans(draw: st.DrawFn) -> list[tuple[int, int]]:
+    """One to four spans, in order and apart: each a gap of 0 to 2 characters after the last, then 1 to 4 of its own."""
+    spans: list[tuple[int, int]] = []
+    end = 0
+    for _ in range(draw(st.integers(1, 4))):
+        start = end + draw(st.integers(0, 2))
+        end = start + draw(st.integers(1, 4))
+        spans.append((start, end))
+    return spans
+
+
+_LINE = st.one_of(st.none(), st.text(st.sampled_from(" a1\té中😀"), max_size=14))
+
+
+@_SETTINGS
+@given(st.lists(_LINE, max_size=6), _spans())
+@example(lines=["ab  cd", "ab  c", "ab x d", "é  中😀", "  a ", None, ""], spans=[(0, 2), (4, 6)])
+def test_split_fixed_cuts_as_polars_cut(lines: list[str | None], spans: list[tuple[int, int]]) -> None:
+    assert _native_cut(lines, spans) == _polars_cut(lines, spans)
+
+
+def test_split_fixed_cuts_a_tall_column_piece_by_piece() -> None:
+    # 60,000 lines in two chunks: past PARALLEL's cells, each chunk's pieces cut on their own threads, in order.
+    lines: list[str | None] = [f"{row:05}  x{row % 7}" if row % 11 else f"{row:05} ." for row in range(60_000)]
+    frame = pl.concat([pl.DataFrame({"line": lines[:25_000]}), pl.DataFrame({"line": lines[25_000:]})], rechunk=False)
+    cut = pl.DataFrame(_native.split_fixed(frame, [(0, 5), (7, 9)]))
+    assert (cut.drop("width").rows(), cut["width"].to_list()) == _polars_cut(lines, [(0, 5), (7, 9)])
+
+
+@pytest.mark.parametrize("spans", [[], [(2, 4), (3, 5)], [(2, 2)], [(4, 6), (0, 2)]])
+def test_split_fixed_refuses_spans_out_of_order_overlapping_or_empty(spans: list[tuple[int, int]]) -> None:
+    with pytest.raises(ValueError, match="in order, each after the last, none empty"):
+        _native.split_fixed(pl.DataFrame({"line": ["abcdef"]}), spans)
+
+
+def test_split_fixed_refuses_a_frame_of_other_than_one_column() -> None:
+    with pytest.raises(ValueError, match="one column of lines"):
+        _native.split_fixed(pl.DataFrame({"a": ["x"], "b": ["y"]}), [(0, 1)])
