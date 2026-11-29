@@ -1621,12 +1621,16 @@ def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
     ],
     ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's namespaces"],
 )
-def test_a_stage_holds_a_read_only_copy_of_a_mapping_it_is_built_with(
+def test_a_stage_holds_a_read_only_copy_of_a_mapping_shown_as_a_dict_and_hashed_by_its_items(
     build: Callable[[dict[str, str]], object], setting: str
 ) -> None:
     given = {"x": "urn:x"}
-    held = getattr(build(given), setting)
+    stage = build(given)
+    held = getattr(stage, setting)
     given["x"] = "urn:y"
     assert held == {"x": "urn:x"}
+    assert len(held) == 1
     with pytest.raises(TypeError):
         typing.cast("dict[str, str]", held)["x"] = "urn:y"
+    assert f"{setting}={{'x': 'urn:x'}}" in repr(stage)  # a dict's repr, not mappingproxy({...})
+    assert hash(stage) == hash(build({"x": "urn:x"}))

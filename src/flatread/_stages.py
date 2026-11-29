@@ -7,7 +7,6 @@ import dataclasses
 import io
 import operator
 import re
-import types
 import typing
 import zipfile
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Collection, Generator, Iterator, Mapping, Sequence
@@ -47,6 +46,7 @@ from flatread._model import (
     _check_settings,
     _check_stage,
     _freeze,
+    _FrozenMapping,
 )
 from flatread._reader import Reader
 from flatread._zip import (
@@ -1811,7 +1811,7 @@ class Given:
 
     def __post_init__(self) -> None:
         _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
-        object.__setattr__(self, "values", types.MappingProxyType(dict(self.values)))  # its own, read-only
+        object.__setattr__(self, "values", _FrozenMapping(self.values))  # its own, read-only
         for field, value in self.values.items():
             if value is not None and not isinstance(value, str):
                 msg = f"the given value {value!r} of {field!r} is no text, its field's cells' kind"

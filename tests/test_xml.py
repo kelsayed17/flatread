@@ -487,8 +487,8 @@ def test_a_path_that_is_no_xpath_or_a_prefix_unbound_is_refused_when_built() -> 
 
 
 def test_an_xml_reader_shows_itself_as_it_was_built() -> None:
-    # Its namespaces are its own copy, read-only.
-    assert repr(_PAIRS) == "Reader(_Pair, Xml(root='t', record='r', namespaces=mappingproxy({})))"
+    # Its namespaces are its own copy, read-only, shown as a dict.
+    assert repr(_PAIRS) == "Reader(_Pair, Xml(root='t', record='r', namespaces={}))"
 
 
 class _Sourced(msgspec.Struct, frozen=True, gc=False):

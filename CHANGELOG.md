@@ -96,8 +96,9 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 
 A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
-values, `Xml`'s, `XmlRecords`' and `Sdmx`'s namespaces), shown as `mappingproxy({...})`. A stage whose
-settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])` and the like were not.
+values, `Xml`'s, `XmlRecords`' and `Sdmx`'s namespaces), shown as a dict, equal to one and hashed by its items. A
+stage whose settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])`, `Given({...})` and the
+like were not.
 
 **Reads that went wrong silently, and errors that named the wrong place, read right.** A review of 1.0 found each
 of these; a body read before to the right rows reads to the same rows:
