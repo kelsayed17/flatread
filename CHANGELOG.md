@@ -213,6 +213,12 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   where a body ending in one said it was cut, naming the blank line. A `Trailer` as its table (a `Report` reads
   several lines of framing), or a field the trailer and its finder both state, raises `LayoutError` when the reader
   is built.
+- **`Zip(member, source=...)` reads a zip in a zip**, its source opening the body first, as `Transcoded(encodings,
+  source=...)`'s does: `Zip("data.csv", source=Zip("inner.zip"))`, nested as deep as the zips are, where only
+  `stream_zip(nested=True)` read one, a level deep. The member a read notes (`ReadError.member`) is then its path
+  through the zips (`inner.zip/data.csv`), and an error about a zip held in another names it (`the zip's 'inner.zip'
+  holds 0 members named 'data.csv'`). A source read part by part raises `LayoutError` when built, as under
+  `Transcoded`, and so does `every=True` with a source: a zip's parts are the body's own members.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

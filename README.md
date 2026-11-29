@@ -112,7 +112,7 @@ for no value, and `empty` says whether a table of no rows is an answer.
 
 | Job | Stages |
 |---|---|
-| source | `Zip` (a zip's member, each of its members in turn, or a body zipped or bare), `Transcoded` (a legacy encoding) |
+| source | `Zip` (a zip's member, each of its members in turn, a body zipped or bare, or a member of a zip in a zip), `Transcoded` (a legacy encoding) |
 | format | `Csv`, `Fixed`, `Sheet` (xlsx and xls, BIFF3 and BIFF4 too), `Text`, `Xml`, `XmlRecords`, `Html`, `HtmlRecords`, `Pdf` (laid out by a `Layout`), `Sdmx`, `Derived` (a file another reader reads first) |
 | table finder | `Header` (the default), `Headerless`, `Preamble`, `Titled`, `Noted`, `Cut`, `Found`, `Report`; and over one of them, `Trailer`, `Beside`, `Sectioned`, `Given` |
 | header rule (a finder's `header=`) | `Headers` (a file published under several headers), `Named` (a header that names its columns in any order) |

@@ -39,27 +39,33 @@ _UNZIP_ERRORS: Final = (
 )
 
 
-def _unzipped(body: bytes, members: int | None) -> zipfile.ZipFile:
+def _unzipped(body: bytes, members: int | None, name: str | None = None) -> zipfile.ZipFile:
     """Open *body* as a zip of *members* members (any number for ``None``), each name listed once, or raise ReadError.
 
     A name listed twice is refused: zipfile would read its one member once per listing, a zip bomb of central
-    directory entries. A folder's entry is no member (:func:`_files`).
+    directory entries. A folder's entry is no member (:func:`_files`). *name* is the zip's own, where it is a member
+    of another zip, which each error names it by (:func:`_whose`).
     """
     try:
         archive = zipfile.ZipFile(io.BytesIO(body))
     except _UNZIP_ERRORS as e:
-        msg = f"the body is not a zip: {e}"
+        msg = f"{_whose(name, 'the body')} is not a zip: {e}"
         raise CorruptArchiveError(msg) from e
     try:
-        _listed_once(archive)
+        _listed_once(archive, _whose(name))
     except CorruptArchiveError:
         archive.close()
         raise
     if members is not None and len(names := _files(archive)) != members:
         archive.close()
-        msg = f"the zip holds {names!r}, not {_count(members, 'member')}"
+        msg = f"{_whose(name)} holds {names!r}, not {_count(members, 'member')}"
         raise UnknownLayoutError(msg)
     return archive
+
+
+def _whose(name: str | None, outer: str = "the zip") -> str:
+    """Return how an error names a zip: as *outer*, the body's own, or by its *name*, a member of another zip."""
+    return outer if name is None else f"the zip's {name!r}"
 
 
 def _files(archive: zipfile.ZipFile) -> list[str]:
@@ -86,12 +92,15 @@ def _folder(name: str) -> bool:
     return zipfile.ZipInfo(name).is_dir()
 
 
-def _listed_once(archive: zipfile.ZipFile) -> list[str]:
-    """Return the zip's member names, or raise ReadError for a name it lists twice (a zip bomb of directory entries)."""
+def _listed_once(archive: zipfile.ZipFile, whose: str = "the zip") -> list[str]:
+    """Return the zip's member names, or raise ReadError for a name it lists twice (a zip bomb of directory entries).
+
+    *whose* is how the error names the zip (:func:`_whose`).
+    """
     names = archive.namelist()
     if len(set(names)) != len(names):
         twice = next(name for name, count in collections.Counter(names).items() if count > 1)
-        msg = f"the zip lists {twice!r} more than once"
+        msg = f"{whose} lists {twice!r} more than once"
         raise CorruptArchiveError(msg)
     return names
 

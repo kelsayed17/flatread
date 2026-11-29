@@ -1088,6 +1088,120 @@ def test_a_zip_member_too_large_or_that_will_not_inflate_raises(monkeypatch: pyt
         reader.frame(_zipped({"x.csv": b"symbol,close,day\n"}))
 
 
+_CSV = b"symbol,close,day\nACME,1.5,2026-11-16\n"
+
+
+def _three_deep(inner: bytes) -> bytes:
+    """Return a zip holding ``b.zip``, which holds *inner* as ``c.zip``: the zip ``data.csv`` is read from."""
+    return _zipped({"b.zip": _zipped({"c.zip": inner, "readme.txt": b"x"})})
+
+
+def _stored(name: str, data: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(_member(name), data)  # stored: its bytes are the member's, to damage
+    return out.getvalue()
+
+
+class TestAZipInAZip:
+    """``Zip(member, source=Zip(...))``: a zip's member, read from a zip another zip holds, as deep as they are."""
+
+    _READER = fr.Reader(_Price, fr.Csv(), source=fr.Zip("data.csv", source=fr.Zip("c.zip", source=fr.Zip("b.zip"))))
+
+    def test_a_zip_in_a_zip_in_a_zip_reads_its_member_and_notes_its_path(self) -> None:
+        body = _three_deep(_zipped({"data.csv": _CSV}))
+        assert self._READER.rows(body) == [_Price("ACME", 1.5, dt.date(2026, 11, 16))]
+        assert fx.frame_and_context(self._READER, body)[1].member == "b.zip/c.zip/data.csv"
+
+    @pytest.mark.parametrize(
+        ("body", "error", "member"),
+        [
+            (
+                _three_deep(_zipped({"data.csv": _CSV.replace(b"1.5", b"x")})),
+                ReadError("the 'close' cell 'x' is not a number: row 2"),
+                "b.zip/c.zip/data.csv",
+            ),
+            (
+                _three_deep(_stored("data.csv", _CSV).replace(b"1.5", b"2.5")),
+                CorruptArchiveError(
+                    "the zip's 'b.zip/c.zip/data.csv' will not inflate: Bad CRC-32 for file 'data.csv'"
+                ),
+                "b.zip/c.zip/data.csv",
+            ),
+            (
+                _three_deep(_zipped({"other.csv": _CSV})),
+                UnknownLayoutError("the zip's 'b.zip/c.zip' holds 0 members named 'data.csv', not one: ['other.csv']"),
+                "b.zip/c.zip",
+            ),
+            (
+                _three_deep(b"not a zip"),
+                CorruptArchiveError("the zip's 'b.zip/c.zip' is not a zip: File is not a zip file"),
+                "b.zip/c.zip",
+            ),
+            (
+                _zipped({"b.zip": _zipped({"d.zip": b""})}),
+                UnknownLayoutError("the zip's 'b.zip' holds 0 members named 'c.zip', not one: ['d.zip']"),
+                "b.zip",
+            ),
+            (
+                _zipped({"a.zip": b""}),
+                UnknownLayoutError("the zip holds 0 members named 'b.zip', not one: ['a.zip']"),
+                None,
+            ),
+        ],
+        ids=["a cell", "a damaged member", "no member", "no zip", "no zip in the zip", "no zip in the body"],
+    )
+    def test_an_error_names_the_member_of_each_zip_it_is_in(
+        self, body: bytes, error: ReadError, member: str | None
+    ) -> None:
+        with pytest.raises(ReadError) as caught:
+            self._READER.rows(body)
+        assert (type(caught.value), str(caught.value), caught.value.member) == (type(error), str(error), member)
+
+    def test_a_member_past_the_cap_or_a_zip_of_another_count_is_named_by_its_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        counted = fr.Reader(_Price, fr.Csv(), source=fr.Zip("data.csv", members=1, source=fr.Zip("c.zip")))
+        with pytest.raises(UnknownLayoutError, match=r"^the zip's 'c\.zip' holds \['data\.csv', 'x'\], not 1 member$"):
+            counted.rows(_zipped({"c.zip": _zipped({"data.csv": _CSV, "x": b""})}))
+        tall = _CSV + b"BETA,2.5,2026-11-16\n" * 500  # deflated, each zip holding it far smaller than it is
+        monkeypatch.setattr("flatread._stages._INFLATED_MAX", 1000)
+        with pytest.raises(ReadError, match=rf"^the zip's 'b\.zip/c\.zip/data\.csv' inflates to {len(tall)} bytes"):
+            self._READER.rows(_three_deep(_zipped({"data.csv": tall})))
+
+    def test_a_bare_zip_reads_the_file_its_source_opens_zipped_or_not(self) -> None:
+        reader = fr.Reader(_Price, fr.Csv(), source=fr.Zip("data.csv", bare=True, source=fr.Zip("inner.zip")))
+        rows = [_Price("ACME", 1.5, dt.date(2026, 11, 16))]
+        assert reader.rows(_zipped({"inner.zip": _zipped({"data.csv": _CSV})})) == rows
+        assert reader.rows(_zipped({"inner.zip": _CSV})) == rows
+        with pytest.raises(CorruptArchiveError, match=r"^the zip's 'inner\.zip' is a zip that will not open: "):
+            reader.rows(_zipped({"inner.zip": _zipped({"data.csv": _CSV})[:40]}))
+
+    @pytest.mark.parametrize(
+        ("build", "words"),
+        [
+            (
+                lambda: fr.Zip("data.csv", source=fr.Zip(re.compile(r".*\.zip"), every=True)),
+                r"^a Zip opens one zip, and a source read part by part opens several$",
+            ),
+            (
+                lambda: fr.Zip(re.compile(r".*\.csv"), every=True, source=fr.Zip("inner.zip")),
+                r"^a zip read member by member is the body: every takes no source$",
+            ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Csv()),  # ty: ignore[invalid-argument-type] (no source, refused)
+                r"^Csv\(.*\) is no source: it has no open\(\)$",
+            ),
+        ],
+        ids=["a source read in parts", "every", "no source"],
+    )
+    def test_a_source_no_one_zip_is_opened_from_is_refused_when_built(
+        self, build: typing.Callable[[], object], words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            build()
+
+
 _ROOT = b"<message:MessageGroup " + sdmx.M + b" " + sdmx.X + b">"
 _SERIES = b'<k:Series SERIES_NAME="S1">' + _obs() + b"</k:Series>"
 

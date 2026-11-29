@@ -58,6 +58,7 @@ from flatread._zip import (
     _shown,
     _Streamed,
     _unzipped,
+    _whose,
 )
 from flatread.errors import (
     ControlTotalError,
@@ -190,15 +191,31 @@ class Zip:
     fields it states, and ``each(body)`` yielding each part's match (its name the matched string) and a context manager
     opening its stream, in order. *every* with *bare*, or with a *member* that is no pattern, raises ``LayoutError``
     when built.
+
+    With *source*, the zip is the file *source* opens of the body, read whole, as :class:`Transcoded` reads its
+    source's: a zip in a zip, ``Zip("data.csv", source=Zip("inner.zip"))``, nested as deep as the zips are. The
+    member's name noted on the read is then its path through the zips holding it (``inner.zip/data.csv``), and an error
+    about a zip held in another names it so (``the zip's 'inner.zip' holds 0 members named 'data.csv'``). A source read
+    part by part (``every``), or *every* with a *source*, raises ``LayoutError`` when built: the zip opened is one, and
+    its parts are the body's own members.
     """
 
     member: str | re.Pattern[str] = dataclasses.field(kw_only=False)
     bare: bool = False
     members: int | None = None
     every: bool = False
+    source: Source | None = None
 
     def __post_init__(self) -> None:
         _check_member(self.member, "Zip")
+        if self.source is not None:
+            _check_stage(self.source, "open", "source", Source)
+        if getattr(self.source, "every", False):
+            msg = "a Zip opens one zip, and a source read part by part opens several"
+            raise LayoutError(msg)
+        if self.every and self.source is not None:
+            msg = "a zip read member by member is the body: every takes no source"
+            raise LayoutError(msg)
         if self.members is not None and self.members < 1:
             msg = f"a zip holding its member holds one member or more, not {self.members}"
             raise LayoutError(msg)
@@ -216,21 +233,27 @@ class Zip:
 
     @contextlib.contextmanager
     def open(self, body: bytes, read: ReadContext) -> Generator[Stream]:
-        """Open the member, streaming; with *bare*, the body itself where it holds none."""
-        if self.bare and not self._zipped(body):
+        """Open the member, streaming; with *bare*, the body itself where it holds none; with *source*, its file's."""
+        zipped = None  # the zip's own name, where it is a member of another: each error names it so
+        if self.source is not None:
+            with self.source.open(body, read) as stream:
+                body = stream.read()
+            zipped = read.member
+        if self.bare and not self._zipped(body, zipped):
             yield io.BytesIO(body)
             return
-        with _unzipped(body, self.members) as archive:
+        with _unzipped(body, self.members, zipped) as archive:
             names = _files(archive)
             found = [name for name in names if _is(self.member, name)]
             if len(found) != 1:
-                msg = f"the zip holds {len(found)} members {_shown(self.member)}, not one: {names[:5]!r}"
+                msg = f"{_whose(zipped)} holds {len(found)} members {_shown(self.member)}, not one: {names[:5]!r}"
                 raise UnknownLayoutError(msg)
+            path = found[0] if zipped is None else f"{zipped}/{found[0]}"
             if (size := archive.getinfo(found[0]).file_size) > _INFLATED_MAX:
-                msg = f"the zip's {found[0]!r} inflates to {size} bytes, over {_INFLATED_MAX}"
+                msg = f"the zip's {path!r} inflates to {size} bytes, over {_INFLATED_MAX}"
                 raise ReadError(msg)
-            with _inflating(archive, found[0]) as stream:
-                read.member = found[0]
+            with _inflating(archive, found[0], path) as stream:
+                read.member = path
                 yield stream
 
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream]]]:
@@ -246,12 +269,13 @@ class Zip:
                 msg = f"the zip's members inflate to {size} bytes in all, over {_INFLATED_MAX}"
                 raise ReadError(msg)
             for match in matched:
-                yield match, _inflating(archive, match.string)
+                yield match, _inflating(archive, match.string, match.string)
 
-    def _zipped(self, body: bytes) -> bool:
+    def _zipped(self, body: bytes, zipped: str | None) -> bool:
         """Return whether *body* is a zip holding the member *member* names.
 
-        A body opening with a zip's first record that zipfile cannot open was cut or damaged: it raises, as a zip.
+        A body opening with a zip's first record that zipfile cannot open was cut or damaged: it raises, as a zip, named
+        *zipped* where it is a member of another zip.
         """
         try:
             with zipfile.ZipFile(io.BytesIO(body)) as archive:
@@ -259,23 +283,26 @@ class Zip:
         except zipfile.BadZipFile as e:
             if not body.startswith(_LOCAL_SIGNATURE):
                 return False
-            msg = f"the body is a zip that will not open: {e}"
+            msg = f"{_whose(zipped, 'the body')} is a zip that will not open: {e}"
             raise CorruptArchiveError(msg) from e
         except _UNZIP_ERRORS as e:
-            msg = f"the body is a zip that will not open: {e}"
+            msg = f"{_whose(zipped, 'the body')} is a zip that will not open: {e}"
             raise CorruptArchiveError(msg) from e
 
 
 @contextlib.contextmanager
-def _inflating(archive: zipfile.ZipFile, name: str) -> Generator[Stream]:
-    """Open the zip's member *name*, its reads raising ``ReadError`` as it inflates (a cut stream, a CRC that fails)."""
+def _inflating(archive: zipfile.ZipFile, name: str, path: str) -> Generator[Stream]:
+    """Open the zip's member *name*, its reads raising ``ReadError`` as it inflates (a cut stream, a CRC that fails).
+
+    Each error names the member by *path*: its name, or its path through the zips holding it.
+    """
     try:
         member = archive.open(name)
     except _UNZIP_ERRORS as e:  # a damaged header, an encrypted member, a method zipfile lacks
-        msg = f"the zip's {name!r} will not inflate: {e}"
+        msg = f"the zip's {path!r} will not inflate: {e}"
         raise CorruptArchiveError(msg) from e
     with member:
-        yield _Inflating(name, member)
+        yield _Inflating(path, member)
 
 
 def stream_zip(

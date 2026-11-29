@@ -1575,7 +1575,7 @@ File_No,CIK,Registrant_Name,Address_1,Address_2,City,State,Zip_Code,Filing Date,
 
 [`zipped_file.txt`](zipped_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="GiftTravel", record="Travel"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Zip`](../../src/flatread/_stages.py)).
 
-A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`. A `str` names a member by its whole name exactly (`fr.Zip("2018Travel.xml")`), as `Sheet(sheet=...)` names a sheet.
+A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`. A `str` names a member by its whole name exactly (`fr.Zip("2018Travel.xml")`), as `Sheet(sheet=...)` names a sheet. A zip held in a zip is opened by a `source=` first, as `Transcoded`'s is: `fr.Zip("2018Travel.xml", source=fr.Zip("2018.zip"))`.
 
 Its twins: [`Zip(every=True)`](#zipeverytrue) reads every member the pattern matches, in name order, as one table; [`Zip(bare=True)`](#zipbaretrue) reads a body with no matching member whole.
 
