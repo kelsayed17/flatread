@@ -82,7 +82,7 @@ def test_polars_fullmatches_a_line_where_python_does_groups_and_all(pattern: str
         re.compile(r"\0"),
         re.compile(r"\N{EM DASH}"),
         re.compile(r"[\0]"),
-        re.compile(r"[a-\177]"),
+        re.compile(r"[\x00-\177]"),  # a range whose high end is an octal escape
         re.compile("(?P<a·b>x)"),  # a name polars' engine refuses
         re.compile("(?:a{1000}){1000}"),  # past its size
     ],
