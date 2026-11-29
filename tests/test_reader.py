@@ -499,15 +499,21 @@ def test_a_msgspec_meta_is_honored_naming_the_row_by_its_line(row: str, words: s
         reader.frame(f"symbol,close\nACME,1\n{row}\n".encode())
 
 
-def test_a_msgspec_pattern_polars_cannot_compile_is_refused_when_built() -> None:
-    class Lookahead(msgspec.Struct, frozen=True):
-        symbol: Annotated[str, msgspec.Meta(pattern=r"^(?!TEST)[A-Z]+$")]
+def test_a_msgspec_pattern_is_searched_as_msgspec_searches_it() -> None:
+    class Coded(msgspec.Struct, frozen=True):
+        symbol: Annotated[str, msgspec.Meta(pattern=r"^(?!TEST)[A-Z]+$")]  # a look-ahead
+        braced: Annotated[str, msgspec.Meta(pattern=r"^x{1, 2}$")]  # Python's literal text, and a repeat to polars'
+        ended: Annotated[str, msgspec.Meta(pattern=r"a+\Z")]  # Python's end, which polars writes \z
 
-    assert msgspec.json.decode(b'{"symbol": "ACME"}', type=Lookahead) == Lookahead("ACME")  # Python's re takes it
-    with pytest.raises(
-        LayoutError, match=r"^the field 'symbol''s pattern '\^\(\?!TEST\)\[A-Z\]\+\$' is no regex polars"
-    ):
-        fr.Reader(Lookahead, fr.Csv())
+    reader = fr.Reader(Coded, fr.Csv(separator="|"))
+    assert reader.rows(b"symbol|braced|ended\nACME|x{1, 2}|baa\n") == [Coded("ACME", "x{1, 2}", "baa")]
+    assert msgspec.convert({"symbol": "ACME", "braced": "x{1, 2}", "ended": "baa"}, type=Coded)
+    for row, label in [("TESTX|x{1, 2}|a", "symbol"), ("ACME|xx|a", "braced"), ("ACME|x{1, 2}|ab", "ended")]:
+        with pytest.raises(msgspec.ValidationError):  # msgspec refuses each, as the reader does
+            msgspec.convert(dict(zip(["symbol", "braced", "ended"], row.split("|"), strict=True)), type=Coded)
+        with pytest.raises(ReadError, match=r"is not a match for .*: row 2$") as caught:
+            reader.rows(f"symbol|braced|ended\n{row}\n".encode())
+        assert caught.value.label == label
 
 
 class _Coded(msgspec.Struct, frozen=True, gc=False):

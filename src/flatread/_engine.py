@@ -12,6 +12,7 @@ a sheet's number never becomes text without a word.
 import datetime as dt
 import inspect
 import math
+import re
 import types
 import typing
 from collections.abc import Collection, Mapping, Sequence
@@ -39,6 +40,7 @@ from flatread._columns import (
     _reads_natively,
     _refused,
     _scalar_type,
+    _search_all,
     _second,
     _stored_moments,
     _temporal,
@@ -648,16 +650,16 @@ def _check_metas(columns: Sequence[Column], metas: Mapping[str, Sequence[msgspec
 
     A key no read checks (``tz``), which msgspec's own validation holds the field to: a read checks the bounds of
     :data:`_BOUNDS` alone, and leaves the keys that document a field (its JSON schema's ``title``, ``description``,
-    ``examples``, ``extra_json_schema`` and ``extra``). A text's bound (a pattern, a length) on a field that is no text,
-    or a pattern polars' regex engine cannot compile: it checks the pattern on every read, in polars' (Rust) regex
-    dialect, not Python's, which has no look-around and whose ``$`` matches at the text's end alone.
+    ``examples``, ``extra_json_schema`` and ``extra``). A text's bound (a pattern, a length) on a field that is no text.
+    A read searches a pattern as msgspec does, with Python's ``re.search`` (in polars' engine where it reads the pattern
+    as Python's does), which compiled it when the ``Meta`` was made.
     """
     for name, held in metas.items():
         for meta in held:
             if unchecked := [key for key, _ in meta.__rich_repr__() if key not in _BOUNDS and key not in _DOCUMENTS]:
                 msg = (
                     f"the field {name!r}'s Meta sets {unchecked[0]}, which no read checks: a read checks ge, gt, le,"
-                    " lt, multiple_of, min_length, max_length and pattern, matched in polars' (Rust) regex dialect"
+                    " lt, multiple_of, min_length, max_length and pattern, searched as msgspec searches it"
                 )
                 raise LayoutError(msg)
     scalars = {column.field: column.scalar for column in columns}
@@ -667,13 +669,6 @@ def _check_metas(columns: Sequence[Column], metas: Mapping[str, Sequence[msgspec
         ):
             msg = f"the field {name!r} is no text, so its Meta takes no {bound}: msgspec reads it of a text alone"
             raise LayoutError(msg)
-        for pattern in (meta.pattern for meta in held if meta.pattern is not None):
-            try:
-                pl.Series([""]).str.contains(pattern)
-            except pl.exceptions.PolarsError as e:
-                reason = str(e).partition("\nThis error occurred")[0]
-                msg = f"the field {name!r}'s pattern {pattern!r} is no regex polars compiles: {reason}"
-                raise LayoutError(msg) from e
 
 
 def _check_words(fields: Sequence[msgspec.structs.FieldInfo], null_values: Collection[str]) -> None:
@@ -807,7 +802,7 @@ _BOUNDS: typing.Final[dict[str, tuple[typing.Callable[[pl.Series, typing.Any], p
     "multiple_of": (lambda value, bound: value % bound == 0, "a multiple of"),
     "min_length": (lambda value, bound: value.str.len_chars() >= bound, "at least this long:"),
     "max_length": (lambda value, bound: value.str.len_chars() <= bound, "at most this long:"),
-    "pattern": (lambda value, bound: value.str.contains(str(bound)), "a match for"),
+    "pattern": (lambda value, bound: _search_all(re.compile(bound), value), "a match for"),
 }
 
 

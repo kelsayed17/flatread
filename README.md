@@ -65,8 +65,8 @@ float that holds NaN and the infinities, in the file's own words where it names 
 field whose cells may be stored as text), `Carried` (a group's label written on its first row alone, each empty cell
 below taking it), `Numbered` (a field no cell holds: each row's number in the file, or its place in the table),
 `Spilled` (an unquoted file's text field that may hold its separator) and `Annotation` (an SDMX series' field read
-from its annotation of a type). A text field's pattern is msgspec's own `Meta(pattern=...)`, which every read checks
-in polars' (Rust) regex dialect, not Python's; a `Meta` key no read checks (`tz`) raises `LayoutError`.
+from its annotation of a type). A text field's pattern is msgspec's own `Meta(pattern=...)`, which every read searches
+for as msgspec does, with Python's `re`; a `Meta` key no read checks (`tz`) raises `LayoutError`.
 A field that admits `None` may be empty, and a field with a default takes it where its cell is empty; any other empty
 cell raises. A `Literal` field holds one of its values, typed as they are.
 
@@ -150,7 +150,7 @@ Every error a read raises is one of two kinds, both `ValueError`s:
 
   A cell that is not its type, or a body past a bound (below), is a plain `ReadError`.
 - `flatread.errors.LayoutError`: the reader is declared wrong (a text file's time field with no `Format`, spans that
-  overlap, a marker on a field it cannot mark, a setting a stage does not take, a pattern polars cannot compile, stages
+  overlap, a marker on a field it cannot mark, a setting a stage does not take, a pattern of bytes, stages
   that cannot read together). It is raised when the reader is built; only a few show at the first read (a records
   stage of one's own naming a field the struct lacks). A stage's misspelled setting is a `TypeError` at its call.
 

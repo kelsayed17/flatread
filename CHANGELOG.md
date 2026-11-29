@@ -89,7 +89,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`, or a `Derived` whose inner reader reads one), which
   read the UTF-8 it was handed as mojibake (`CafÃ©`), or a sheet as a corrupt archive.
 - A msgspec `Meta` key no read checks (`Meta(tz=True)`), which was dropped: a read checks `ge`, `gt`, `le`, `lt`,
-  `multiple_of`, `min_length`, `max_length` and `pattern`, a pattern in polars' (Rust) regex dialect, not Python's. A
+  `multiple_of`, `min_length`, `max_length` and `pattern`, a pattern searched as msgspec searches it. A
   key that documents a field (`title`, `description`, `examples`, `extra_json_schema`, `extra`) is taken.
 - A stage its struct or its format cannot read, which was refused at the first read: `Long(beside=...)` naming no
   record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key=...)` naming no field or the
@@ -194,6 +194,16 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   (`re.compile(r'"STUB_1",')` is `re.compile(r'"STUB_1",.*')`). polars' engine finds those rows in one pass, where
   Python's matched each row in turn, and Python's still reads a pattern polars' might read otherwise (a flag, a
   look-around): 200,000 rows read in 11 ms, as `Header` reads them in 10, where they took 32 ms.
+- **A pattern means what Python's `re` means wherever a read matches it.** `Keyed(cell=..., key_cell=...)`,
+  `Observations(number=...)` and msgspec's `Meta(pattern=...)` were read by polars' regex engine as written, so
+  `[[a]]`, `\<` and `x{1, 2}` read otherwise than Python reads them, `\s` held no U+001C to U+001F, and a look-around
+  or a flag raised `LayoutError` when the reader was built. Each now reads as Python's `re` reads it: `Keyed` finds
+  what `finditer` finds, `Observations` fullmatches, and a `Meta` pattern is searched as msgspec searches it, so a
+  read refuses what msgspec's own validation refuses (`Meta(pattern=r"^x{1, 2}$")` takes `x{1, 2}` and refuses `xx`,
+  where a read took `xx` and refused `x{1, 2}`). polars' engine still reads each at once where it reads the pattern as
+  Python's does, and Python's reads the rest one by one: a look-around, a flag, a `\d`, `\w` or `\b` beside text that
+  is not ASCII, and a `Keyed` cell that may match no text. 200,000 cells held to two `Meta` patterns read in 12 ms,
+  where they took 15 ms.
 - **`Found` vouches for no table of no rows**: a header alone raises `EmptyBodyError`, as under every other finder
   that reads a header, unless the reader takes a table of none (`Reader(empty=True)`), where `Found` alone took it.
 - **`Long(needs_rows=...)` is gone**: the reader's `empty` judges the table its finder found, before a shape reshapes
@@ -591,11 +601,11 @@ the reader is built; `cells=None`, as `shape=None`, is none.
 `flatread.next` exports the field markers beside its stages (`Label`, `Format`, `AsWritten`, `Flag`, `Joined`, `Span`,
 `Cell`, `Link`, `NonFinite`, `NumberText`, `Carried`, `Numbered`), so one import builds a reader: `fr.Label("Date")`.
 They are the `flatread.fields` classes themselves, which 7.x keeps importing. `Shape` is not exported: a text field's
-pattern is msgspec's own `Meta(pattern=...)`, which every `flatread.next` read checks (a CSV's, a sheet's one-load
-read too). It is searched, as msgspec searches it, so `Shape(r"X")` is `Meta(pattern=r"^(?:X)$")`, and read by
-polars' regex engine, which has no look-around and whose `$` is the cell's very end: a pattern polars cannot compile
-raises `LayoutError` when the reader is built, where it raised polars' `ComputeError` on every read. `next` still reads
-a `Shape` on a struct 7.x shares. A cell a pattern refuses is now "not a match for '...'", not "not matching '...'".
+pattern is msgspec's own `Meta(pattern=...)`, which every `flatread.next` read checks (a CSV's, a sheet's one-load read
+too). It is searched, as msgspec searches it, so `Shape(r"X")` is `Meta(pattern=r"^(?:X)$")`, and read as Python's `re`
+reads it, as msgspec reads it, where 7.x's `Shape` was read by polars' engine, which raised its own `ComputeError` on
+every read of a pattern it cannot compile. `next` still reads a `Shape` on a struct 7.x shares. A cell a pattern refuses
+is now "not a match for '...'", not "not matching '...'".
 
 `flatread.next`'s `Sheet` read a header below the sheet's first row, `Header(header_row=n)`, through its one-load
 read whenever the sheet's first row also wrote the struct's labels, so the rows above the header were read as data:

@@ -618,13 +618,8 @@ def test_a_field_no_column_reads_is_refused_when_built(annotation: object, messa
             Annotated[int, Label("x"), msgspec.Meta(pattern="[0-9]+")],
             r"^the field 'x' is no text, so its Meta takes no ",
         ),
-        (
-            Annotated[str, Label("x"), msgspec.Meta(pattern=r"(?<!x)a+")],
-            r"^the field 'x''s pattern '\(\?<!x\)a\+' is no",
-        ),
-        (Annotated[str, Label("x"), msgspec.Meta(pattern=r"a+\Z")], r"^the field 'x''s pattern 'a\+\\\\Z' is no regex"),
     ],
-    ids=["a flag on text", "a flag of one word", "a pattern on a number", "look-behind", "\\Z"],
+    ids=["a flag on text", "a flag of one word", "a pattern on a number"],
 )
 def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object, message: str) -> None:
     with pytest.raises(LayoutError, match=message):
@@ -1422,7 +1417,7 @@ def test_a_meta_key_no_read_checks_is_refused_when_built_and_one_that_documents_
     zoned = Annotated[dt.datetime, Label("x"), Format("%Y-%m-%d %H:%M", time_zone="UTC"), msgspec.Meta(tz=True)]
     message = (
         "the field 'x''s Meta sets tz, which no read checks: a read checks ge, gt, le, lt, multiple_of, min_length,"
-        " max_length and pattern, matched in polars' (Rust) regex dialect"
+        " max_length and pattern, searched as msgspec searches it"
     )
     with pytest.raises(LayoutError, match=_exactly(message)):
         _built(zoned)
