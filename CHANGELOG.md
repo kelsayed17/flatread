@@ -25,7 +25,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `File._blank_columns`, `File._unread` | `Headers(blank=...)`, `Headers(unread=...)` |
 | `PreambleCsv`, `PreambleSheet` | `Preamble()` |
 | `TitledCsv`, `TitledSheet` | `Titled([...])` |
-| `TrailerCsv` | `Trailer(pattern)` |
+| `TrailerCsv` | `Trailer(pattern)`, over the finder of the table above its trailer (`table=Header()` by default) |
 | `SectionedCsv` | `Sectioned(pattern, at=, count=)` |
 | `SpilledCsv` | the `Spilled` marker |
 | `Thousands`, `ThousandsCsv`; `PaddedCsv`, `PaddedSheet` | `cells=[Thousands()]`; `cells=[Padded()]` |
@@ -175,9 +175,10 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   field's do, `%q` included, where `date_format` restated the field's `Format` and read no quarter. A period its
   field refuses raises the engine's error, naming its cell and row; a status, a number or a no-value marker
   `Observations` refuses still names the observation.
-- **`Preamble`, `Trailer`, `Noted`, `Titled`, `Cut` and `Found` take `strip`**, as `Header` does: each header cell is
-  read stripped of its whitespace, where only `Header` took it (`Preamble(strip=True)` was a `TypeError`).
-  `Preamble` matches its label against the stripped first cell, and `Found` strips a cell before `heading` folds it.
+- **`Preamble`, `Noted`, `Titled`, `Cut` and `Found` take `strip`**, as `Header` does: each header cell is read
+  stripped of its whitespace, where only `Header` took it (`Preamble(strip=True)` was a `TypeError`). `Preamble`
+  matches its label against the stripped first cell, and `Found` strips a cell before `heading` folds it. A
+  `Trailer`'s header is its finder's to strip: `Trailer(pattern, table=Header(strip=True))`.
 - **The extension surface is declared.** Each protocol's docstring names the members beside its methods that the
   reader reads off a stage: a `TableFinder`'s `header`, `by_name`, `spills` and `check`; a `Parser`'s `exact`,
   `moments`, `text_numbers`, `decodes`, `links` and `check`, and `every`, `stated` and `each`, as a `Source`'s; a
@@ -199,6 +200,19 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   them, a `Noted` table ends at one), so the format's rule would never be read. `Sheet`'s docstring listed `Noted`
   among the finders that hold it. A format of one's own states its rule as `blank_rows`, which `Parser`'s docstring
   names.
+- **`Trailer(pattern, table=...)` hands the rows above its trailer to a table finder**, `Header()` by default, as
+  `Given`, `Beside` and `Sectioned` hand theirs on, where it read a header of its own: `Trailer(pattern,
+  header=Named(), strip=True)` is `Trailer(pattern, table=Header(header=Named(), strip=True))`. A table below titles
+  and closed by a trailer reads under `Trailer(pattern, table=Titled([...]))`, where no finder read one (`Titled`
+  raised `RaggedRowError` at the trailer), and one below a title row under `table=Header(header_row=2)`, where
+  `Trailer(header_row=2)` was a `TypeError`. The trailer states its groups beside its finder's fields, counts the rows
+  its finder finds and vouches for a table of no rows, as before; a body that is its trailer alone is a table of none
+  under `table=Headerless()`, as a `Headerless` table below a narrower grid (`skip=` past a one-cell line) now is,
+  where it raised a bare `ValueError`. The trailer is the last line holding text, and a blank line after it is as its
+  format's `blank_rows` says: `"refuse"` raises `ReadError`, naming it, and `"drop"` or `"keep"` reads the table,
+  where a body ending in one said it was cut, naming the blank line. A `Trailer` as its table (a `Report` reads
+  several lines of framing), or a field the trailer and its finder both state, raises `LayoutError` when the reader
+  is built.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

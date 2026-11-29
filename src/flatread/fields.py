@@ -120,8 +120,8 @@ class Spilled:
     one more for each the row is wider, are its text, joined back by the separator. A row as wide as the header, or
     narrower, reads as any row does, and a header that lacks the label raises ``UnknownLayoutError``. One field of a
     struct spills, a ``str`` a column holds, read by a ``Csv`` that quotes nothing (``quote=None``) under a finder that
-    cuts its table below a header line (``Header``, ``Preamble``, ``Titled``, ``Trailer``, ``Noted``, or a ``Given`` or
-    ``Sectioned`` over one); otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as
+    cuts its table below a header line (``Header``, ``Preamble``, ``Titled``, ``Noted``, or a ``Given``, ``Sectioned``
+    or ``Trailer`` over one); otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as
     :class:`AsWritten` is.
     """
 

@@ -406,7 +406,7 @@ class Csv:
 
     *blank_rows* is what a blank line inside the table is (one ``csv`` reads as no cells), as ``Sheet``'s is of an
     empty row, under every finder that reads a table's rows to its end (:class:`Header`, :class:`Preamble`,
-    :class:`Titled`, :class:`Trailer`, :class:`Headerless`, and :class:`Given` or :class:`Sectioned` over one):
+    :class:`Titled`, :class:`Headerless`, and :class:`Given`, :class:`Sectioned` or :class:`Trailer` over one):
     ``"refuse"``, raised, naming its line; ``"drop"``, no row; ``"keep"``, a row of no values. A :class:`Report`
     reads its lines by it. A :class:`Noted` table ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, so
     each refuses another rule than ``"refuse"`` when the reader is built.
@@ -565,8 +565,8 @@ class Sheet:
     number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
     :class:`Titled` title matches. *blank_rows* is what an empty row inside the table is, under every finder that
-    reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Trailer`,
-    :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
+    reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Headerless`,
+    and :class:`Beside`, :class:`Given` or :class:`Trailer` over one): ``"refuse"``, raised;
     ``"drop"``, a gap no row stands for (Cboe's VXO archive, between two days); ``"keep"``, a row of no values (a table
     whose rows keep their places, CFTC's Swaps Report). Each row keeps its number,
     so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Noted` table ends at an empty
@@ -1546,48 +1546,91 @@ def _counted(match: re.Match[str], what: str) -> int:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Trailer:
-    """The file's last row is a trailer (a record count, a stamp), its text fullmatching *pattern*, not a row.
+    """The file's last line is a trailer (a record count, a stamp), its text fullmatching *pattern*, not a row.
 
-    A group ``count`` is the number of rows, checked; a group named for a field is that field's text on every row (an
-    error typing it names the trailer's line); an unnamed group states nothing (a later stage reads the match:
+    The grid is cut at the trailer, and *table* (:class:`Header` by default) finds the table in the rows above it, as
+    :class:`Given` and :class:`Sectioned` hand theirs on: ``Trailer(pattern, table=Titled([...]))`` reads a table
+    below titles, ``Trailer(pattern, table=Header(header=Named(), strip=True))`` one whose header a rule reads. A group
+    ``count`` is the number of rows *table* finds, checked; a group named for a field is that field's text on every row
+    (an error typing it names the trailer's line); an unnamed group states nothing (a later stage reads the match:
     ``read.matches["trailer"]``). The trailer is what a cut body lacks, so it vouches for a table of no rows; a body
-    that is its trailer alone lacks its header, and raises ``UnknownLayoutError``. With *strip*, each header cell is
-    read stripped of its whitespace, as :class:`Header` reads it.
+    that is its trailer alone holds no header above it, and raises ``UnknownLayoutError``, unless *table* finds a table
+    of no rows there (a :class:`Headerless` one). A blank line after the trailer is as its format's ``blank_rows``
+    says: ``"refuse"`` raises ``ReadError``, naming it; ``"drop"`` and ``"keep"`` read no row from it. A field both the
+    trailer's groups and *table* state, or a ``Trailer`` as *table* (a file has one last line: a :class:`Report` reads
+    several of framing), raises ``LayoutError`` when the reader is built.
     """
 
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
+    table: TableFinder = dataclasses.field(default_factory=Header)
     vouches: typing.ClassVar[bool] = True
-    spills: typing.ClassVar[bool] = True
-    header: HeaderRule | None = None
-    strip: bool = False
 
     def __post_init__(self) -> None:
-        _check_header_rule(self.header)
+        _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
 
     @property
     def stated(self) -> frozenset[str]:
-        """The fields the trailer's groups name."""
+        """The fields the trailer's groups name, and those the table's own finder states."""
+        return self._groups | self.table.stated
+
+    @property
+    def _groups(self) -> frozenset[str]:
+        """The fields the trailer's groups name: every named group but ``count``."""
         return frozenset(self.pattern.groupindex.keys() - {"count"})
 
+    @property
+    def header(self) -> HeaderRule | None:
+        """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
+        return getattr(self.table, "header", None)
+
+    @property
+    def by_name(self) -> bool:
+        """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
+        return bool(getattr(self.table, "by_name", False))
+
+    @property
+    def spills(self) -> bool:
+        """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
+        return bool(getattr(self.table, "spills", False))
+
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` for a Trailer as its table or a field both state, then hand its finder the check."""
+        if isinstance(self.table, Trailer):
+            msg = "a file has one trailer, its last line: a Trailer's table is no Trailer, and a Report reads framing"
+            raise LayoutError(msg)
+        if twice := sorted(self._groups & self.table.stated):
+            msg = f"the fields {twice} are stated by the trailer's groups and its table finder both"
+            raise LayoutError(msg)
+        _check_finder(self.table, columns, format)
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return the grid's table above its trailer, noting the trailer's match and what it states."""
-        last = grid.raw[-1] if grid.height else ""
-        if not grid.height or (match := self.pattern.fullmatch(last)) is None:
+        """Return the table its finder finds above the grid's trailer, noting the trailer's match and what it states."""
+        filled = (grid.raw != "").arg_true()  # the trailer is the last line holding text: blank lines may follow it
+        at = int(filled[-1]) if filled.len() else -1
+        last = grid.raw[at] if at >= 0 else ""
+        if at < 0 or (match := self.pattern.fullmatch(last)) is None:
             msg = f"the last line {last!r} is not the file's trailer: the body was cut"
             raise TruncatedFileError(msg)
-        row = int(grid.numbers[-1])
-        if grid.height == 1:
+        row = int(grid.numbers[at])
+        read.stated.update({field: match[field] for field in self._groups})
+        read.stated_rows.update(dict.fromkeys(self._groups, row))
+        above = grid.slice(0, at)
+        try:
+            table = self.table.find(above, read)
+        except ReadError as e:
+            if above.height:
+                raise
             msg = f"the body is its trailer {last!r} alone: no header stands above it"
-            raise UnknownLayoutError(msg, row=row)
+            raise UnknownLayoutError(msg, row=row) from e
+        # Noted once its finder has run: a Titled would check this count too, as a title's.
         read.matches["trailer"] = match
-        read.stated.update({field: match[field] for field in self.stated})
-        read.stated_rows.update(dict.fromkeys(self.stated, row))
-        table = _matched(
-            _header_table(grid.slice(0, -1), read, strip=self.strip, header_rule=self.header), self.header, read
-        )
         if "count" in self.pattern.groupindex and (counted := _counted(match, "trailer")) != table.cells.height:
             msg = f"the trailer counts {_count(counted, 'row')}, and the body holds {table.cells.height}"
             raise ControlTotalError(msg)
+        if at + 1 < grid.height and grid.blank_rows == "refuse":
+            blank = int(grid.numbers[at + 1])
+            msg = f"row {blank} is blank, after the trailer on row {row}: its format's blank_rows refuses one"
+            raise ReadError(msg, row=blank)
         return table
 
 
@@ -1703,7 +1746,10 @@ class Headerless:
         width = len(labels)
         if isinstance(grid, Lines):
             grid = _laid(grid, width, "the file's")
-            cells = grid.cells.select(grid.cells.columns[:width])
+            # A grid narrower than the table lays no line across it (no rows, or blank lines kept): its cells are none.
+            cells = grid.cells.select(grid.cells.columns[:width]).with_columns(
+                pl.lit(None, pl.String).alias(str(at)) for at in range(grid.cells.width, width)
+            )
             return Table(cells.rename(dict(zip(cells.columns, labels, strict=True))), grid.numbers)
         past = grid.text.columns[width:]
         if past and (held := grid.text.select(pl.any_horizontal(pl.col(past).is_not_null())).to_series()).any():

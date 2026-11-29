@@ -310,8 +310,8 @@ class TableFinder(typing.Protocol):
       format the finder could never read (a ``Found``'s key, a ``Noted`` table of dated rows); *columns* are those a
       read's ``read.columns`` holds, the fields its cells hold that no stage states.
 
-    A finder over another (``Given``, ``Beside``, ``Sectioned``) shows the reader its own finder's ``header``,
-    ``by_name`` and ``spills``, and hands ``check`` on: one of one's own that wraps another does so too.
+    A finder over another (``Given``, ``Beside``, ``Sectioned``, ``Trailer``) shows the reader its own finder's
+    ``header``, ``by_name`` and ``spills``, and hands ``check`` on: one of one's own that wraps another does so too.
     """
 
     @property

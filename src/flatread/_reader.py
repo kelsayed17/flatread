@@ -451,7 +451,7 @@ def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any
     The field is none of *stated*, the fields a stage states, which no line holds. A wide line's surplus cells are
     joined back by the separator, so the format is a ``Csv`` that quotes nothing, and by the header's place of the
     field's label, so the finder cuts the table below a header line and says it joins them (``spills``: ``Header``,
-    ``Preamble``, ``Titled``, ``Trailer``, ``Noted``, a ``Given`` or ``Sectioned`` over one), where any other refuses
+    ``Preamble``, ``Titled``, ``Noted``, a ``Given``, ``Sectioned`` or ``Trailer`` over one), where any other refuses
     the line, or reads no header.
     """
     from flatread._stages import Csv  # noqa: PLC0415 (built on this module)
@@ -469,7 +469,7 @@ def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any
     if not getattr(table, "spills", False):
         msg = (
             f"the field {spilled!r} is Spilled, which only a table below its header line reads (Header, Preamble,"
-            f" Titled, Trailer, Noted, or a Given or Sectioned over one), not {table!r}"
+            f" Titled, Noted, or a Given, Sectioned or Trailer over one), not {table!r}"
         )
         raise LayoutError(msg)
 

@@ -140,6 +140,126 @@ def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:
     )
 
 
+class TestATrailerOverATable:
+    """``Trailer(pattern, table=...)``: the file's last line its trailer, and a finder of the table above it."""
+
+    class Count(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+
+    _ROWS = re.compile(r"Rows: (?P<count>\d+)")
+
+    @pytest.mark.parametrize(
+        ("table", "body"),
+        [
+            (fr.Header(header_row=2), b"Report\nName,Count\na,1\nRows: 1\n"),
+            (fr.Titled([re.compile("Report")]), b"Report\nName,Count\na,1\nRows: 1\n"),
+            (fr.Preamble(), b"Report\n\nName,Count\na,1\nRows: 1\n"),
+            (fr.Header(header=fr.Named(), strip=True), b" Count , Name \n1,a\nRows: 1\n"),
+            (fr.Headerless(), b"a,1\nRows: 1\n"),
+            (fr.Noted(), b"Name,Count\na,1\nSource: x\nRows: 1\n"),
+            (fr.Cut(), b"Name,Count\n\na,1\nRows: 1\n"),
+            (fr.Found(key="name"), b"Report\nName,Count\n--\na,1\nRows: 1\n"),
+        ],
+        ids=["Header(header_row=2)", "Titled", "Preamble", "Named and stripped", "Headerless", "Noted", "Cut", "Found"],
+    )
+    def test_its_finder_reads_the_table_above_the_trailer_which_counts_its_rows(
+        self, table: fx.TableFinder, body: bytes
+    ) -> None:
+        reader = fr.Reader(self.Count, fr.Csv(), table=fr.Trailer(self._ROWS, table=table))
+        assert reader.rows(body) == [self.Count("a", 1)]
+        with pytest.raises(ControlTotalError, match=r"^the trailer counts 2 rows, and the body holds 1$"):
+            reader.rows(body.replace(b"Rows: 1", b"Rows: 2"))
+
+    def test_a_titled_table_closed_by_a_trailer_states_the_fields_of_both(self) -> None:
+        class Stamped(msgspec.Struct, frozen=True, gc=False):
+            symbol: str
+            on: Annotated[dt.date, Format("%Y%m%d")]
+            stamp: Annotated[dt.date, Format("%Y%m%d")]
+
+        titled = fr.Titled([re.compile(r"Prices as of (?P<on>\d{8})")])
+        trailer = fr.Trailer(re.compile(r"(?P<stamp>\d{8}) (?P<count>\d+)"), table=titled)
+        reader = fr.Reader(Stamped, fr.Csv(), table=trailer)
+        body = b"Prices as of 20261113\nsymbol\nACME\n20261116 1\n"
+        assert reader.rows(body) == [Stamped("ACME", dt.date(2026, 11, 13), dt.date(2026, 11, 16))]
+        assert sorted(fx.frame_and_context(reader, body)[1].matches) == ["title 0", "trailer"]
+        # The trailer's count is its own to check, never a title's.
+        with pytest.raises(ControlTotalError, match=r"^the trailer counts 2 rows, and the body holds 1$"):
+            reader.rows(b"Prices as of 20261113\nsymbol\nACME\n20261116 2\n")
+
+    def test_a_body_that_is_its_trailer_alone_holds_a_table_only_where_its_finder_reads_no_header(self) -> None:
+        for table in (fr.Header(), fr.Titled([re.compile("Report")]), fr.Preamble()):
+            reader = fr.Reader(self.Count, fr.Csv(), table=fr.Trailer(self._ROWS, table=table))
+            with pytest.raises(UnknownLayoutError, match=r"^the body is its trailer 'Rows: 0' alone: no header stands"):
+                reader.rows(b"Rows: 0\n")
+        headerless = fr.Reader(self.Count, fr.Csv(), table=fr.Trailer(self._ROWS, table=fr.Headerless()))
+        assert headerless.rows(b"Rows: 0\n") == []
+
+    def test_a_blank_line_after_the_trailer_is_as_its_format_s_blank_rows_says(self) -> None:
+        body = b"Name,Count\na,1\nRows: 1\n\n\n"
+        with pytest.raises(ReadError) as caught:
+            fr.Reader(self.Count, fr.Csv(), table=fr.Trailer(self._ROWS)).rows(body)
+        assert (type(caught.value), str(caught.value), caught.value.row) == (
+            ReadError,
+            "row 4 is blank, after the trailer on row 3: its format's blank_rows refuses one",
+            4,
+        )
+        for blank_rows in ("drop", "keep"):
+            reader = fr.Reader(self.Count, fr.Csv(blank_rows=blank_rows), table=fr.Trailer(self._ROWS))
+            assert reader.rows(body) == [self.Count("a", 1)]
+        cut = fr.Reader(self.Count, fr.Csv(blank_rows="drop"), table=fr.Trailer(self._ROWS))
+        with pytest.raises(
+            TruncatedFileError, match=r"^the last line 'a,1' is not the file's trailer: the body was cut$"
+        ):
+            cut.rows(b"Name,Count\na,1\n\n")  # named by its last line holding text
+
+    def test_it_shows_the_reader_its_finder_s_header_rule_and_how_it_reads_a_header(self) -> None:
+        class Filed(msgspec.Struct, frozen=True, gc=False):
+            file_number: Annotated[str, Label("file_number", alternatives=("file_no",))]
+            on: str
+
+        named = fr.Named()
+        trailer = fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Header(header=named))
+        assert (trailer.stated, trailer.vouches, trailer.header, trailer.by_name, trailer.spills) == (
+            frozenset({"on"}),
+            True,
+            named,
+            False,
+            True,
+        )
+        found = fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Found(key="file_number"))
+        assert (found.header, found.by_name, found.spills) == (None, True, False)
+        assert fr.Reader(Filed, fr.Csv(), table=found).rows(b"file_no\n001\nas of 2026\n") == [Filed("001", "2026")]
+        with pytest.raises(LayoutError, match=r"^the fields \['file_number'\] name Label alternatives"):
+            fr.Reader(Filed, fr.Csv(), table=fr.Trailer(re.compile(r"as of (?P<on>\S+)")))
+
+    class Dated(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        on: str
+
+    @pytest.mark.parametrize(
+        ("table", "words"),
+        [
+            (
+                fr.Trailer(_ROWS, table=fr.Trailer(re.compile("END"))),
+                r"^a file has one trailer, its last line: a Trailer's table is no Trailer, and a Report reads framing$",
+            ),
+            (
+                fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Titled([re.compile(r"(?P<on>\S+)")])),
+                r"^the fields \['on'\] are stated by the trailer's groups and its table finder both$",
+            ),
+            (fr.Trailer(_ROWS, table=fr.Found(key="nope")), r"^the key 'nope' is no field read from a column$"),
+            (fr.Given({"on": "x"}, table=fr.Trailer(_ROWS, table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
+        ],
+        ids=["a trailer", "a field stated twice", "its finder's own check", "under a finder that hands it on"],
+    )
+    def test_a_finder_it_cannot_sit_over_is_refused_when_the_reader_is_built(
+        self, table: fx.TableFinder, words: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=words):
+            fr.Reader(self.Dated, fr.Csv(), table=table)
+
+
 def test_one_titled_finder_serves_a_csv_and_a_sheet() -> None:
     titled = fr.Titled([re.compile(r"Prices as of (?P<stamp>\d{8})"), re.compile("")])
     csv = fr.Reader(_Stamped, fr.Csv(), table=titled)
@@ -1836,7 +1956,7 @@ class TestHeaderRules:
 
     def test_every_finder_takes_a_rule(self) -> None:
         rule = fr.Named()
-        trailer = fr.Trailer(re.compile(r"(?P<count>\d+) rows"), header=rule)
+        trailer = fr.Trailer(re.compile(r"(?P<count>\d+) rows"), table=fr.Header(header=rule))
         titled = fr.Titled([re.compile("Report")], header=rule)
         for table, body in [
             (fr.Preamble(label="N", header=rule), b"Title\nN,Name\n1,a\n"),
@@ -1850,9 +1970,9 @@ class TestHeaderRules:
             name: Annotated[str, Label("Name")]
             on: str
 
-        table = fr.Trailer(re.compile(r"as of (?P<on>\S+)"), header=fr.Headers())
+        table = fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Header(header=fr.Headers()))
         assert fr.Reader(Stamped, fr.Csv(), table=table).rows(b"Name\na\nas of 2026\n") == [Stamped("a", "2026")]
-        named = fr.Trailer(re.compile(r"as of (?P<on>\S+)"), header=fr.Named())
+        named = fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Header(header=fr.Named()))
         with pytest.raises(UnknownLayoutError, match=r"names \['on'\]"):
             fr.Reader(Stamped, fr.Csv(), table=named).rows(b"Name,on\na,x\nas of 2026\n")
 
@@ -5425,16 +5545,15 @@ class TestAStrippedHeader:
         ("finder", "body"),
         [
             (fr.Preamble(strip=True), b"Report\n Name ,Count\na,1\n"),
-            (fr.Trailer(re.compile("END"), strip=True), b" Name ,Count\na,1\nEND\n"),
             (fr.Noted(strip=True), b" Name ,Count\na,1\nSource: x\n"),
             (fr.Titled([re.compile("Report")], strip=True), b"Report\n Name ,Count\na,1\n"),
             (fr.Cut(strip=True), b" Name ,Count\na,1\n"),
             (fr.Found(key="name", strip=True), b"Report\n Name ,Count\na,1\n"),
         ],
-        ids=["Preamble", "Trailer", "Noted", "Titled", "Cut", "Found"],
+        ids=["Preamble", "Noted", "Titled", "Cut", "Found"],
     )
     def test_every_finder_that_reads_a_header_row_strips_it(
-        self, finder: fr.Preamble | fr.Trailer | fr.Noted | fr.Titled | fr.Cut | fr.Found, body: bytes
+        self, finder: fr.Preamble | fr.Noted | fr.Titled | fr.Cut | fr.Found, body: bytes
     ) -> None:
         assert fr.Reader(self.Counted, fr.Csv(), table=finder).rows(body) == [self.Counted("a", 1)]
         with pytest.raises(UnknownLayoutError):  # the header as written, " Name ", is not the label
@@ -5460,6 +5579,14 @@ class TestAHeaderlessTableBelowRows:
         with pytest.raises(ReadError, match=r"row 3$") as caught:
             reader.rows(_SPANNED_HEADER + _SPANNED_ROWS.replace(b"ABCD     7", b"ABCD     x"))
         assert caught.value.row == 3
+
+    def test_a_grid_narrower_than_the_table_holds_no_row_of_it(self) -> None:
+        """A one-cell line skipped leaves a grid of one column, below a table of two: no rows, or a blank one kept."""
+        reader = fr.Reader(self.Ticker, fr.Csv(), table=fr.Headerless(skip=1), empty=True)
+        assert reader.rows(b"Codes\n") == []
+        kept = fr.Reader(self.Ticker, fr.Csv(blank_rows="keep"), table=fr.Headerless(skip=1), empty=True)
+        with pytest.raises(ReadError, match=r"^the \['code'\] columns have an empty cell, .*: row 2$"):  # no values
+            kept.rows(b"Codes\n\n")
 
     def test_a_count_below_none_is_refused_when_built(self) -> None:
         with pytest.raises(LayoutError, match=r"^a headerless table skips no rows or some above it, not -1$"):
@@ -5830,6 +5957,10 @@ class TestASpilledField:
             ({"table": fr.Cut()}, r"only a table below its header line reads .*, not Cut\("),
             ({"table": fr.Found(key="id")}, r"only a table below its header line reads .*, not Found\("),
             (
+                {"table": fr.Trailer(re.compile("END"), table=fr.Headerless())},
+                r"only a table below its header line reads .*, not Trailer\(",
+            ),
+            (
                 {"table": fr.Given({}, table=fr.Headerless())},
                 r"only a table below its header line reads .*, not Given\(",
             ),
@@ -5847,6 +5978,7 @@ class TestASpilledField:
             "Headerless",
             "Cut",
             "Found",
+            "Trailer over Headerless",
             "Given over Headerless",
             "Sectioned over Cut",
         ],
