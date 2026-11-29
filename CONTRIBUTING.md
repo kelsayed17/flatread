@@ -27,7 +27,9 @@ CI also runs the tests at the lowest declared dependency versions, imports each 
 installed, and audits the dependencies and the workflows.
 
 - **Strictness is the point.** A change must not make a reader return a value the file does not hold: no silent
-  `None`, no padded short row, no rounded digit. A file a reader cannot read exactly is an error that names where.
+  `None`, no padded short row (but in an irregular grid that `Cut` reads, where a short row's missing cells are no
+  value), no rounded digit (but a float field's, which holds the float nearest its cell's number). A file a reader
+  cannot read exactly is an error that names where.
 - **Fix the cause of a lint or type finding** rather than suppressing it.
 - **A new branch needs a test.** Coverage is held at the threshold in CI.
 
