@@ -55,7 +55,7 @@ reader once, at import, and share it: it holds no state between reads. A row num
 its line in a text file (the header is line 1), its row in a sheet.
 
 **The markers** go in each field's `Annotated`. `flatread` exports them beside the stages, so one import builds a
-reader: `Label` (the header's text, and other words a header writes it in), `Format` (a date or time's `strptime`
+reader: `Label` (the header's text, and other words a header writes it in), `Format` (a date or time's chrono
 format, its zone, its alternatives; `%q` writes a quarter), `Flag` (a boolean's words), `AsWritten` (every cell its
 text exactly as written, a sheet's number too), `Joined` (a date written across two columns), `Span` (a fixed-width
 column's place), `Cell` (a sheet cell stating a field for every row), `Link` (an HTML cell's `href`), `NonFinite` (a

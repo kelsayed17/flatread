@@ -95,10 +95,13 @@ class Lines:
 
     *cells* is a String frame, its columns ``0``, ``1``, ... and a row narrower than the widest padded with nulls;
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
-    *numbers* each row's number in the file, which an error names it by. A blank line is a row of one empty cell.
+    *numbers* each row's number in the file, which an error names it by. A blank line is a row of one empty cell and
+    no raw text; *blank_rows* is what one inside a table is, as :class:`Cells`' says of an empty row
+    (``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of no values.
     *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
     otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field: a finder
-    of one's own that builds a grid of its lines keeps its format's (``dataclasses.replace(grid, ...)``).
+    of one's own that builds a grid of its lines keeps its format's, and its *blank_rows*
+    (``dataclasses.replace(grid, ...)``).
     """
 
     cells: pl.DataFrame
@@ -106,6 +109,7 @@ class Lines:
     raw: pl.Series
     numbers: pl.Series
     separator: str | None = None
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
     @property
     def height(self) -> int:
@@ -206,10 +210,11 @@ class ReadContext:
     """What one read of one body has learned so far, for the stages after the one that learned it.
 
     A reader makes one per read, so a stage never keeps a read's state on itself and one reader serves every thread.
-    *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field; *cells* the
-    stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind kept, typed as a cell
-    of its column would be. *matches* holds the regex matches a stage found (``matches["trailer"]``); *member* the name
-    of the zip member opened, if one was.
+    *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field, and
+    *stated_rows* the row each was read from where a row of the file states it (a trailer's, a title's), which an error
+    typing it names; *cells* the stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone,
+    its kind kept, typed as a cell of its column would be. *matches* holds the regex matches a stage found
+    (``matches["trailer"]``); *member* the name of the zip member opened, if one was.
     *columns* are the row struct's columns its cells hold, by field, and *row* the struct: a format with no header (a
     document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell,
     nor does one a stage states for every row as the reader was built to (a finder's groups, a given value, a part's
@@ -223,6 +228,7 @@ class ReadContext:
 
     body: bytes
     stated: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    stated_rows: dict[str, int] = dataclasses.field(default_factory=dict)
     cells: dict[str, Table] = dataclasses.field(default_factory=dict)
     matches: dict[str, re.Match[str]] = dataclasses.field(default_factory=dict)
     member: str | None = None

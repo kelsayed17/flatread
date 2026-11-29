@@ -107,12 +107,12 @@ def _leaf_records(root: etree._Element, tag: str, labels: Sequence[str]) -> list
         tags = [child.tag for child in record]
         if record.tag != tag or tags != labels or any(len(child) for child in record):
             msg = f"record {n} is <{record.tag}> of {tags!r}, not <{tag}> of leaf elements {labels!r}"
-            raise UnknownLayoutError(msg)
+            raise UnknownLayoutError(msg, row=n)
         if stray := next(
             (text for text in (record.text, record.tail, *(c.tail for c in record)) if not _blank(text)), None
         ):
             msg = f"record {n} holds the text {stray.strip()[:200]!r} beside its leaf elements"
-            raise UnknownLayoutError(msg)
+            raise UnknownLayoutError(msg, row=n)
         cells.append([child.text for child in record])
     return cells
 
@@ -164,14 +164,14 @@ def _found(found: object, label: str, n: int) -> str | None:
     if isinstance(found, list):
         if len(found) > 1:
             msg = f"record {n}'s {label!r} finds {len(found)} nodes, not one"
-            raise ReadError(msg)
+            raise ReadError(msg, row=n, label=label)
         node = found[0] if found else None
     if etree.iselement(node):
         if len(node):
             msg = f"record {n}'s {label!r} is <{node.tag}> holding elements, not text"
-            raise ReadError(msg)
+            raise ReadError(msg, row=n, label=label)
         return node.findtext(".")  # its own text, as the stubs type it ("" for none)
     if node is None or isinstance(node, str):
         return node
     msg = f"record {n}'s {label!r} finds {node!r}, which is no text"
-    raise ReadError(msg)
+    raise ReadError(msg, row=n, label=label)

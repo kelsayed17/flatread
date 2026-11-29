@@ -181,7 +181,7 @@ One sheet per year, each named `ngsstats YYYY (YYYY-YYYY)` (the last with a trai
 
 [`sheet_file-blankrows-drop.txt`](sheet_file-blankrows-drop.txt), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Sheet(sheet="Sheet1", blank_rows="drop"), table=fr.Header(header_row=3))` ([`Sheet`](../../src/flatread/_stages.py)).
 
-Row 3536, between 1999-12-31 and 2000-01-03, is empty: `"drop"` reads it as no row, where the default, `"refuse"`, raises. Unlike [`"keep"`](#sheetblank_rowskeep), no row stands for it: the dates around it are all the table holds. `header_row=3` drops the title above the header unread.
+Row 3536, between 1999-12-31 and 2000-01-03, is empty: `"drop"` reads it as no row, where the default, `"refuse"`, raises. Unlike [`"keep"`](#sheetblank_rowskeep), no row stands for it: the dates around it are all the table holds. `header_row=3` drops the title above the header unread. A CSV's blank line takes the same rule, `Csv(blank_rows=...)`.
 
 ```
 # sheet: Sheet1
@@ -1821,5 +1821,5 @@ Only the synthetic bodies in the tests reach these, so they have no excerpt:
 - `Header(strip=True)` (EIA files): no recorded header cell is padded.
 - `AsWritten()` on a text file's field (SEC files): every recorded index, log and roster reads the same without it.
 - `Report(blank_lines="read")` (SEC files): no recorded index has a blank line below its rule.
-- `Text(splitlines=True)` (SEC files): no recorded index is latin-1 or holds a form feed or vertical tab.
+- `Text(splitlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
 - `Long(needs_rows=True)` (EIA files): it refuses a cut file, which no recording is.

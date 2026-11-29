@@ -3,7 +3,10 @@
 ``split_csv`` against ``_reference``, how flatread split delimited text before the native core: ``csv.reader`` over
 the body's lines split at LF, a lone CR read as a cell's text through a stand-in character. The bodies are dense in what
 a tokenizer can get wrong (separators, quotes, CR, LF, a multi-byte separator), and the two must agree on every cell,
-width, raw line and line number, or refuse the same body with the same words at the same row.
+width, raw line and line number, or refuse the same body with the same words at the same row; a file whose lines close
+with a separator, against ``_closed_reference``, ``csv``'s rows closed. ``_lines``, polars' split of a body holding no
+NUL and the native split, with no separator, of one that holds one, against ``_by_lines``, how polars split a text
+file's lines before.
 
 ``type_plain`` against ``_polars_typed``, the engine's polars expressions before it: each column of text cells typed
 as a plain field, the same values, or refused alike.
@@ -37,8 +40,14 @@ if typing.TYPE_CHECKING:
 _LONE_CR = re.compile(r"\r(?!\n)")
 
 
-def _reference(text: str, separator: str, quote: str | None, *, strict: bool) -> tuple[object, ...]:
-    """Split *text* as flatread 0.5.0's ``Csv._whole(parse=False)`` did: cells, widths, raw text, line numbers."""
+def _split_by_csv(
+    text: str, separator: str, quote: str | None, *, strict: bool
+) -> tuple[list[list[str | None]], list[str], list[int], tuple[str, int, str] | None]:
+    """Split *text* as flatread 0.5.0's ``Csv._whole(parse=False)`` did: each row's cells, raw text and first line.
+
+    And ``csv``'s refusal after them, or ``None``: its words, the refused row's first line, and why (``cut`` or
+    ``misquoted``).
+    """
     lone = _LONE_CR.search(text) is not None
     stand_in = next(chr(c) for c in range(0xE000, 0xF900) if chr(c) not in text) if lone else ""
     split = (_LONE_CR.sub(stand_in, text) if lone else text).split("\n")
@@ -47,25 +56,58 @@ def _reference(text: str, separator: str, quote: str | None, *, strict: bool) ->
     reader = csv.reader(lines, delimiter=separator, quotechar=quote or '"', quoting=quoting, strict=strict)
     rows: list[list[str | None]] = []
     ends: list[int] = []
+    refusal = None
     try:
         for cells in reader:
             ends.append(reader.line_num)
             rows.append([(cell.replace(stand_in, "\r") if lone else cell) or None for cell in cells] or [None])
     except csv.Error as e:
-        return str(e), len(rows) + 1, "unexpected end of data" in str(e)
-    starts = [1, *(end + 1 for end in ends[:-1])]
+        why = "cut" if "unexpected end of data" in str(e) else "misquoted"
+        refusal = (str(e), ends[-1] + 1 if ends else 1, why)
+    starts = [1, *(end + 1 for end in ends)][: len(ends)]
     raw = ["".join(lines[start - 1 : end]).rstrip("\r\n") for start, end in zip(starts, ends, strict=True)]
     if lone:
         raw = [line.replace(stand_in, "\r") for line in raw]
+    return rows, raw, starts, refusal
+
+
+def _reference(text: str, separator: str, quote: str | None, *, strict: bool) -> tuple[object, ...]:
+    """Split *text* as :func:`_split_by_csv` does: cells, widths, raw text, line numbers; or ``csv``'s refusal."""
+    rows, raw, starts, refusal = _split_by_csv(text, separator, quote, strict=strict)
+    if refusal is not None:
+        return refusal
     return rows, [len(row) for row in rows], raw, starts
 
 
-def _native_split(text: str, separator: str, quote: str | None, *, strict: bool) -> tuple[object, ...]:
+def _closed_reference(
+    text: str, separator: str, quote: str | None, *, strict: bool, closing: str
+) -> tuple[object, ...]:
+    """Split *text* as :func:`_reference` does, each row's line closed by its separator as *closing* says.
+
+    Where a row's line ends with the separator, past an empty last cell, that cell is no cell. Under ``"always"``
+    the first row whose line does not, or that a quoted cell spans lines of, is refused at its first line, unless
+    ``csv`` refuses a row before it.
+    """
+    rows, raw, starts, refusal = _split_by_csv(text, separator, quote, strict=strict)
+    closed: list[list[str | None]] = []
+    for row, line, start in zip(rows, raw, starts, strict=True):
+        closes = len(row) > 1 and row[-1] is None and line.endswith(separator)
+        if closing == "always" and (not closes or "\n" in line):
+            return "does not end with its closing separator", start, "unclosed"
+        closed.append(row[:-1] if closes else row)
+    if refusal is not None:
+        return refusal
+    return closed, [len(row) for row in closed], raw, starts
+
+
+def _native_split(
+    text: str, separator: str, quote: str | None, *, strict: bool, closing: str | None = None
+) -> tuple[object, ...]:
     try:
-        table = pl.DataFrame(_native.split_csv(text.encode(), separator, quote, strict))
+        table = pl.DataFrame(_native.split_csv(text.encode(), separator, quote, strict, closing))
     except _native.SplitError as e:
-        message, row, cut = e.args
-        return message, row, cut
+        message, row, why = e.args
+        return message, row, why
     widths = table["width"].to_list()
     cells = table.drop("width", "raw", "number")
     rows = [list(row[:width]) for row, width in zip(cells.iter_rows(), widths, strict=True)]
@@ -97,14 +139,58 @@ def test_split_csv_reads_as_csv_reads(body: tuple[str, str, str | None], strict:
     assert _native_split(text, separator, quote, strict=strict) == _reference(text, separator, quote, strict=strict)
 
 
+@_SETTINGS
+@given(_bodies(), st.booleans(), st.sampled_from(["always", "sometimes"]))
+@example(body=('A,B\n1,"x,\ny"\n2,z,\n', ",", '"'), strict=True, closing="sometimes")
+@example(body=('A,B,\n1,"x,\ny",\n', ",", '"'), strict=True, closing="always")
+@example(body=('A,B,\n1,"x",\r\n,\n\n', ",", '"'), strict=True, closing="always")
+@example(body=('A|B|\nx|"y"z|\n', "|", '"'), strict=True, closing="always")
+@example(body=('a,"b\nc"d,\n', ",", '"'), strict=False, closing="always")
+def test_split_csv_closes_each_row_as_its_line_closes(
+    body: tuple[str, str, str | None],
+    strict: bool,  # noqa: FBT001
+    closing: str,
+) -> None:
+    text, separator, quote = body
+    native = _native_split(text, separator, quote, strict=strict, closing=closing)
+    assert native == _closed_reference(text, separator, quote, strict=strict, closing=closing)
+
+
 def test_split_csv_refuses_a_separator_of_two_characters() -> None:
     with pytest.raises(ValueError, match="one character"):
         _native.split_csv(b"a", ",,", '"', True)  # noqa: FBT003
 
 
+def test_split_csv_refuses_a_closing_of_another_word() -> None:
+    with pytest.raises(ValueError, match=r"^a closing separator is always or sometimes, not never$"):
+        _native.split_csv(b"a", ",", '"', True, "never")  # noqa: FBT003
+
+
 def test_split_csv_refuses_a_body_not_utf8() -> None:
     with pytest.raises(UnicodeDecodeError, match="can't decode byte 0xff in position 0"):
         _native.split_csv(b"\xff", ",", '"', True)  # noqa: FBT003
+
+
+def _by_lines(text: str) -> list[str]:
+    """Split *text* as flatread 0.5.0's ``_lines`` did, by polars' CSV reader on a NUL, for text holding none.
+
+    At each LF, a byte order mark opening it off, and each line's CR before its LF off, as is a CR closing the text,
+    which polars read as its last line's end.
+    """
+    lines = text.removeprefix("\ufeff").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
+
+
+_LINES = st.lists(st.sampled_from(["a", " ", "\n", "\r\n", "\r", "é", "\x00", "\x0c", '"', ",", "\ufeff", "\x85"]))
+
+
+@_SETTINGS
+@given(_LINES.map("".join))
+@example(text="\ufeffa\x00b\r\n\x00\n\r")
+def test_lines_are_split_as_polars_split_them_a_nul_a_character_of_its_line(text: str) -> None:
+    assert _columns._lines(text.encode()).to_list() == _by_lines(text)
 
 
 def _polars_typed(
@@ -456,4 +542,5 @@ def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
     zoned = Format("%Y-%m-%d %H:%M", time_zone="America/New_York")
     assert not _columns._reads_natively(zoned, pl.Datetime("us", "America/New_York"))
     assert not _columns._reads_natively(Format("%j/%Y"), pl.Date())
+    assert not _columns._reads_natively(Format("%H:%M:%S.%f"), pl.Time())  # Python's %f, which polars reads as %6f
     assert _columns._reads_natively(Format("%m/%d/%Y", alternatives=("%Y-%m",)), pl.Date())

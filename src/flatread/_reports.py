@@ -15,7 +15,7 @@ from collections.abc import Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread._columns import _NUL, Column, _check_ending, _decoded, _lines, _polars_regex
+from flatread._columns import _NUL, Column, _check_ending, _count, _lines, _polars_regex
 from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
 from flatread.errors import (
     EmptyBodyError,
@@ -33,9 +33,10 @@ __all__ = ["Keyed", "Report", "Text"]
 class Text:
     r"""A file of text lines, each line one cell (its raw text too), numbered from 1.
 
-    Its lines are polars' (``\n`` and ``\r\n``, UTF-8 only, a byte-order mark off), or, with *splitlines*, those
-    ``str.splitlines`` breaks the text at (a form feed, ``\x0b`` and ``\r\r\n`` end a line too), UTF-8 or else
-    latin-1. *final_line_ending* is :class:`Csv`'s. An empty body, or one of whitespace alone, raises.
+    A line ends at ``\n`` or ``\r\n``, and with *splitlines* at a lone ``\r`` too; any other character is its line's
+    (a form feed, a NUL, U+2028), where ``str.splitlines`` would break at some. The body is UTF-8, a byte-order mark
+    off, or raises ``EncodingError``: a legacy encoding is :class:`Transcoded`'s to read. *final_line_ending* is
+    :class:`Csv`'s. An empty body, or one of whitespace alone, raises.
     """
 
     splitlines: bool = False
@@ -50,11 +51,9 @@ class Text:
             raise EmptyBodyError(msg)
         if self.final_line_ending is not None:
             _check_ending(body, final_line_ending=self.final_line_ending)
-        lines = (
-            pl.Series("raw", _decoded(body, ("utf-8", "latin-1")).splitlines(), pl.String)
-            if self.splitlines
-            else _lines(body).alias("raw")
-        )
+        lines = _lines(body).alias("raw")
+        if self.splitlines:
+            lines = lines.str.split("\r").explode()
         return Lines(
             cells=pl.DataFrame({"0": lines}),
             widths=pl.repeat(1, lines.len(), dtype=pl.Int64, eager=True).alias("width"),
@@ -272,7 +271,8 @@ class Keyed:
         if (wrong := (wanted != held).arg_true()).len():
             place = int(wrong[0])
             row = int(table.numbers[place])
-            msg = f"row {row} holds {held[place]} values, not {wanted[place]}: {width} for each key above it"
+            held_values = _count(int(held[place]), "value")
+            msg = f"row {row} holds {held_values}, not {wanted[place]}: {width} for each key above it"
             raise RaggedRowError(msg, row=row)
         values = first_cells
         found = found.with_columns(

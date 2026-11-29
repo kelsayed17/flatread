@@ -62,7 +62,7 @@ def test_a_csv_s_header_names_each_field_by_its_own_name_and_a_bare_date_is_iso_
     [
         (b"", EmptyBodyError),
         (b"symbol,close,day\nACME,1.5\n", RaggedRowError),
-        (b"symbol,close,day\nACME,1.5,2026-11-16\n\nBETA,2,2026-11-16\n", RaggedRowError),
+        (b"symbol,close,day\nACME,1.5,2026-11-16\n\nBETA,2,2026-11-16\n", ReadError),
         (b"symbol,close,day\nACME,x,2026-11-16\n", ReadError),
         (b"symbol,close,day\nACME,1.5,11/16/2026\n", ReadError),
         (b'symbol,close,day\n"ACME,1.5,2026-11-16\n', TruncatedFileError),
@@ -70,8 +70,9 @@ def test_a_csv_s_header_names_each_field_by_its_own_name_and_a_bare_date_is_iso_
     ],
 )
 def test_a_csv_that_is_not_its_table_raises(body: bytes, error: type[ReadError]) -> None:
-    with pytest.raises(error):
+    with pytest.raises(error) as caught:
         _PRICES.frame(body)
+    assert type(caught.value) is error
 
 
 @pytest.mark.parametrize("separator", ["", "||", "\n"])
@@ -103,6 +104,40 @@ def test_a_trailer_states_a_field_on_every_row_and_counts_them() -> None:
         reader.frame(b"symbol\nACME\n20261116|2\n")
     with pytest.raises(TruncatedFileError):
         reader.frame(b"symbol\nACME\nBETA\n")
+
+
+def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
+    trailer = fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
+    titled = fr.Titled([re.compile("Prices"), re.compile(r"as of (?P<stamp>\d+)")])
+    for reader, body, row in (
+        (fr.Reader(_Stamped, fr.Csv(separator="|"), table=trailer), b"symbol\nACME\nBETA\n20261340|2\n", 4),
+        (fr.Reader(_Stamped, fr.Csv(), table=titled), b"Prices\nas of 20261340\nsymbol\nACME\n", 2),
+        (
+            fr.Reader(_Stamped, fr.Sheet(), table=titled),
+            workbook({"S": [["Prices"], ["as of 20261340"], ["symbol"], ["ACME"]]}),
+            2,
+        ),
+    ):
+        with pytest.raises(ReadError) as caught:
+            reader.rows(body)
+        assert (str(caught.value), caught.value.row, caught.value.label) == (
+            f"the 'stamp' cell '20261340' is not a date written %Y%m%d: row {row}",
+            row,
+            "stamp",
+        )
+
+
+def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:
+    reader = fr.Reader(
+        _Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
+    )
+    with pytest.raises(ReadError) as caught:
+        reader.rows(b"20261116|0\n")
+    assert (type(caught.value), str(caught.value), caught.value.row) == (
+        UnknownLayoutError,
+        "the body is its trailer '20261116|0' alone: no header stands above it",
+        1,
+    )
 
 
 def test_one_titled_finder_serves_a_csv_and_a_sheet() -> None:
@@ -288,7 +323,7 @@ def test_titled_names_titles_and_counts_rows() -> None:
     assert reader.rows(b"1 rows\nsymbol,close,day\nACME,1,2026-11-16\n") == [_Price("ACME", 1.0, dt.date(2026, 11, 16))]
     with pytest.raises(ControlTotalError):
         reader.frame(b"2 rows\nsymbol,close,day\nACME,1,2026-11-16\n")
-    with pytest.raises(UnknownLayoutError, match="titles and a header"):
+    with pytest.raises(UnknownLayoutError, match=r"^the body has 1 row, not its 1 title and a header$"):
         reader.frame(b"1 rows\n")
 
 
@@ -529,6 +564,37 @@ def test_an_sdmx_observation_out_of_its_form_raises(body: bytes, words: str) -> 
         _SDMX.frame(body)
 
 
+class _Observed(msgspec.Struct, frozen=True, gc=False):
+    time_period: dt.date
+    obs_value: float | None
+    obs_status: str
+
+
+@pytest.mark.parametrize(
+    ("row", "message", "label"),
+    [
+        (b"2026-01-03,NaN,X", "has no status of its code list", "obs_status"),
+        (b"2026-1-3,NaN,M", "is not a day written %Y-%m-%d", "time_period"),
+        (b"2026-01-03,1e5,A", "is not a number", "obs_value"),
+        (b"2026-01-03,1,M", "is not the format's no-value marker", "obs_value"),
+    ],
+    ids=["status", "period", "number", "marker"],
+)
+def test_an_observation_out_of_its_form_names_its_body_row_and_column(row: bytes, message: str, label: str) -> None:
+    observations = fr.Observations(statuses=["A", "M"], absent=["NaN"], date_format="%Y-%m-%d")
+    reader = fr.Reader(_Observed, fr.Csv(), shape=observations)
+    body = b"time_period,obs_value,obs_status\n2026-01-02,1.5,A\n" + row + b"\n"
+    with pytest.raises(ReadError) as caught:
+        reader.rows(body)
+    period, value, status = row.decode().split(",")
+    observation = {"time_period": period, "obs_value": value, "obs_status": status}
+    assert (str(caught.value), caught.value.row, caught.value.label) == (
+        f"the observation {observation} in the body {message}: row 3",
+        3,
+        label,
+    )
+
+
 def test_a_derived_format_reads_another_reader_s_frame_and_its_context() -> None:
     inner = fr.Reader(_Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})")))
 
@@ -743,7 +809,7 @@ def test_a_table_beside_others_reads_its_own_columns_alone() -> None:
     assert titled.rows(workbook({"S": [["Weekly", None, None, None, "x"], *rows]})) == [
         _Erratum(dt.date(2026, 1, 2), "WCESTUS1", 1.5)
     ]
-    with pytest.raises(UnknownLayoutError, match="the body has 1 rows, and its header is row 2"):
+    with pytest.raises(UnknownLayoutError, match="the body has 1 row, and its header is row 2"):
         titled.frame(workbook({"S": [["Weekly", None, "x"]]}))
     with pytest.raises(UnknownLayoutError, match="the sheet has 3 columns, and the table's column 3"):
         placed.frame(workbook({"S": [["key", "week", "series"]]}))
@@ -1320,7 +1386,7 @@ class TestWhereAReadWentWrong:
 
     def test_an_empty_cell_names_its_row_and_label(self) -> None:
         with pytest.raises(ReadError) as caught:
-            fr.Reader(_WhereDay, fr.Csv()).rows(b"Day\n01/02/2026\n\n")
+            fr.Reader(_WhereDay, fr.Csv()).rows(b'Day\n01/02/2026\n""\n')
         assert (caught.value.row, caught.value.label) == (3, "Day")
 
     def test_a_ragged_row_names_its_row(self) -> None:
@@ -1335,6 +1401,124 @@ class TestWhereAReadWentWrong:
         with pytest.raises(ReadError) as caught:
             fr.Reader(_WhereDay, fr.Csv(), source=fr.Zip(re.compile(r".*\.csv"))).rows(out.getvalue())
         assert (caught.value.row, caught.value.label, caught.value.member) == (2, "Day", "days.csv")
+
+    class Count(msgspec.Struct, frozen=True, gc=False):
+        n: Annotated[int, Label("N")]
+
+    class Dotted(msgspec.Struct, frozen=True, gc=False):
+        n: Annotated[int, Label(".n")]
+
+    class Child(msgspec.Struct, frozen=True, gc=False):
+        n: Annotated[int, Label("n")]
+
+    _TWO_RUNS = b"<table><tr><th>N</th></tr><tr><td>1</td></tr><tr><td>1<sup>2</sup></td></tr></table>"
+
+    @pytest.mark.parametrize(
+        ("read", "body", "error", "row", "label"),
+        [
+            (
+                fr.Reader(Count, fr.Csv()).rows,
+                b'N\n"1\n2"\n"3"4\n',
+                ReadError("row 4: ',' expected after '\"'"),
+                4,
+                None,
+            ),
+            (
+                fr.Reader(Count, fr.Csv()).rows,
+                b'N\n"1\n2"\n"3\n',
+                TruncatedFileError("row 4: unexpected end of data"),
+                4,
+                None,
+            ),
+            (
+                fr.Reader(Count, fr.Html()).rows,
+                _TWO_RUNS,
+                ReadError("row 2: its 'N' cell holds the text runs ['1', '2'], not one"),
+                2,
+                "N",
+            ),
+            (
+                fr.Reader(Count, fr.Html(unread_cells="value"), table=fr.Header(header=fr.Headers(unread=["X"]))).rows,
+                b"<table><tr><th>N</th><th>X</th></tr><tr><td>1</td><td>1<b>2</b></td></tr></table>",
+                ReadError("row 1: its 'X' cell holds the text runs ['1', '2'], not one"),
+                1,
+                "X",
+            ),
+            (
+                fr.Reader(Count, fr.Html()).rows,
+                b"<table><tr><th>N</th></tr><tr><td>1</td><td>2</td></tr></table>",
+                RaggedRowError("row 1 of the table under header ['N'] has 2 cells: ['1', '2']"),
+                1,
+                None,
+            ),
+            (
+                fr.Reader(Dotted, fr.HtmlRecords(record="div")).rows,
+                b"<div><i class='n'>1</i></div><div><i class='n'>1</i><i class='n'>2</i></div>",
+                ReadError("record 2 holds 2 elements '.n' finds, not one"),
+                2,
+                ".n",
+            ),
+            (
+                fr.Reader(Dotted, fr.HtmlRecords(record="div")).rows,
+                b"<div><i class='n'>1<b>2</b></i></div>",
+                ReadError("record 1: its '.n' cell holds the text runs ['1', '2'], not one"),
+                1,
+                ".n",
+            ),
+            (
+                fr.Reader(Count, fr.HtmlRecords(record="div", heading="h2", heading_pattern=re.compile(r"\d{4}"))).rows,
+                b"<div><i>1</i></div>",
+                ReadError("record 1 sits under no heading matching '\\\\d{4}'"),
+                1,
+                None,
+            ),
+            (
+                fr.Reader(Count, fr.Xml(root="t", record="r")).rows,
+                b"<t><r><N>1</N></r><r><M>2</M></r></t>",
+                UnknownLayoutError("record 2 is <r> of ['M'], not <r> of leaf elements ['N']"),
+                2,
+                None,
+            ),
+            (
+                fr.Reader(Count, fr.Xml(root="t", record="r")).rows,
+                b"<t><r><N>1</N>junk</r></t>",
+                UnknownLayoutError("record 1 holds the text 'junk' beside its leaf elements"),
+                1,
+                None,
+            ),
+            (
+                fr.Reader(Child, fr.XmlRecords(root="t", record="r")).rows,
+                b"<t><r><n>1</n><n>2</n></r></t>",
+                ReadError("record 1's 'n' finds 2 nodes, not one"),
+                1,
+                "n",
+            ),
+        ],
+        ids=[
+            "csv misquoted",
+            "csv cut",
+            "html runs",
+            "html unread runs",
+            "html ragged",
+            "records elements",
+            "records runs",
+            "records heading",
+            "xml record",
+            "xml text",
+            "xml nodes",
+        ],
+    )
+    def test_a_row_its_message_names_is_on_the_error(
+        self, read: typing.Callable[[bytes], object], body: bytes, error: ReadError, row: int, label: str | None
+    ) -> None:
+        with pytest.raises(ReadError) as caught:
+            read(body)
+        assert (type(caught.value), str(caught.value), caught.value.row, caught.value.label) == (
+            type(error),
+            str(error),
+            row,
+            label,
+        )
 
     def test_the_values_survive_pickling(self) -> None:
         error = ReadError("x", row=2, label="Day", member="m")
@@ -1431,6 +1615,18 @@ class TestThousandsZippedOrBareAndTranscoded:
             CorruptArchiveError, match=r"^the body is a zip that will not open: a header zipfile cannot"
         ):
             reader.rows(b"PK\x03\x04")
+
+    def test_a_bare_zip_source_refuses_a_zip_cut_short(self) -> None:
+        """A download stopped halfway opens with a zip's first record: it is a zip to fetch again, not the file."""
+        whole = _zipped({"data.csv": b"Name\n" + b"".join(b"x%d\n" % at for at in range(2000))})
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r"data\.csv"), bare=True))
+        assert len(reader.rows(whole)) == 2000
+        with pytest.raises(CorruptArchiveError) as caught:
+            reader.rows(whole[: len(whole) // 2])
+        assert (type(caught.value), str(caught.value)) == (
+            CorruptArchiveError,
+            "the body is a zip that will not open: File is not a zip file",
+        )
 
     def test_transcoded_reads_a_legacy_encoding_and_drops_its_eof_byte(self) -> None:
         reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Transcoded(["utf-8", "cp1252"], eof=b"\x1a"))
@@ -1741,7 +1937,7 @@ class TestCut:
                 fr.Cut(full_rows=True),
                 b"Name,N\na,1\n\nb\n",
                 RaggedRowError,
-                r"^row 4 has 1 fields, not the widest row's 2$",
+                r"^row 4 has 1 field, not the widest row's 2$",
             ),
         ],
         ids=[
@@ -2051,7 +2247,7 @@ class TestFound:
             (b"Name,N\na,1\n", (UnknownLayoutError, "the file has no header naming cik: it is not a Filer file")),
             (b"CIK,Bogus\n1,2\n", (UnknownLayoutError, "the header names columns the row does not declare: ['Bogus']")),
             (b"CIK,CIK\n1,2\n", (UnknownLayoutError, "the header names one field twice: ['CIK', 'CIK']")),
-            (b"CIK,N\n1\n", (RaggedRowError, "row 2 has 1 cells, not the header's 2: ['1']")),
+            (b"CIK,N\n1\n", (RaggedRowError, "row 2 has 1 cell, not the header's 2: ['1']")),
             (b"CIK,N,\n1,2,x\n", (ReadError, "row 2 holds a value under no label: ['1', '2', 'x']")),
             (b"CIK,N\n1,2,3\n", (ReadError, "row 2 holds a value under no label: ['1', '2', '3']")),
         ],
@@ -2066,7 +2262,7 @@ class TestFound:
 
     def test_an_error_names_the_row_and_its_cells(self) -> None:
         reader = fr.Reader(self.Filer, fr.Csv(), table=fr.Found(key="cik"))
-        with pytest.raises(RaggedRowError, match=r"^row 3 has 1 cells, not the header's 2: \['1'\]$"):
+        with pytest.raises(RaggedRowError, match=r"^row 3 has 1 cell, not the header's 2: \['1'\]$"):
             reader.rows(b"Title\nCIK,N\n1\n")
         with pytest.raises(ReadError, match=r"^row 2 holds a value under no label: \['1', '2', 'x'\]$"):
             reader.rows(b"CIK,N,\n1,2,x\n")
@@ -2283,6 +2479,18 @@ class TestReport:
         with pytest.raises(UnknownLayoutError, match="holds no run of the header's lines"):
             reader.rows(b"anything at all\n")
 
+    def test_a_line_holding_a_nul_holds_it_as_its_text(self) -> None:
+        class Coded(msgspec.Struct, frozen=True, gc=False):
+            name: str
+            n: int
+
+        report = fr.Report(line=re.compile(r"(?P<name>\S+) +(?P<n>\d+)"))
+        for text in (fr.Text(), fr.Text(splitlines=True)):
+            reader = fr.Reader(Coded, text, table=report)
+            assert reader.rows(b"abc 1\nd\x00f 2\n") == [Coded("abc", 1), Coded("d\x00f", 2)]
+            with pytest.raises(EncodingError, match=r"^the body is not UTF-8: 'utf-8' codec can't decode byte 0xe9"):
+                reader.rows(b"abc 1\nd\x00\xe9 2\n")
+
     def test_a_blank_line_read_is_a_line_of_its_kind(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
             word: str
@@ -2293,13 +2501,19 @@ class TestReport:
         with pytest.raises(ReadError, match=r"^line 2 '' is neither a row"):
             fr.Reader(Word, fr.Text(), table=strict).rows(b"a\n\nb\n")
 
-    def test_text_lines_split_as_splitlines_splits_them_in_latin_1_too(self) -> None:
+    def test_text_lines_split_at_a_lone_cr_too_in_utf_8_alone(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
             word: str
 
-        report = fr.Report(line=re.compile(r"(?P<word>\w+)"))
+        report = fr.Report(line=re.compile(r"(?P<word>[^ ]+)"))
         reader = fr.Reader(Word, fr.Text(splitlines=True), table=report)
-        assert reader.rows(b"caf\xe9\x0cb\n") == [Word("café"), Word("b")]
+        assert reader.rows(b"\xef\xbb\xbfa\rb\r\nc\nd\r") == [Word("a"), Word("b"), Word("c"), Word("d")]
+        # Each is a character of its line, where str.splitlines breaks at it (a cp1252 ellipsis, read as latin-1, too).
+        text = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g\u2028h\u2029i"
+        assert reader.rows(f"{text}\n".encode()) == [Word(text)]
+        with pytest.raises(EncodingError, match=r"^the body is not UTF-8: ") as caught:  # as Text() refuses it
+            reader.rows(b"Wait\x85 more\n")
+        assert type(caught.value) is EncodingError
         with pytest.raises(ReadError, match="always ends its last line"):
             fr.Reader(Word, fr.Text(final_line_ending=True), table=report).rows(b"a")
         with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
@@ -2428,6 +2642,46 @@ class TestARepeatedLabel:
     def test_a_header_read_by_name_tells_no_two_fields_apart_by_one_label(self) -> None:
         with pytest.raises(LayoutError, match="two fields share a label"):
             fr.Reader(self.Change, fr.Csv(), table=fr.Header(header=fr.Named()))
+
+    class Stamps(msgspec.Struct, frozen=True, gc=False):
+        opened: Annotated[dt.date, Label("Date"), Format("%m/%d/%Y")]
+        closed: Annotated[dt.date, Label("Date"), Format("%m/%d/%Y")]
+        held: Annotated[bool, Label("Y/N"), Flag("Y", "N")]
+        sold: Annotated[bool, Label("Y/N"), Flag("Y", "N")]
+
+    @pytest.mark.parametrize(
+        ("row", "message", "label"),
+        [
+            (
+                b"01/02/2026,13/45/2026,Y,N",
+                "the 'Date' cell '13/45/2026' is not a date written %m/%d/%Y: row 2",
+                "Date",
+            ),
+            (b"01/02/2026,01/03/2026,Y,maybe", "the 'Y/N' cell 'maybe' is not 'Y' or 'N': row 2", "Y/N"),
+        ],
+        ids=["a date", "a flag"],
+    )
+    def test_a_date_s_and_a_flag_s_error_shows_the_label_as_written(self, row: bytes, message: str, label: str) -> None:
+        sheet = workbook({"S": [["Date", "Date", "Y/N", "Y/N"], row.decode().split(",")]})
+        for reader, body in (
+            (fr.Reader(self.Stamps, fr.Csv()), b"Date,Date,Y/N,Y/N\n" + row + b"\n"),
+            (fr.Reader(self.Stamps, fr.Csv(), cells=[fr.Padded()]), b"Date,Date,Y/N,Y/N\n" + row + b"\n"),
+            (fr.Reader(self.Stamps, fr.Sheet()), sheet),
+        ):
+            with pytest.raises(ReadError) as caught:
+                reader.rows(body)
+            assert (str(caught.value), caught.value.label) == (message, label)
+
+    def test_a_cleaner_is_handed_the_label_as_written(self) -> None:
+        seen = []
+
+        class Spy:
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                seen.append((column.field, column.label))
+                return cells
+
+        assert fr.Reader(self.Change, fr.Csv(), cells=[Spy()]).rows(b"name,%,%\nx,1,2\n") == [self.Change("x", 1, 2)]
+        assert seen == [("name", "name"), ("month", "%"), ("year", "%")]
 
 
 class TestHtml:
@@ -2912,7 +3166,7 @@ class TestAClosingSeparator:
             ),
             ("sometimes", b"Symbol|Volume\nA|1|\nB|2\n", [_Volume("A", 1), _Volume("B", 2)]),
             ("sometimes", b"Symbol|Volume|\nA|1\n", [_Volume("A", 1)]),
-            ("sometimes", b"Symbol|Volume\nA|\n", RaggedRowError("row 2 has 1 fields, not the header's 2")),
+            ("sometimes", b"Symbol|Volume\nA|\n", RaggedRowError("row 2 has 1 field, not the header's 2")),
         ],
     )
     def test_each_line_closes_as_the_setting_says_or_the_body_raises(
@@ -2922,8 +3176,121 @@ class TestAClosingSeparator:
 
     def test_a_line_without_it_is_named(self) -> None:
         reader = fr.Reader(_Volume, fr.Csv(separator="|", quote=None, closing="always"))
-        with pytest.raises(RaggedRowError, match=r"line 3 does not end with its closing separator '\|'"):
+        with pytest.raises(RaggedRowError, match=r"line 3 does not end with its closing separator '\|'") as caught:
             reader.rows(b"Symbol|Volume|\nA|1|\nB|2\n")
+        assert caught.value.row == 3
+
+    class Note(msgspec.Struct, frozen=True, gc=False):
+        a: Annotated[str, Label("A")]
+        b: Annotated[str, Label("B")]
+
+    @pytest.mark.parametrize(
+        ("closing", "body", "outcome"),
+        [
+            ("sometimes", b'A,B\n1,"x,\ny"\n2,z,\n', [Note("1", "x,\ny"), Note("2", "z")]),
+            ("sometimes", b'A,B\n1,"ends in a comma,"\n', [Note("1", "ends in a comma,")]),
+            ("sometimes", b'A,B,\n1,"x",\n2,"y,"\n', [Note("1", "x"), Note("2", "y,")]),
+            ("always", b'A,B,\n1,"x",\r\n2,"y,",\n', [Note("1", "x"), Note("2", "y,")]),
+            ("always", b'A,B,\n1,"x,\ny",\n', RaggedRowError("line 2 does not end with its closing separator ','")),
+            ("always", b'A,B,\n1,"x,\n', TruncatedFileError("row 2: unexpected end of data")),
+        ],
+        ids=["a cell over lines", "a cell ending in one", "past a quoted cell", "always", "always, over lines", "cut"],
+    )
+    def test_a_quoted_cell_keeps_its_separators_whatever_closes_its_line(
+        self, closing: Literal["always", "sometimes"], body: bytes, outcome: object
+    ) -> None:
+        _hold(body, outcome, fr.Reader(self.Note, fr.Csv(closing=closing)).rows)
+
+
+class TestACsvsBlankLines:
+    """``Csv(blank_rows=...)``: a blank line inside a table refused, dropped or kept, as ``Sheet``'s empty row is."""
+
+    class Symbol(msgspec.Struct, frozen=True, gc=False):
+        row: Annotated[int, fr.Numbered(of="file")]
+        symbol: Annotated[str | None, Label("Symbol")]
+
+    class Pair(msgspec.Struct, frozen=True, gc=False):
+        symbol: Annotated[str, Label("Symbol")]
+        n: Annotated[int | None, Label("N")]
+
+    @pytest.mark.parametrize(
+        ("blank_rows", "outcome"),
+        [
+            ("refuse", ReadError("row 3 is empty, and a table's rows run to its end")),
+            ("drop", [Symbol(2, "AAA"), Symbol(4, "BBB")]),
+            ("keep", [Symbol(2, "AAA"), Symbol(3, None), Symbol(4, "BBB")]),
+        ],
+        ids=["refuse", "drop", "keep"],
+    )
+    def test_a_one_column_file_s_blank_line_is_refused_dropped_or_kept(
+        self, blank_rows: Literal["refuse", "drop", "keep"], outcome: object
+    ) -> None:
+        reader = fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows))
+        _hold(b"Symbol\nAAA\n\nBBB\n", outcome, reader.rows)
+        _hold(b"Symbol\r\nAAA\r\n\r\nBBB\r\n", outcome, reader.rows)
+
+    @pytest.mark.parametrize(
+        ("blank_rows", "outcome"),
+        [
+            ("refuse", ReadError("row 4 is empty, and a table's rows run to its end")),
+            ("drop", [Pair("AAA", 1), Pair("BBB", 2)]),
+            (
+                "keep",
+                ReadError(
+                    "the ['Symbol'] columns have an empty cell, a short row or no column, and every cell"
+                    " holds a value: row 4"
+                ),
+            ),
+        ],
+        ids=["refuse", "drop", "keep"],
+    )
+    def test_a_wider_file_s_blank_line_is_no_ragged_row(
+        self, blank_rows: Literal["refuse", "drop", "keep"], outcome: object
+    ) -> None:
+        _hold(b"Symbol,N\nAAA,1\nBBB,2\n\n", outcome, fr.Reader(self.Pair, fr.Csv(blank_rows=blank_rows)).rows)
+
+    def test_a_refused_blank_line_is_named_by_its_line(self) -> None:
+        with pytest.raises(ReadError) as caught:
+            fr.Reader(self.Symbol, fr.Csv()).rows(b'Symbol\n"A\nB"\n\nC\n')
+        assert (type(caught.value), str(caught.value), caught.value.row) == (
+            ReadError,
+            "row 4 is empty, and a table's rows run to its end",
+            4,
+        )
+
+    @pytest.mark.parametrize(
+        ("table", "body"),
+        [
+            (fr.Header(header_row=2), b"Prices\nSymbol\nAAA\n\nBBB\n"),
+            (fr.Headerless(skip=1), b"Symbol\nAAA\n\nBBB\n"),
+            (fr.Preamble(), b"Prices\n\nSymbol\nAAA\n\nBBB\n"),
+            (fr.Titled([re.compile("Prices"), re.compile("")]), b"Prices\n\nSymbol\nAAA\n\nBBB\n"),
+            (fr.Trailer(re.compile("END")), b"Symbol\nAAA\n\nBBB\nEND\n"),
+            (fr.Sectioned(re.compile("Symbol"), at=1, count=2), b"Symbol\nZZZ\nSymbol\nAAA\n\nBBB\n"),
+        ],
+        ids=["Header", "Headerless", "Preamble", "Titled", "Trailer", "Sectioned"],
+    )
+    def test_every_finder_reading_a_table_to_its_end_holds_its_rule(self, table: fx.TableFinder, body: bytes) -> None:
+        def symbols(blank_rows: Literal["refuse", "drop", "keep"]) -> list[str | None]:
+            reader = fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows), table=table)
+            return [row.symbol for row in reader.rows(body)]
+
+        with pytest.raises(ReadError, match=r"^row \d is empty, and a table's rows run to its end$"):
+            symbols("refuse")
+        assert (symbols("drop"), symbols("keep")) == (["AAA", "BBB"], ["AAA", None, "BBB"])
+
+    @pytest.mark.parametrize("table", [fr.Cut(), fr.Found(key="symbol")], ids=["Cut", "Found"])
+    def test_a_cut_and_a_found_table_drop_it_whatever_it_says(self, table: fx.TableFinder) -> None:
+        for blank_rows in ("refuse", "drop", "keep"):
+            reader = fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows), table=table)
+            assert reader.rows(b"Symbol\nAAA\n\nBBB\n") == [self.Symbol(2, "AAA"), self.Symbol(4, "BBB")]
+
+    def test_a_rule_of_another_word_is_refused_when_built(self) -> None:
+        skip: typing.Any = "skip"
+        with pytest.raises(
+            LayoutError, match=r"^the Csv's blank_rows is 'skip', not one of \['refuse', 'drop', 'keep'\]$"
+        ):
+            fr.Reader(self.Symbol, fr.Csv(blank_rows=skip))
 
 
 class _Spanned(msgspec.Struct, frozen=True):
@@ -3069,6 +3436,11 @@ def test_a_line_of_another_length_is_no_row_of_a_one_span_table(table: fr.Header
     with pytest.raises(RaggedRowError, match=f"row {row} has 0 fields") as raised:
         reader.frame(header + b"ABCD\n" + line + b"\n")
     assert raised.value.row == row
+
+
+def test_a_fixed_width_line_padded_with_nuls_holds_them_as_its_text() -> None:
+    reader = fr.Reader(_OneSpan, fr.Fixed(), table=fr.Headerless())
+    assert reader.rows(b"AB\x00\x00\nABCD\n") == [_OneSpan("AB\x00\x00"), _OneSpan("ABCD")]
 
 
 @pytest.mark.parametrize("header", [b"CODE \n", b"COD\n"])
@@ -4206,7 +4578,7 @@ class TestAZipOfItsCountOfMembers:
         reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(self._ONE, bare=True, members=1))
         assert reader.rows(b"Name\na\n") == [_WhereName("a")]
         assert reader.rows(self._zip(**{"x.csv": b"Name\nb\n"})) == [_WhereName("b")]
-        with pytest.raises(UnknownLayoutError, match=r"not 1 members"):
+        with pytest.raises(UnknownLayoutError, match=r"not 1 member$"):
             reader.rows(self._zip(**{"x.csv": b"Name\nc\n", "y.csv": b"Name\nd\n"}))
 
     @pytest.mark.parametrize(
@@ -4216,7 +4588,7 @@ class TestAZipOfItsCountOfMembers:
             (
                 {"x.csv": b"Name\na\n", "y.csv": b"Name\nb\n"},
                 False,
-                pytest.raises(UnknownLayoutError, match=r"^the zip holds \['x\.csv', 'y\.csv'\], not 1 members$"),
+                pytest.raises(UnknownLayoutError, match=r"^the zip holds \['x\.csv', 'y\.csv'\], not 1 member$"),
             ),
             (
                 {"y.csv": b"Name\nb\n"},
@@ -4229,7 +4601,7 @@ class TestAZipOfItsCountOfMembers:
             (
                 {"x.csv": b"Name\na\n", "y.csv": b"Name\nb\n"},
                 True,
-                pytest.raises(UnknownLayoutError, match=r"^the zip holds \['x\.csv', 'y\.csv'\], not 1 members$"),
+                pytest.raises(UnknownLayoutError, match=r"^the zip holds \['x\.csv', 'y\.csv'\], not 1 member$"),
             ),
             (
                 {"y.csv": b"Name\nb\n"},
@@ -4248,6 +4620,18 @@ class TestAZipOfItsCountOfMembers:
     ) -> None:
         reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(self._ONE, bare=bare, members=1))
         _reads_as(reader.rows, self._zip(**members), expected)
+
+    @pytest.mark.parametrize(
+        "member", [re.compile(r".*\.csv"), re.compile(r"data/.*"), re.compile(r".*")], ids=["files", "folder", "all"]
+    )
+    @pytest.mark.parametrize("bare", [False, True])
+    def test_a_folder_s_entry_is_no_member(self, member: re.Pattern[str], *, bare: bool) -> None:
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr(_member("data/"), b"")  # a folder's entry, as zip -r and shutil.make_archive write one
+            archive.writestr(_member("data/x.csv"), b"Name\na\n")
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(member, members=1, bare=bare))
+        assert reader.rows(out.getvalue()) == [_WhereName("a")]
 
     @pytest.mark.parametrize("members", [0, -1])
     def test_a_count_of_no_member_is_refused_when_built(self, members: int) -> None:
@@ -4288,6 +4672,18 @@ class TestAZipOfParts:
         """Return the reader of a zip of *member*'s parts, each a ``|``-separated table of *row*."""
         source = fr.Zip(member, members=members, every=True)
         return fr.Reader(row, fr.Csv(separator="|"), source=source, empty=empty)
+
+    def test_a_folder_s_entry_is_no_part(self) -> None:
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr(_member("2026/"), b"")  # a folder's entry, as zip -r and shutil.make_archive write one
+            for day, name in (("20261116", "A"), ("20261117", "B")):
+                archive.writestr(_member(f"2026/NASDAQsh{day}.txt"), f"Name\n{name}\n".encode())
+        reader = self._reader(re.compile(r"2026/NASDAQsh(?P<day>\d{8})\.txt"), self.Daily, members=2)
+        assert reader.rows(out.getvalue()) == [
+            self.Daily(dt.date(2026, 11, 16), "A"),
+            self.Daily(dt.date(2026, 11, 17), "B"),
+        ]
 
     def test_every_member_is_read_in_name_order_its_group_stating_the_day(self) -> None:
         body = self._zip(**{"NASDAQsh20260102.txt": b"Name\nb\nc\n", "NASDAQsh20260101.txt": b"Name\na\n"})
@@ -5027,7 +5423,7 @@ class TestASectionedFile:
         ("body", "count", "words"),
         [
             (_WPSR, 3, r"2 tables, at rows \[1, 4\], not 3"),
-            (_WPSR.split(b'"STUB_1","Year"')[0], 2, r"1 tables, at rows \[1\], not 2"),
+            (_WPSR.split(b'"STUB_1","Year"')[0], 2, r"1 table, at rows \[1\], not 2"),
             (b"junk\r\n" + _WPSR, 2, r"2 tables, at rows \[2, 5\], not 2"),
         ],
         ids=["another count", "one table of two", "a line above the first"],

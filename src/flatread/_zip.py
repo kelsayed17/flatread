@@ -12,6 +12,7 @@ import zlib
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import IO, Final
 
+from flatread._columns import _count
 from flatread.errors import (
     CorruptArchiveError,
     EncodingError,
@@ -42,7 +43,7 @@ def _unzipped(body: bytes, members: int | None) -> zipfile.ZipFile:
     """Open *body* as a zip of *members* members (any number for ``None``), each name listed once, or raise ReadError.
 
     A name listed twice is refused: zipfile would read its one member once per listing, a zip bomb of central
-    directory entries.
+    directory entries. A folder's entry is no member (:func:`_files`).
     """
     try:
         archive = zipfile.ZipFile(io.BytesIO(body))
@@ -50,15 +51,25 @@ def _unzipped(body: bytes, members: int | None) -> zipfile.ZipFile:
         msg = f"the body is not a zip: {e}"
         raise CorruptArchiveError(msg) from e
     try:
-        names = _listed_once(archive)
+        _listed_once(archive)
     except CorruptArchiveError:
         archive.close()
         raise
-    if members is not None and len(names) != members:
+    if members is not None and len(names := _files(archive)) != members:
         archive.close()
-        msg = f"the zip holds {names!r}, not {members} members"
+        msg = f"the zip holds {names!r}, not {_count(members, 'member')}"
         raise UnknownLayoutError(msg)
     return archive
+
+
+def _files(archive: zipfile.ZipFile) -> list[str]:
+    """Return the names of the zip's members, in its order: every entry but a folder's (``2026/``, as ``zip -r``)."""
+    return [info.filename for info in archive.infolist() if not info.is_dir()]
+
+
+def _folder(name: str) -> bool:
+    """Return whether a zip's entry *name* is a folder's, as :mod:`zipfile` tells one (:func:`_files`)."""
+    return zipfile.ZipInfo(name).is_dir()
 
 
 def _listed_once(archive: zipfile.ZipFile) -> list[str]:
@@ -356,7 +367,7 @@ class _Streamed:
                 if self.nested and await _stores_a_zip(archive, header):
                     async for text in self._stored_zip(archive, header, found, inside=inside):
                         yield text
-                elif self.member.fullmatch(name):
+                elif self.member.fullmatch(name) and not _folder(name):
                     async for text in _member(archive, header):
                         yield text
                     found.append(name)

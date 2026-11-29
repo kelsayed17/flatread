@@ -2,8 +2,9 @@
 //!
 //! The state machine is `CPython`'s `Modules/_csv.c` (`parse_process_char`) for `QUOTE_MINIMAL` or `QUOTE_NONE`,
 //! `doublequote`, no escape character and no `skipinitialspace`, with one difference flatread has always made: a CR
-//! that ends no CRLF is a cell's text, as polars reads it, where `csv` would refuse it. `tests/test_native.py` holds
-//! it to `csv` itself.
+//! that ends no CRLF is a cell's text, as polars reads it, where `csv` would refuse it. A file whose lines close with
+//! a separator past their last cell ([`Closing`]) has that separator's empty cell dropped as each row is split, never
+//! inside a quoted cell. `tests/test_native.py` holds it to `csv` itself.
 
 use std::sync::Arc;
 
@@ -12,13 +13,26 @@ use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringViewArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, ScalarBuffer};
 use arrow_schema::{DataType, Field, Schema};
 
-/// Why a body is no delimited text, at its *row*th row (from 1).
+/// Why a body is no delimited text, at the row whose first line is *row* (from 1).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// A character after a quoted cell's closing quote other than the separator or a line end (strict only).
-    Expected { row: usize },
+    Expected { row: i64 },
     /// The body ends inside a quoted cell (strict only).
-    Cut { row: usize },
+    Cut { row: i64 },
+    /// A row that does not end with its closing separator, or a quoted cell spanning its lines ([`Closing::Always`]).
+    Unclosed { row: i64 },
+}
+
+/// A separator closing a file's lines, past their last cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    /// None: a separator before a line's end opens an empty last cell.
+    Never,
+    /// Every line's, the header's too: a row that lacks it, or spans lines in a quoted cell, is refused.
+    Always,
+    /// Some lines': where a row's line ends with it, its empty last cell is no cell.
+    Sometimes,
 }
 
 /// A cell's text: a slice of the body (its range), or text of its own (a quoted cell's, unescaped).
@@ -159,6 +173,7 @@ struct Splitter<'a> {
     sep: &'a [u8],
     quote: Option<&'a [u8]>,
     strict: bool,
+    closing: Closing,
     /// The bytes that may end an unquoted cell: the separator's first, CR and LF.
     stops: [bool; 256],
     at: usize,
@@ -216,7 +231,7 @@ impl<'a> Splitter<'a> {
     }
 
     /// Read a quoted cell whose opening quote the scan has passed, as `csv`'s `IN_QUOTED_FIELD` does.
-    fn quoted(&mut self, quote: &[u8], row: usize) -> Result<Quoted, Refusal> {
+    fn quoted(&mut self, quote: &[u8], row: i64) -> Result<Quoted, Refusal> {
         let start = self.at;
         let mut held = false;
         self.held.clear();
@@ -270,11 +285,13 @@ impl<'a> Splitter<'a> {
         }
     }
 
-    /// Read the row at the scan into *grid*.
+    /// Read the row at the scan into *grid*, a separator closing its line dropped with its empty cell (*closing*).
     fn row(&mut self, grid: &mut Grid<'_>) -> Result<(), Refusal> {
-        let (start, number, row) = (self.at, self.line, grid.widths.len() + 1);
+        let (start, number) = (self.at, self.line);
         let brk = self.line_break(self.at);
         let mut cells = 0;
+        // Whether the row's line ends with the closing separator.
+        let mut closed = false;
         if brk > 0 {
             // A blank line: `csv` reads no cells.
             self.at += brk;
@@ -283,12 +300,18 @@ impl<'a> Splitter<'a> {
             loop {
                 if let Some(quote) = self.quote.filter(|q| self.is(self.at, q)) {
                     self.at += quote.len();
-                    match self.quoted(quote, row)? {
+                    match self.quoted(quote, number)? {
                         Quoted::Slice(from, to) => grid.cell(cells, &Text::Body(from, to)),
                         Quoted::Held => grid.cell(cells, &Text::Own(&self.held)),
                     }
                 } else {
                     let end = self.unquoted_end(self.at);
+                    if end == self.at && cells > 0 && self.closing != Closing::Never && self.ends_line(end) {
+                        // The empty cell past a closing separator, which is no cell of the row.
+                        closed = true;
+                        self.row_ends();
+                        break;
+                    }
                     grid.cell(cells, &Text::Body(self.at, end));
                     self.at = end;
                 }
@@ -298,8 +321,22 @@ impl<'a> Splitter<'a> {
                 }
             }
         }
+        if self.closing == Closing::Always && (!closed || self.spans(number)) {
+            return Err(Refusal::Unclosed { row: number });
+        }
         grid.end(cells, &self.raw(start, self.at), number);
         Ok(())
+    }
+
+    /// Whether the row just read, from the line *number*, spans lines (a quoted cell holding a line break).
+    fn spans(&self, number: i64) -> bool {
+        let broken = self.at > 0 && self.bytes[self.at - 1] == b'\n'; // the row's own line break, past it
+        self.line - number > i64::from(broken)
+    }
+
+    /// Whether a line ends at *at*: a line break, or the body's end.
+    fn ends_line(&self, at: usize) -> bool {
+        at == self.bytes.len() || self.line_break(at) > 0
     }
 
     /// The row's text from *start* to *end*, less the line breaks it ends with (`str.rstrip("\r\n")`, a lone CR kept).
@@ -315,10 +352,17 @@ impl<'a> Splitter<'a> {
     }
 }
 
-/// Split *text* into its rows at *sep*, a cell quoted with *quote* (`None`: nothing is quoted), each one character.
+/// Split *text* into its rows at *sep*, a cell quoted with *quote* (`None`: nothing is quoted), each one character, the
+/// separator closing its lines as *closing* says.
 ///
 /// With *strict*, a quote out of place is refused as `csv` refuses it; without, it is text (`csv`'s `strict` off).
-pub fn split(text: &str, sep: &str, quote: Option<&str>, strict: bool) -> Result<RecordBatch, Refusal> {
+pub fn split(
+    text: &str,
+    sep: &str,
+    quote: Option<&str>,
+    strict: bool,
+    closing: Closing,
+) -> Result<RecordBatch, Refusal> {
     let mut stops = [false; 256];
     for byte in [sep.as_bytes()[0], b'\r', b'\n'] {
         stops[usize::from(byte)] = true;
@@ -330,6 +374,7 @@ pub fn split(text: &str, sep: &str, quote: Option<&str>, strict: bool) -> Result
         sep: sep.as_bytes(),
         quote: quote.map(str::as_bytes),
         strict,
+        closing,
         stops,
         at: 0,
         line: 1,
