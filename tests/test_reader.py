@@ -169,6 +169,74 @@ def test_a_stated_value_no_row_states_is_named_by_what_states_it() -> None:
         )
 
 
+class _Required(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: int
+
+
+class _OneOrTwo(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: Literal[1, 2]
+
+
+class _AtLeastFive(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: Annotated[int, msgspec.Meta(ge=5)]
+
+
+class _Rate(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: float
+
+
+#: Each rule a stated value is held to beside its type: a struct of it, a value breaking it, and the error of one a
+#: trailer's line states (row 3) and of one a part's name states.
+_STATED_RULES = [
+    (
+        _Required,
+        None,
+        "the ['code'] columns have an empty cell, a short row or no column, and every cell holds a value: row 3",
+        "the 'code' value of the part's name is empty, and every row holds one",
+    ),
+    (
+        _OneOrTwo,
+        "3",
+        "the 'code' cell 3 is not one of its values [1, 2]: row 3",
+        "the 'code' value 3 of the part's name is not one of its values [1, 2]",
+    ),
+    (
+        _AtLeastFive,
+        "3",
+        "the 'code' cell 3 is not at least 5: row 3",
+        "the 'code' value 3 of the part's name is not at least 5",
+    ),
+    (
+        _Rate,
+        "nan",
+        "the ['code'] column holds NaN or an infinity, which is no number here: row 3",
+        "the 'code' value nan of the part's name is NaN or an infinity, which is no number here",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("row", "text", "by_trailer", "by_name"), _STATED_RULES, ids=["required", "Literal", "Meta", "NaN"]
+)
+def test_a_stated_value_breaking_a_rule_names_where_it_was_stated(
+    row: type[msgspec.Struct], text: str | None, by_trailer: str, by_name: str
+) -> None:
+    trailer = fr.Reader(row, fr.Csv(), table=fr.Trailer(re.compile(r"END(?: (?P<code>\S+))?")))
+    parts = fr.Reader(row, fr.Csv(), source=fr.Zip(re.compile(r"x(?P<code>\w+)?\.csv"), every=True))
+    end = b"END" if text is None else f"END {text}".encode()
+    for reader, body, message, at in (
+        (trailer, b"symbol\nACME\n" + end + b"\n", by_trailer, 3),
+        (parts, _zipped({f"x{text or ''}.csv": b"symbol\nACME\n"}), by_name, None),
+    ):
+        with pytest.raises(ReadError) as caught:
+            reader.rows(body)
+        assert (str(caught.value), caught.value.row, caught.value.label) == (message, at, "code")
+
+
 def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:
     reader = fr.Reader(
         _Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
@@ -4234,9 +4302,9 @@ class TestACellField:
             (["X1", None, _DAY, None, "NA"], [Stated("X1", _DAY, "a", 1), Stated("X1", _DAY, "b", 2)]),
             (
                 [None, None, _DAY],
-                ReadError(
+                ReadError(  # its cell's row, A1's
                     "the ['code'] columns have an empty cell, a short row or no column, and every cell holds a value: "
-                    "row 3"
+                    "row 1"
                 ),
             ),
             (["X1", None, "soon"], ReadError("the 'as_of' cell 'soon' is not a date written %Y-%m-%d: row 1")),

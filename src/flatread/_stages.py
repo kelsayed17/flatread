@@ -901,6 +901,7 @@ def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
             for frame, dtype in zip((grid.text, grid.kinds, grid.floats, grid.moments), _LACKED, strict=True)
         ]
         read.stated[column.field] = one[0][0]
+        read.stated_at[column.field] = row  # its cell's row, which an error of its value names
         text, kinds, floats, moments = (series.to_frame() for series in one)
         read.cells[column.field] = Table(text, pl.Series("number", [row]), kinds, floats, moments)
     return grid

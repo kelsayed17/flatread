@@ -139,7 +139,9 @@ of these; a body read before to the right rows reads to the same rows:
   is named by what states it, with no row (`the 'stamp' value '20261340' of the given values is not a date written
   %Y%m%d`, `... of the part's name ...`), where it was the `'stamp'` cell of row 1. `ReadContext.stated_at` holds
   where each value was stated, its row or what states it, the one place a stage of one's own records one's origin
-  (one it records none for is `the stated values`). A body that is its trailer alone raises
+  (one it records none for is `the stated values`). Every other error of a stated value names it so too: no value
+  where every row holds one, one outside its `Literal` or a `Meta` bound, and NaN or an infinity, where each named the
+  table's first row (a `Cell`'s names its cell's row). A body that is its trailer alone raises
   `UnknownLayoutError`, its header missing, where it said the body was cut. `Observations` names the body outside a
   zip, where it said `None`, and the observation's row and column. Each error whose message names a row or a record
   sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
