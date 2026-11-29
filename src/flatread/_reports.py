@@ -15,7 +15,7 @@ from collections.abc import Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread._columns import _NUL, Column, _check_ending, _count, _lines, _polars_regex
+from flatread._columns import _BLANK, _NUL, Column, _check_ending, _count, _lines, _polars_lines, _polars_regex
 from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
 from flatread.errors import (
     EmptyBodyError,
@@ -127,15 +127,19 @@ class Report:
         return set(self.line.groupindex), {name for kind in self.kinds for name in kind.groupindex}
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return the report's rows, each its cells and the fields stated above it, under the struct's labels."""
+        """Return the report's rows, each its cells and the fields stated above it, under the struct's labels.
+
+        polars' engine reads every line at once where it reads each pattern on them as Python's does, and Python's
+        reads them one by one otherwise, as :meth:`rows` does (a pattern of a flag or a look-around, a format's own
+        ``rows``): the two read each line alike.
+        """
         columns = self._written(read)
+        if (table := self._found(grid, read, columns)) is not None:
+            return table
         lines = grid.raw.to_list()
         numbers = grid.numbers.to_list()
         if self.last_line is not None:
-            last = next((line for line in reversed(lines) if line.strip()), "")
-            if self.last_line.fullmatch(last) is None:
-                msg = f"the report ends with {last[:200]!r}, not {self.last_line.pattern!r}: it was cut"
-                raise TruncatedFileError(msg)
+            _check_end(self.last_line, next((line for line in reversed(lines) if line.strip()), ""))
         first = self._first(lines)
         records, matched = self.rows(*_blank_lines(lines[first:], numbers[first:], grid.blank_rows))
         if not records and not read.empty:
@@ -148,6 +152,57 @@ class Report:
             orient="row",
         )
         return Table(cells, pl.Series("number", [number for _, number in records], pl.Int64))
+
+    def _found(self, grid: Grid, read: ReadContext, columns: Sequence[Column]) -> Table | None:
+        """Return the table :meth:`find` returns, polars' engine finding every line's kind and groups at once.
+
+        ``None`` where it might read a line otherwise than Python's, for :meth:`find` to read them one by one. A
+        format's own :meth:`check_lines` is handed each line's match, Python's engine matching the line again by its
+        kind.
+        """
+        kinds = [self.line, *self.kinds]
+        if _overrides(self, "rows") or (regexes := _polars_lines(kinds, grid.raw)) is None:
+            return None
+        blank = grid.raw.str.contains(_BLANK)
+        if self.last_line is not None:
+            _check_end(self.last_line, next(iter(grid.raw.filter(~blank).tail(1)), ""))
+        first = self._first(grid.raw.to_list()) if self.preamble else 0
+        lines, numbers, blank = grid.raw.slice(first), grid.numbers.slice(first), blank.slice(first)
+        if grid.blank_rows != "keep" and blank.any():
+            if grid.blank_rows == "refuse":
+                raise _refused(int(numbers.filter(blank)[0]))
+            lines, numbers = lines.filter(~blank), numbers.filter(~blank)
+        groups = {
+            at: lines.str.extract_groups(regex) for at, regex in enumerate(regexes) if not at or kinds[at].groupindex
+        }
+        # A row is a line whose row group "1", its whole match, holds; any other's kind is the first it fullmatches.
+        hits = [groups[0].struct.field("1").is_not_null(), *(lines.str.contains(regex) for regex in regexes[1:])]
+        kind = pl.select(pl.coalesce(pl.when(hit).then(at) for at, hit in enumerate(hits))).to_series()
+        if (unread := kind.is_null().arg_true()).len():
+            raise _unread(int(numbers[unread[0]]), lines[unread[0]])
+        rows = kind == 0
+        if not rows.any() and not read.empty:
+            msg = "the report holds no rows"
+            raise EmptyBodyError(msg)
+        if _overrides(self, "check_lines"):  # a format's own check, handed each line's match
+            numbered = zip(numbers.to_list(), kind.to_list(), lines.to_list(), strict=True)
+            self.check_lines([(number, match) for number, at, line in numbered if (match := kinds[at].fullmatch(line))])
+        else:  # the base rule, on the lines above the first row
+            self._check_header(lines.filter(rows.cum_sum() == 0).to_list())
+        cells: dict[str, pl.Series] = {}
+        for column in columns:
+            if column.field in self.line.groupindex:
+                values = groups[0].struct.field(column.field)
+            else:  # stated by the latest line above it of a kind whose group names it
+                stating = (
+                    pl.when(kind == at).then(found.struct.field(column.field))
+                    for at, found in groups.items()
+                    if at and column.field in kinds[at].groupindex
+                )
+                values = pl.select(pl.coalesce(stating).forward_fill()).to_series()
+            cells[column.label] = values.filter(rows)
+        frame = pl.DataFrame(cells, schema={column.label: pl.String for column in columns})
+        return Table(frame, numbers.filter(rows).alias("number"))
 
     def rows(
         self, lines: Sequence[str], numbers: Sequence[int]
@@ -169,8 +224,7 @@ class Report:
             else:
                 framed = next((match for kind in kinds if (match := kind.fullmatch(line))), None)
                 if framed is None:
-                    msg = f"line {number} {line[:200]!r} is neither a row nor a line framing the table"
-                    raise ReadError(msg, row=number)
+                    raise _unread(number, line)
                 stated |= {name: text for name, text in framed.groupdict().items() if text is not None}
                 read.append((number, framed))
         return records, read
@@ -182,7 +236,10 @@ class Report:
         overriding it (and calling it): a total line against the rows above it, each line's kind its match's ``re``.
         """
         first = next((at for at, (_, match) in enumerate(read) if match.re is self.line), len(read))
-        above = [match.string for _, match in read[:first]]
+        self._check_header([match.string for _, match in read[:first]])
+
+    def _check_header(self, above: Sequence[str]) -> None:
+        """Refuse a report whose lines *above* its first row hold no run of the header's lines, in order."""
         if self.header_lines and _run_at(self.header_lines, above) is None:
             msg = f"the lines above the first row hold no column header {[kind.pattern for kind in self.header_lines]}"
             raise UnknownLayoutError(msg)
@@ -213,10 +270,33 @@ def _blank_lines(
         return list(lines), list(numbers)
     blank = [number for number, line in zip(numbers, lines, strict=True) if not line.strip()]
     if blank and blank_rows == "refuse":
-        msg = f"line {blank[0]} is blank, which the report's format refuses: its blank_rows drops or keeps one"
-        raise ReadError(msg, row=blank[0])
+        raise _refused(blank[0])
     kept = [(line, number) for line, number in zip(lines, numbers, strict=True) if line.strip()]
     return [line for line, _ in kept], [number for _, number in kept]
+
+
+def _overrides(report: Report, method: str) -> bool:
+    """Return whether *report* is of a format's own that defines its own *method* (``rows``, ``check_lines``)."""
+    return getattr(type(report), method) is not getattr(Report, method)
+
+
+def _check_end(last_line: re.Pattern[str], last: str) -> None:
+    """Refuse a report whose last line that is not blank, *last*, is not its *last_line*: one cut short."""
+    if last_line.fullmatch(last) is None:
+        msg = f"the report ends with {last[:200]!r}, not {last_line.pattern!r}: it was cut"
+        raise TruncatedFileError(msg)
+
+
+def _refused(number: int) -> ReadError:
+    """Return the error naming blank line *number*, which the report's format refuses."""
+    msg = f"line {number} is blank, which the report's format refuses: its blank_rows drops or keeps one"
+    return ReadError(msg, row=number)
+
+
+def _unread(number: int, line: str) -> ReadError:
+    """Return the error naming line *number*, *line*, which is of no kind the report reads."""
+    msg = f"line {number} {line[:200]!r} is neither a row nor a line framing the table"
+    return ReadError(msg, row=number)
 
 
 def _run_at(kinds: Sequence[re.Pattern[str]], lines: Sequence[str]) -> int | None:

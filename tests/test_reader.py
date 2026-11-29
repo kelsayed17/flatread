@@ -2665,6 +2665,12 @@ class TestReport:
         re.compile(r"-+"),
     )
 
+    @pytest.fixture(autouse=True, params=["polars", "python"])
+    def engine(self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Read each report both ways: polars' engine every line at once, Python's line by line."""
+        if request.param == "python":
+            monkeypatch.setattr("flatread._reports._polars_lines", lambda *_: None)
+
     @staticmethod
     def _sales(**report: typing.Any) -> fr.Report:  # noqa: ANN401 (Report's switches)
         sales = fr.Report(line=TestReport._LINE, header_lines=TestReport._HEADER_LINES, framing=TestReport._FRAMING)
@@ -2738,6 +2744,23 @@ class TestReport:
         assert len(reader.rows(_SALES + b"STORES 3\n")) == 3
         with pytest.raises(ReadError, match="the report counts 4 stores, and holds 3"):
             reader.rows(_SALES + b"STORES 4\n")
+
+    def test_a_format_reads_a_line_of_its_own_by_subclassing(self) -> None:
+        class Coded(msgspec.Struct, frozen=True, gc=False):
+            name: str
+            n: int
+
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class Folded(fr.Report):  # each row written over two lines, its name above its number
+            @typing.override
+            def rows(
+                self, lines: Sequence[str], numbers: Sequence[int]
+            ) -> tuple[list[tuple[dict[str, str | None], int]], list[tuple[int, re.Match[str]]]]:
+                joined = [f"{name} {n}" for name, n in zip(lines[::2], lines[1::2], strict=True)]
+                return super().rows(joined, numbers[::2])
+
+        reader = fr.Reader(Coded, fr.Text(), table=Folded(line=re.compile(r"(?P<name>\S+) (?P<n>\d+)")))
+        assert reader.rows(b"abc\n1\ndef\n2\n") == [Coded("abc", 1), Coded("def", 2)]
 
     def test_thousands_cleans_a_report_s_numbers_naming_the_line(self) -> None:
 
