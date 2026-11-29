@@ -147,6 +147,18 @@ def test_a_zip_listing_a_name_twice_raises(reader: str) -> None:
         _ZIP_READERS[reader].frame(_listed_twice(_zip(("x.csv", _CSV))))
 
 
+#: A reader of ``x.csv`` in ``inner.zip``, a zip the body's zip holds.
+_IN_A_ZIP = fr.Reader(_Row, fr.Csv(), source=fr.Zip(_X_CSV, source=fr.Zip("inner.zip")))
+
+
+@pytest.mark.parametrize("body", [*HOSTILE.values(), _listed_twice(_zip(("x.csv", _CSV)))], ids=[*HOSTILE, "twice"])
+def test_a_zip_in_a_zip_that_a_safe_read_refuses_is_named_by_its_path(body: bytes) -> None:
+    words = r"^the zip's 'inner\.zip(/x\.csv' will not inflate|' is not a zip|' lists 'x\.csv' more than once)"
+    with pytest.raises(CorruptArchiveError, match=words) as caught:
+        _IN_A_ZIP.frame(_zip(("inner.zip", body)))
+    assert caught.value.member in {"inner.zip", "inner.zip/x.csv"}  # the zip it is in, or the member once it opened
+
+
 def test_a_zip_member_whose_crc_fails_is_a_corrupt_archive() -> None:
     held = io.BytesIO()
     with zipfile.ZipFile(held, "w", zipfile.ZIP_STORED) as archive:

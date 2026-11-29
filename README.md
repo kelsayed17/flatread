@@ -70,8 +70,8 @@ in polars' (Rust) regex dialect, not Python's; a `Meta` key no read checks (`tz`
 A field that admits `None` may be empty, and a field with a default takes it where its cell is empty; any other empty
 cell raises. A `Literal` field holds one of its values, typed as they are.
 
-**A quirk is a stage.** A pipe file published under two headers, closed by a line counting its rows, takes a table
-finder that reads the count and a header rule that knows both headers:
+**A quirk is a stage, and a stage wraps another.** A pipe file published under two headers, closed by a line
+counting its rows, takes a table finder that reads the count, over one whose header rule knows both headers:
 
 ```python
 class Volume(msgspec.Struct, frozen=True):
@@ -83,7 +83,9 @@ class Volume(msgspec.Struct, frozen=True):
 # The whole header, and the older one without Shares.
 TWO_HEADERS = fr.Headers(lacking=[(), ("shares",)])
 VOLUMES = fr.Reader(
-    Volume, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"Rows: (?P<count>\d+)"), header=TWO_HEADERS)
+    Volume,
+    fr.Csv(separator="|"),
+    table=fr.Trailer(re.compile(r"Rows: (?P<count>\d+)"), table=fr.Header(header=TWO_HEADERS)),
 )
 
 assert VOLUMES.rows(b"Symbol|Volume\nAAA|10\nRows: 1\n") == [Volume("AAA", 10, None)]
@@ -110,9 +112,9 @@ for no value, and `empty` says whether a table of no rows is an answer.
 
 | Job | Stages |
 |---|---|
-| source | `Zip` (a zip's member, each of its members in turn, or a body zipped or bare), `Transcoded` (a legacy encoding) |
+| source | `Zip` (a zip's member, each of its members in turn, a body zipped or bare, or a member of a zip in a zip), `Transcoded` (a legacy encoding) |
 | format | `Csv`, `Fixed`, `Sheet` (xlsx and xls, BIFF3 and BIFF4 too), `Text`, `Xml`, `XmlRecords`, `Html`, `HtmlRecords`, `Pdf` (laid out by a `Layout`), `Sdmx`, `Derived` (a file another reader reads first) |
-| table finder | `Header` (the default), `Headerless`, `Preamble`, `Titled`, `Trailer`, `Noted`, `Beside`, `Sectioned`, `Cut`, `Found`, `Given`, `Report` |
+| table finder | `Header` (the default), `Headerless`, `Preamble`, `Titled`, `Noted`, `Cut`, `Found`, `Report`; and over one of them, `Trailer`, `Beside`, `Sectioned`, `Given` |
 | header rule (a finder's `header=`) | `Headers` (a file published under several headers), `Named` (a header that names its columns in any order) |
 | shape | `Long` (a wide table read long), `Keyed` (a report's run of values, a row per key), `Observations` (SDMX's statuses) |
 | cleaner | `Padded`, `Thousands` |

@@ -697,7 +697,7 @@ No header: row 1 is empty and rows 2 to 20 are the table (GDPNow's ticker map). 
 
 [`trailer_csv.txt`](trailer_csv.txt), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<generated>\d{14})")))` ([`Trailer`](../../src/flatread/_stages.py)).
 
-A pipe table whose last line is the 14-digit time it was generated (`20261106030225`). The trailer's group `generated` states that field on every row, read by `Format("%Y%m%d%H%M%S")`; a group `count` would be checked against the rows. A body that ends otherwise was cut: `TruncatedFileError`.
+A pipe table whose last line is the 14-digit time it was generated (`20261106030225`). The trailer's group `generated` states that field on every row, read by `Format("%Y%m%d%H%M%S")`; a group `count` would be checked against the rows. A body that ends otherwise was cut: `TruncatedFileError`. The table above the trailer is `Header()`'s to find, unless `table=` names another finder: `fr.Trailer(..., table=fr.Titled([...]))` for a table below titles.
 
 ```
 Symbol|CompanyName
@@ -1274,7 +1274,7 @@ A     A     P000000013000000000000000013OSTK20261120
 
 ### `Headers(lacking=...)`
 
-[`headers_csv.txt`](headers_csv.txt), an excerpt of a file FINRA publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<count>\d+)"), header=fr.Headers(lacking=[(), ("short_exempt_volume",)])))` ([`Headers`](../../src/flatread/_headers.py)).
+[`headers_csv.txt`](headers_csv.txt), an excerpt of a file FINRA publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<count>\d+)"), table=fr.Header(header=fr.Headers(lacking=[(), ("short_exempt_volume",)]))))` ([`Headers`](../../src/flatread/_headers.py)).
 
 The pre-2011 header, without `ShortExemptVolume`, then rows and the trailer count `3108`, which has no line ending. `lacking` names each header the file has been published under by the fields it lacks: the whole one, and the one without `short_exempt_volume`, which then reads as null. The count is the whole file's, so the excerpt alone raises `ControlTotalError`.
 
@@ -1575,7 +1575,7 @@ File_No,CIK,Registrant_Name,Address_1,Address_2,City,State,Zip_Code,Filing Date,
 
 [`zipped_file.txt`](zipped_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="GiftTravel", record="Travel"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Zip`](../../src/flatread/_stages.py)).
 
-A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`. A `str` names a member by its whole name exactly (`fr.Zip("2018Travel.xml")`), as `Sheet(sheet=...)` names a sheet.
+A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`. A `str` names a member by its whole name exactly (`fr.Zip("2018Travel.xml")`), as `Sheet(sheet=...)` names a sheet. A zip held in a zip is opened by a `source=` first, as `Transcoded`'s is: `fr.Zip("2018Travel.xml", source=fr.Zip("2018.zip"))`.
 
 Its twins: [`Zip(every=True)`](#zipeverytrue) reads every member the pattern matches, in name order, as one table; [`Zip(bare=True)`](#zipbaretrue) reads a body with no matching member whole.
 
