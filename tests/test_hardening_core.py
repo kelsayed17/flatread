@@ -1128,6 +1128,7 @@ class _NumberedBadly(msgspec.Struct, frozen=True, gc=False):
             r"^the field 'row''s Numbered's of is 'zzz', not one of \['file', 'table'\]$",
         ),
         (_Infinite, {"format": fr.Csv()}, r"^the field 'value''s NonFinite's inf is 1, not a str or None$"),
+        (_Volume, {"format": fr.Csv(), "empty": "yes"}, r"^the Reader's empty is 'yes', not a bool or None$"),
     ],
     ids=[
         "a format's word",
@@ -1137,6 +1138,7 @@ class _NumberedBadly(msgspec.Struct, frozen=True, gc=False):
         "a finder within one",
         "a marker's word",
         "a marker's text",
+        "the reader's own flag",
     ],
 )
 def test_a_setting_its_annotation_does_not_admit_is_refused_when_the_reader_is_built(
@@ -1339,8 +1341,9 @@ class _Text(msgspec.Struct, frozen=True, gc=False):
         (_Text, fr.HtmlRecords(record="p")),
         (_Text, fr.Sheet()),
         (_Text, fr.Pdf(_NoRecords())),
+        (_Text, fr.Derived(fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), lambda frame, _: frame)),
     ],
-    ids=["Xml", "XmlRecords", "Sdmx", "Html", "HtmlRecords", "Sheet", "Pdf"],
+    ids=["Xml", "XmlRecords", "Sdmx", "Html", "HtmlRecords", "Sheet", "Pdf", "Derived"],
 )
 def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
     row: type[msgspec.Struct],
@@ -1352,6 +1355,12 @@ def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
     )
     with pytest.raises(LayoutError, match=_exactly(message)):
         fr.Reader(row, format, source=fr.Transcoded(["cp1252"]))
+
+
+def test_a_derived_format_over_a_reader_of_text_takes_a_transcoded_source() -> None:
+    derived = fr.Derived(fr.Reader(_Text, fr.Csv()), lambda frame, _: frame.rename({"name": "Name"}))
+    reader = fr.Reader(_Text, derived, source=fr.Transcoded(["cp1252"]))
+    assert reader.rows("Name\nCaf\u00e9\n".encode("cp1252")) == [_Text("Caf\u00e9")]
 
 
 def test_a_meta_key_no_read_checks_is_refused_when_built_and_one_that_documents_a_field_is_not() -> None:

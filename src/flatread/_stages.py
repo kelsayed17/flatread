@@ -299,8 +299,8 @@ class Transcoded:
     after its last line (DOS's end-of-file mark). One none decodes raises ``EncodingError``, unless *lossy*: then a
     byte the last does not decode is U+FFFD. Raises ``LayoutError``, when built, for no encodings or one Python lacks.
     A format that decodes its own bytes (``Xml``, ``XmlRecords``, ``Sdmx``, ``Html``, ``HtmlRecords``, ``Sheet``,
-    ``Pdf``) reads them in the encoding its file declares, not the UTF-8 this hands it: a reader of one under it raises
-    ``LayoutError`` when built.
+    ``Pdf``, a ``Derived`` over one) reads them in the encoding its file declares, not the UTF-8 this hands it: a reader
+    of one under it raises ``LayoutError`` when built.
     """
 
     encodings: Sequence[str]
@@ -1181,6 +1181,11 @@ class Derived:
         if not callable(self.shape):
             msg = f"Derived's shape makes the inner reader's frame the row's cells: a callable, not {self.shape!r}"
             raise LayoutError(msg)
+
+    @property
+    def decodes(self) -> bool:
+        """Whether the inner reader's format decodes its own bytes, as an XML document's does: then so does this one."""
+        return bool(getattr(self.inner._format, "decodes", False))  # noqa: SLF001 (the inner reader's stage)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""

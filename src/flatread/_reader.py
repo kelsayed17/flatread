@@ -90,6 +90,7 @@ class Reader[RowT: msgspec.Struct]:
         for stage in (format, table, shape, source, *cleaners):
             _check_settings(stage)
         _check_setting("the Reader's null_values", null_values, Collection[str])
+        _check_setting("the Reader's empty", empty, bool | None)
         given: dict[str, object] = {"table": table, "shape": shape, "source": source}
         given |= {"cells": cells if len(cleaners) == 1 and cleaners[0] is cells else list(cleaners)}
         given |= {"null_values": list(null_values), "empty": empty}

@@ -66,10 +66,11 @@ the file wrong, raised at the first read, or let an `AttributeError` or a `TypeE
   `Titled([r"..."])`, `Long(keys=r"...")`, `HtmlRecords(heading_pattern=r"...")`, `Keyed(cell=r"...")`,
   `Sheet(sheet=re.compile(b"..."))`).
 - A setting of a `Label`, `Format`, `Flag`, `Joined`, `Span`, `Cell` or `Annotation` that its annotation does not
-  admit (`Label(1)`, `Format(5)`, `Flag(True, False)`, `Span("0", 3)`), as a stage's is.
+  admit (`Label(1)`, `Format(5)`, `Flag(True, False)`, `Span("0", 3)`), as a stage's is, and the reader's own `empty`
+  (`empty="yes"`).
 - A `Transcoded` source under a format that decodes its own bytes, in the encoding its file declares (`Xml`,
-  `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`), which read the UTF-8 it was handed as mojibake
-  (`CafÃ©`), or a sheet as a corrupt archive.
+  `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`, or a `Derived` whose inner reader reads one), which
+  read the UTF-8 it was handed as mojibake (`CafÃ©`), or a sheet as a corrupt archive.
 - A msgspec `Meta` key no read checks (`Meta(tz=True)`), which was dropped: a read checks `ge`, `gt`, `le`, `lt`,
   `multiple_of`, `min_length`, `max_length` and `pattern`, a pattern in polars' (Rust) regex dialect, not Python's. A
   key that documents a field (`title`, `description`, `examples`, `extra_json_schema`, `extra`) is taken.
