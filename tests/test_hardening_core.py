@@ -350,14 +350,17 @@ class _Named(msgspec.Struct, frozen=True, gc=False):
     count: Annotated[int, Label("Count")]
 
 
-def test_a_table_opens_only_where_a_row_begins_with_its_pattern_by_the_pattern_s_own_flags() -> None:
+def test_a_table_opens_only_where_a_row_fullmatches_its_pattern_by_the_pattern_s_own_flags() -> None:
     body = b"Symbol|Volume\nA Symbol|1\nSymbol|Volume\nB|2\n"
-    sections = [fr.Sectioned(re.compile("Symbol"), at=at, count=2) for at in (0, 1)]
+    sections = [fr.Sectioned(re.compile(r"Symbol\|Volume"), at=at, count=2) for at in (0, 1)]
     first, second = (fr.Reader(_Volume, fr.Csv(separator="|"), table=table) for table in sections)
     assert first.rows(body) == [_Volume("A Symbol", 1)]
     assert second.rows(body) == [_Volume("B", 2)]
     with pytest.raises(UnknownLayoutError, match=r"^the body has 1 table, at rows \[1\], not 2 from its first row$"):
         first.rows(b"Symbol|Volume\nA Symbol|1\n")
+    opening = fr.Reader(_Volume, fr.Csv(separator="|"), table=fr.Sectioned(re.compile("Symbol"), count=2))
+    with pytest.raises(UnknownLayoutError, match=r"^the body has 0 tables, at rows \[\], not 2 from its first row$"):
+        opening.rows(body)  # a row its pattern matches the start of opens none
     for pattern in (re.compile(r"(?i)name,count"), re.compile(r"NAME,COUNT", re.IGNORECASE)):
         reader = fr.Reader(_Named, fr.Csv(), table=fr.Sectioned(pattern, at=1, count=2))
         assert reader.rows(b"Name,Count\na,1\nName,Count\nb,2\n") == [_Named("b", 2)]

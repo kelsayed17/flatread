@@ -26,6 +26,7 @@ from flatread._columns import (
     _count,
     _decoded,
     _lines,
+    _polars_lines,
     _polars_regex,
     _stacked,
 )
@@ -1933,11 +1934,11 @@ class Beside:
 class Sectioned:
     """A file of several tables one after another (EIA's ``table1.csv``), each opening with its own header line.
 
-    A row opens a table where *pattern* matches at the start of its raw text (a CSV's line, a sheet's cells joined by
-    tabs, as :class:`Titled` reads them); the grid opens with one and holds *count* of them, or raises
-    ``UnknownLayoutError``. Table *at* (from 0) is its rows from its header line to the next table's, in which *table*
-    (:class:`Header` by default) finds the table. Its rows keep their numbers in the file. Raises ``LayoutError`` when
-    built for a pattern not compiled from ``str``, or an *at* that is no table of *count*.
+    A row opens a table where its raw text fullmatches *pattern* (a CSV's line, a sheet's cells joined by tabs, as
+    :class:`Titled` reads them); the grid opens with one and holds *count* of them, or raises ``UnknownLayoutError``.
+    Table *at* (from 0) is its rows from its header line to the next table's, in which *table* (:class:`Header` by
+    default) finds the table. Its rows keep their numbers in the file. Raises ``LayoutError`` when built for a pattern
+    not compiled from ``str``, or an *at* that is no table of *count*.
     """
 
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
@@ -1985,7 +1986,10 @@ class Sectioned:
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds in table *at*'s rows."""
-        starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.match(raw)]
+        if (regexes := _polars_lines([self.pattern], grid.raw)) is not None:
+            starts = grid.raw.str.contains(regexes[0]).arg_true().to_list()
+        else:  # a pattern polars' engine might read otherwise: Python's, row by row
+            starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.fullmatch(raw)]
         if starts[:1] != [0] or len(starts) != self.count:
             rows = grid.numbers.gather(starts).to_list()
             msg = f"the body has {_count(len(starts), 'table')}, at rows {rows}, not {self.count} from its first row"

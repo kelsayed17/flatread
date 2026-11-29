@@ -4732,7 +4732,7 @@ class TestAWrappedFinder:
         return [
             fr.Given({"table": "T"}, table=inner),
             fr.Given({"table": "T"}, table=fr.Beside(table=inner)),
-            fr.Given({"table": "T"}, table=fr.Sectioned(re.compile("Count"), table=inner)),
+            fr.Given({"table": "T"}, table=fr.Sectioned(re.compile(r"Count\tTitle"), table=inner)),
         ]
 
     def test_a_label_s_alternative_is_read_through_it(self) -> None:
@@ -5802,7 +5802,7 @@ _WPSR = (
 class TestASectionedFile:
     """``Sectioned(pattern, at=..., count=...)``: one table of a file of several."""
 
-    _STUB = re.compile(r'"?STUB_1"?,')
+    _STUB = re.compile(r'"?STUB_1"?,.*')
 
     @classmethod
     def _wpsr(cls, at: int, count: int = 2, pattern: re.Pattern[str] | None = None) -> fr.Reader[_Stub]:
@@ -6040,7 +6040,10 @@ class TestASpilledField:
             (fr.Titled([re.compile("Fails")]), b"Fails\nID|NAME|VALUE\n1|A|B|1.5\n"),
             (fr.Noted(), b"ID|NAME|VALUE\n1|A|B|1.5\nSource: SEC\n"),
             (fr.Given({"id": "1"}), b"NAME|VALUE\nA|B|1.5\n"),
-            (fr.Sectioned(re.compile("ID"), at=1, count=2), b"ID|NAME|VALUE\n0|Z|0\nID|NAME|VALUE\n1|A|B|1.5\n"),
+            (
+                fr.Sectioned(re.compile(r"ID\|NAME\|VALUE"), at=1, count=2),
+                b"ID|NAME|VALUE\n0|Z|0\nID|NAME|VALUE\n1|A|B|1.5\n",
+            ),
         ],
         ids=["Preamble", "Titled", "Noted", "Given", "Sectioned"],
     )

@@ -799,9 +799,9 @@ Its twins: [`Titled`, on a sheet](#titled-on-a-sheet) checks each row above the 
 
 ### `Sectioned`
 
-[`sectioned_csv.csv`](sectioned_csv.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), table=fr.Sectioned(re.compile(r'"STUB_1",'), at=0, count=2), shape=fr.Long(...), cells=[fr.Thousands()])` ([`Sectioned`](../../src/flatread/_stages.py)).
+[`sectioned_csv.csv`](sectioned_csv.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), table=fr.Sectioned(re.compile(r'"STUB_1",.*'), at=0, count=2), shape=fr.Long(...), cells=[fr.Thousands()])` ([`Sectioned`](../../src/flatread/_stages.py)).
 
-Two tables back to back, each opening with its own `"STUB_1",...` header of a different width (stocks, then supply). A row opens a table where the pattern matches the start of its raw text; the file holds `count` tables, and table `at` (from 0) is read, its rows keeping their numbers in the file. Each table's dated headings change weekly, so it is read long.
+Two tables back to back, each opening with its own `"STUB_1",...` header of a different width (stocks, then supply). A row opens a table where its raw text fullmatches the pattern; the file holds `count` tables, and table `at` (from 0) is read, its rows keeping their numbers in the file. Each table's dated headings change weekly, so it is read long.
 
 ```
 "STUB_1","10/30/26","10/23/26","Difference","Percent Change","10/31/25","Difference","Percent Change"
