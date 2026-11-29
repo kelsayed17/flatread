@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 import polars as pl
 
 from flatread._columns import Column
-from flatread._model import Cells, ReadContext, Stream, TableFinder
+from flatread._model import Cells, ReadContext, Stream, TableFinder, _freeze
 from flatread._stages import records_of
 from flatread.errors import ReadError
 
@@ -46,11 +46,14 @@ class Xml:
     does not raises ``LayoutError`` when built.
     """
 
+    #: A document is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
     root: str
     record: str
     namespaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         self._tags()
 
     def _tags(self) -> tuple[str, str]:
@@ -85,11 +88,14 @@ class XmlRecords:
     bind raises ``ReadError``, as it is evaluated.
     """
 
+    #: A document is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
     root: str
     record: str
     namespaces: Mapping[str, str] | Callable[[Root], Mapping[str, str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         self._root()
 
     def _root(self) -> str:

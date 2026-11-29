@@ -43,7 +43,8 @@ class AsWritten:
     No cell is blanked or trimmed: a cell of spaces is that text, a word for no value that word. A cell its format
     stored as a number, a boolean or a moment (a sheet's) is read as its text, where a text field otherwise refuses
     one, so a sheet's ``7`` is never ``"7"`` without a word, and a CUSIP or ZIP code stored as a number does not lose
-    its leading zeros unnoticed.
+    its leading zeros unnoticed. A field that is no text is typed from its cells as written: no cleaner cleans them,
+    and a word for no value is that word, which its type refuses.
 
     A dataclass where the other markers are tuples: a tuple of no fields would equal ``Link()``, and ``()``.
     """
@@ -196,7 +197,8 @@ class Link(NamedTuple):
 
     A cell with no link, or a link with no ``href``, holds no value; one with several raises.
 
-    Only an HTML reader (:class:`flatread.Html`, :class:`flatread.HtmlRecords`) reads it.
+    Only an HTML reader (:class:`flatread.Html`, :class:`flatread.HtmlRecords`) reads it: under another format, the
+    reader raises ``LayoutError`` when it is built.
     """
 
 

@@ -15,7 +15,7 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _second
-from flatread._model import ReadContext, Table
+from flatread._model import ReadContext, Table, _freeze
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 
 __all__ = ["Headers", "Named"]
@@ -89,6 +89,9 @@ class Headers:
     unread: Collection[str] = ()
     blank: Collection[str] = ()
 
+    def __post_init__(self) -> None:
+        _freeze(self)
+
     def check(self, columns: Sequence[Column], required: Collection[str]) -> None:
         """Refuse a lacked field that is no column, one that holds a value on every row, and a list of no headers."""
         if not self.lacking:
@@ -138,6 +141,9 @@ class Named:
     heading: Callable[[str], str] | None = None
     #: A header read by name: a field's Label may name alternatives.
     by_name: typing.ClassVar[bool] = True
+
+    def __post_init__(self) -> None:
+        _freeze(self)
 
     def check(self, columns: Sequence[Column], required: Collection[str]) -> None:
         """Refuse a word two fields' labels share and a required field that is no column."""

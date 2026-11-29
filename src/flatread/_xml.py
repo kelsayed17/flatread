@@ -123,6 +123,7 @@ def _no_records(root: str, record: str) -> str:
 
 def _paths(record: str, labels: Sequence[str], namespaces: Mapping[str, str]) -> tuple[etree.XPath, list[etree.XPath]]:
     """Return the *record* XPath and each field's (*labels*), compiled for *namespaces*; raise LayoutError."""
+    namespaces = dict(namespaces)  # lxml takes a dict's prefixes alone, not a read-only mapping's
     try:
         return (
             etree.XPath(record, namespaces=namespaces, smart_strings=False),

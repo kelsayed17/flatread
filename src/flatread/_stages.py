@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import io
 import re
+import types
 import typing
 import zipfile
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Collection, Generator, Iterator, Mapping, Sequence
@@ -21,6 +22,7 @@ from flatread._model import (
     Grid,
     HeaderRule,
     Lines,
+    Parser,
     PdfLine,
     ReadContext,
     Records,
@@ -29,6 +31,7 @@ from flatread._model import (
     Table,
     TableFinder,
     _check_stage,
+    _freeze,
 )
 from flatread._reader import Reader
 from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
@@ -295,6 +298,9 @@ class Transcoded:
     that reads it (``utf-16`` only where it opens with its byte-order mark), after dropping *eof*, a byte it ends with
     after its last line (DOS's end-of-file mark). One none decodes raises ``EncodingError``, unless *lossy*: then a
     byte the last does not decode is U+FFFD. Raises ``LayoutError``, when built, for no encodings or one Python lacks.
+    A format that decodes its own bytes (``Xml``, ``XmlRecords``, ``Sdmx``, ``Html``, ``HtmlRecords``, ``Sheet``,
+    ``Pdf``, a ``Derived`` over one) reads them in the encoding its file declares, not the UTF-8 this hands it: a reader
+    of one under it raises ``LayoutError`` when built.
     """
 
     encodings: Sequence[str]
@@ -303,6 +309,7 @@ class Transcoded:
     source: Source | None = None
 
     def __post_init__(self) -> None:
+        _freeze(self)
         if self.source is not None:
             _check_stage(self.source, "open", "source", Source)
         if getattr(self.source, "every", False):
@@ -343,7 +350,8 @@ class Csv:
     was cut; ``None`` leaves it unchecked. A blank line is a row of one empty cell. *misquoted* reads a quote that does
     not close its cell as text, and a cell left open at the end runs to it (``csv``'s ``strict`` off), for a file whose
     prose notes misquote (``"ts." Holdings o"``); a cell quoted cleanly still holds its separator. Raises
-    ``LayoutError`` when built for a separator or quote that is not one character, ends a line, or is the other.
+    ``LayoutError`` when built for a separator or quote that is not one character, ends a line, or is the other, and
+    for *misquoted* where nothing is quoted.
 
     *closing* is a separator closing a line, past its last cell: ``"always"``, every line's, the header's too (a line
     without it raises ``RaggedRowError``, naming it, and so does a quoted cell spanning lines, whose first line ends
@@ -371,6 +379,9 @@ class Csv:
                 raise LayoutError(msg)
         if self.separator == self.quote:
             msg = f"the Csv separator {self.separator!r} is its quote too, which tells no cell's end"
+            raise LayoutError(msg)
+        if self.quote is None and self.misquoted:
+            msg = "a Csv that quotes nothing (quote=None) misquotes no cell: misquoted takes a quote"
             raise LayoutError(msg)
 
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
@@ -513,6 +524,8 @@ class Sheet:
 
     #: A sheet stores date cells, so a date-and-time or time field may name no ``Format``: it reads them alone.
     moments: typing.ClassVar[bool] = True
+    #: A workbook is a zip of parts, each in the encoding it declares: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
     sheet: str | int | re.Pattern[str] | None = None
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
     #: read as its text's number, strictly (with ``cells=[Padded()]``, a number padded with spaces too).
@@ -878,6 +891,8 @@ class Pdf:
     struct's labels. A record naming a field the struct lacks is a fault of the reader, raised as ``LayoutError``.
     """
 
+    #: A PDF's text is in the encodings its fonts declare: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
     records: Records
     layout: Layout | None = None
 
@@ -922,6 +937,8 @@ class Sdmx:
     raises ``LayoutError`` when built.
     """
 
+    #: A message is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
     data_set: str
     root: str
     data_set_element: str
@@ -934,6 +951,7 @@ class Sdmx:
     rows: typing.Literal["observations", "series"] = "observations"
 
     def __post_init__(self) -> None:
+        _freeze(self)
         for name in (self.root, self.data_set_element, self.observation, self.annotations):
             self._tag(name)
         if self.rows not in ("observations", "series"):
@@ -1164,6 +1182,11 @@ class Derived:
             msg = f"Derived's shape makes the inner reader's frame the row's cells: a callable, not {self.shape!r}"
             raise LayoutError(msg)
 
+    @property
+    def decodes(self) -> bool:
+        """Whether the inner reader's format decodes its own bytes, as an XML document's does: then so does this one."""
+        return bool(getattr(self.inner._format, "decodes", False))  # noqa: SLF001 (the inner reader's stage)
+
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
         from flatread._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
@@ -1180,6 +1203,12 @@ def _check_header_rule(header: HeaderRule | None) -> None:
     """Raise ``LayoutError`` for a finder's *header* rule that is none: it has no ``match()`` and ``check()``."""
     if header is not None:
         _check_stage(header, "match", "header rule", HeaderRule, ("check",))
+
+
+def _check_finder(finder: TableFinder, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's)
+    """Call *finder*'s ``check_layout(columns, format)``, where it has one, as a reader does when it is built."""
+    if (check := getattr(finder, "check_layout", None)) is not None:
+        check(columns, format)
 
 
 def _header_table(
@@ -1479,6 +1508,13 @@ class Noted:
             msg = f"a noted table ends at a bare row or an undated one, not {self.ends!r}"
             raise LayoutError(msg)
 
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` for a table of dated rows under a format that is no sheet's, which stores no date."""
+        del columns
+        if self.ends == "undated" and not isinstance(format, Sheet):
+            msg = "a table of dated rows is a sheet's, whose cells say which are dates"
+            raise LayoutError(msg)
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table above the notes, refusing a cell past the first column among them."""
         if grid.height < self.header_row:
@@ -1500,11 +1536,10 @@ class Noted:
 
     def _ended(self, below: Grid, text: pl.DataFrame) -> pl.Series:
         """Return, for each row below the header, whether it is past the table's end."""
-        if self.ends == "undated":
-            if isinstance(below, Lines) or below.kinds is None:
-                msg = "a table of dated rows is a sheet's, whose cells say which are dates"
-                raise LayoutError(msg)
-            lead: pl.Series = below.kinds.get_column("0")
+        if self.ends == "undated":  # a sheet's grid, as the reader checks when it is built
+            kinds = typing.cast("Cells", below).kinds
+            assert kinds is not None  # noqa: S101 (a sheet of rows has columns, each cell of its kind)
+            lead: pl.Series = kinds.get_column("0")
             return lead.ne_missing("moment")
         rest = [pl.col(name).is_null() | (pl.col(name).str.strip_chars() == "") for name in text.columns[1:]]
         if not rest:
@@ -1530,14 +1565,20 @@ class Headerless:
     vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
+        _freeze(self)
         if self.skip < 0:
             msg = f"a headerless table skips no rows or some above it, not {self.skip}"
             raise LayoutError(msg)
-        if self.fields is not None:
-            if not self.fields or len(set(self.fields)) != len(self.fields):
-                msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
-                raise LayoutError(msg)
-            object.__setattr__(self, "fields", tuple(self.fields))
+        if self.fields is not None and (not self.fields or len(set(self.fields)) != len(self.fields)):
+            msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
+            raise LayoutError(msg)
+
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` for one of *fields* that is none of *columns*, the fields read from the cells."""
+        del format
+        if self.fields is not None and (stray := [f for f in self.fields if f not in {c.field for c in columns}]):
+            msg = f"the fields {stray} are no fields of the row read from its cells"
+            raise LayoutError(msg)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return every row of the grid below the skipped as a row, its cells under the fields' labels."""
@@ -1545,9 +1586,6 @@ class Headerless:
         fields = self.fields
         if fields is None:
             fields = [field for field in read.columns if field not in read.stated]
-        if stray := [field for field in fields if field not in read.columns]:
-            msg = f"the fields {stray} are no fields of the row read from its cells"
-            raise LayoutError(msg)
         labels = [read.columns[field].label for field in fields]
         width = len(labels)
         if isinstance(grid, Lines):
@@ -1589,7 +1627,7 @@ class Given:
 
     def __post_init__(self) -> None:
         _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
-        object.__setattr__(self, "values", dict(self.values))
+        object.__setattr__(self, "values", types.MappingProxyType(dict(self.values)))  # its own, read-only
         for field, value in self.values.items():
             if value is not None and not isinstance(value, str):
                 msg = f"the given value {value!r} of {field!r} is no text, its field's cells' kind"
@@ -1620,6 +1658,10 @@ class Given:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Hand the reader's check to the table's own finder, the given fields none of *columns*."""
+        _check_finder(self.table, columns, format)
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
         read.stated.update(self.values)  # each a field of the row's: the reader refuses another when it is built
@@ -1641,12 +1683,13 @@ class Beside:
     table: TableFinder = dataclasses.field(default_factory=Header)
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
-        if self.at is not None:
-            if not self.at or any(place < 0 for place in self.at) or len(set(self.at)) != len(self.at):
-                msg = f"a table's columns are distinct places from 0, not {list(self.at)!r}"
-                raise LayoutError(msg)
-            object.__setattr__(self, "at", tuple(self.at))
+        if self.at is not None and (
+            not self.at or any(place < 0 for place in self.at) or len(set(self.at)) != len(self.at)
+        ):
+            msg = f"a table's columns are distinct places from 0, not {list(self.at)!r}"
+            raise LayoutError(msg)
 
     @property
     def stated(self) -> frozenset[str]:
@@ -1668,11 +1711,16 @@ class Beside:
         """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
         return bool(getattr(self.table, "by_name", False))
 
-    def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return the table found in the grid's table columns alone."""
-        if isinstance(grid, Lines):
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` under a format that is no sheet's, then hand the check to the table's own finder."""
+        if not isinstance(format, Sheet):
             msg = "a table beside others is a sheet's, whose columns stand apart"
             raise LayoutError(msg)
+        _check_finder(self.table, columns, format)
+
+    def find(self, grid: Grid, read: ReadContext) -> Table:
+        """Return the table found in the grid's table columns alone."""
+        assert isinstance(grid, Cells)  # noqa: S101 (a sheet's, as the reader checks when it is built)
         places = list(
             range(len(read.columns.keys() - self.stated - read.stated.keys())) if self.at is None else self.at
         )
@@ -1748,6 +1796,10 @@ class Sectioned:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Hand the reader's check to the table's own finder."""
+        _check_finder(self.table, columns, format)
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds in table *at*'s rows."""
         starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.match(raw)]
@@ -1773,6 +1825,7 @@ class Titled:
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_header_rule(self.header)
         if not self.titles:
             msg = "Titled names no titles: a table below none is Header()"
@@ -1836,6 +1889,7 @@ class Cut:
     header: HeaderRule | None = None
 
     def __post_init__(self) -> None:
+        _freeze(self)
         _check_header_rule(self.header)
         if self.header_row < 1:
             msg = f"the header row {self.header_row} is no row of a grid, whose rows count from 1"
@@ -1998,6 +2052,17 @@ class Found:
             )
             raise LayoutError(msg)
 
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` for a key or a section field that is none of *columns*, the fields read from cells."""
+        del format
+        fields = {column.field for column in columns}
+        if self.key not in fields:
+            msg = f"the key {self.key!r} is no field read from a column"
+            raise LayoutError(msg)
+        if self.section_field and self.section_field not in fields:
+            msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
+            raise LayoutError(msg)
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table below the row naming the key field, a column per field (or per cell, *open*)."""
         columns, by_word, key_words = self._words(read)
@@ -2030,12 +2095,7 @@ class Found:
 
     def _words(self, read: ReadContext) -> tuple[list[Column], dict[str, str], set[str]]:
         """Return the columns a header may name, the label each word names, and the key field's words."""
-        if not (keyed := [column for column in read.columns.values() if column.field == self.key]):
-            msg = f"the key {self.key!r} is no field read from a column"
-            raise LayoutError(msg)
-        if self.section_field and self.section_field not in read.columns:
-            msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
-            raise LayoutError(msg)
+        key = read.columns[self.key]  # a field of the row's, as the reader checks when it is built
         columns = [c for c in read.columns.values() if c.field not in read.stated and c.field != self.section_field]
         words = [
             (word, column.label) for column in columns for word in (column.label.partition(_NUL)[0], *column.aliases)
@@ -2043,7 +2103,7 @@ class Found:
         if len(by_word := dict(words)) != len(words):
             msg = f"two fields share a label: {sorted(word for word, _ in words)}"
             raise LayoutError(msg)
-        return columns, by_word, {keyed[0].label, *keyed[0].aliases}
+        return columns, by_word, {key.label, *key.aliases}
 
     def _header(
         self, table: Table, widths: pl.Series, by_word: Mapping[str, str], key_words: Collection[str], read: ReadContext
@@ -2167,6 +2227,7 @@ class Long:
     by_key: bool = False
 
     def __post_init__(self) -> None:
+        _freeze(self)
         if self.key_count < 1:
             msg = f"a long table's header names at least one key, not {self.key_count}"
             raise LayoutError(msg)
@@ -2174,20 +2235,26 @@ class Long:
             msg = f"an empty value cell is kept or dropped, not {self.empty_cells!r}"
             raise LayoutError(msg)
 
-    def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* read long, under the record's labels and the key and value fields' labels."""
-        *fields, value_column = columns[: len(columns)]
-        key_columns, fields = fields[len(fields) - self.key_count :], fields[: len(fields) - self.key_count]
-        if stray := set(self.beside) - {column.field for column in fields}:
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a *beside* field no record field is, or key fields no group of *keys* names."""
+        del table
+        fields = list(columns[:-1])
+        keys, record = fields[len(fields) - self.key_count :], fields[: len(fields) - self.key_count]
+        if stray := set(self.beside) - {column.field for column in record}:
             msg = f"beside names {sorted(stray)}, which are no record fields of the long row"
             raise LayoutError(msg)
         if (
             self.key_count > 1
             and not self.repeats
-            and (unnamed := [k.field for k in key_columns if k.field not in self.keys.groupindex])
+            and (unnamed := [key.field for key in keys if key.field not in self.keys.groupindex])
         ):
             msg = f"the key fields {unnamed} are named by no group of {self.keys.pattern!r}, and no heading repeats"
             raise LayoutError(msg)
+
+    def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
+        """Return *table* read long, under the record's labels and the key and value fields' labels."""
+        *fields, value_column = columns[: len(columns)]
+        key_columns, fields = fields[len(fields) - self.key_count :], fields[: len(fields) - self.key_count]
         fields = [column for column in fields if column.field not in read.stated]
         record = [column for column in fields if column.field not in self.beside]
         names = table.cells.columns
@@ -2372,6 +2439,9 @@ class Observations:
     period: str = "time_period"
     value: str = "obs_value"
     status: str = "obs_status"
+
+    def __post_init__(self) -> None:
+        _freeze(self)
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
         """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""

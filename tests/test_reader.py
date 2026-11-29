@@ -723,8 +723,8 @@ def test_a_dated_table_runs_while_its_first_cell_is_a_date_cell() -> None:
     assert reader.rows(body) == [Level(dt.date(2026, 1, 2), 1.0), Level(dt.date(2026, 1, 3), None)]
     with pytest.raises(ReadError, match="row 3 holds a cell past its first column under the table, ending at row 3"):
         reader.frame(workbook({"S": [["day", "level"], [dt.date(2026, 1, 2), 1.0], ["2026-01-03", 2.0]]}))
-    with pytest.raises(LayoutError, match="a sheet's"):
-        fr.Reader(Level, fr.Csv(), table=fr.Noted(ends="undated")).frame(b"day,level\n2026-01-02,1\n")
+    with pytest.raises(LayoutError, match="a sheet's"):  # when the reader is built
+        fr.Reader(Level, fr.Csv(), table=fr.Noted(ends="undated"))
 
 
 def test_a_table_beside_others_reads_its_own_columns_alone() -> None:
@@ -747,8 +747,8 @@ def test_a_table_beside_others_reads_its_own_columns_alone() -> None:
         titled.frame(workbook({"S": [["Weekly", None, "x"]]}))
     with pytest.raises(UnknownLayoutError, match="the sheet has 3 columns, and the table's column 3"):
         placed.frame(workbook({"S": [["key", "week", "series"]]}))
-    with pytest.raises(LayoutError, match="a sheet's"):
-        fr.Reader(_Erratum, fr.Csv(), table=fr.Beside()).frame(b"week,series,value\n")
+    with pytest.raises(LayoutError, match="a sheet's"):  # when the reader is built
+        fr.Reader(_Erratum, fr.Csv(), table=fr.Beside())
 
 
 @pytest.mark.parametrize("at", [[], [-1], [0, 0]])
@@ -2023,11 +2023,11 @@ class TestLong:
             (Two, fr.Long(keys=re.compile(r"(?P<year>\d{4})"), key_count=2), r"the key fields \['measure'\] are named"),
         ],
     )
-    def test_a_long_shape_its_row_does_not_fit_is_refused_when_read(
+    def test_a_long_shape_its_row_does_not_fit_is_refused_when_built(
         self, row: type[msgspec.Struct], long: fr.Long, words: str
     ) -> None:
         with pytest.raises(LayoutError, match=words):
-            fr.Reader(row, fr.Csv(), shape=long).rows(b"Name,2001\na,1\n")
+            fr.Reader(row, fr.Csv(), shape=long)
 
 
 class TestFound:
@@ -2125,9 +2125,9 @@ class TestFound:
             (fr.Found(key="cik", section="Type: ", section_field="nope"), "is no field of the row"),
         ],
     )
-    def test_a_found_table_its_row_has_not_is_refused(self, found: fr.Found, words: str) -> None:
+    def test_a_found_table_its_row_has_not_is_refused_when_built(self, found: fr.Found, words: str) -> None:
         with pytest.raises(LayoutError, match=words):
-            fr.Reader(self.Filer, fr.Csv(), table=found).rows(b"CIK\n1\n")
+            fr.Reader(self.Filer, fr.Csv(), table=found)
 
     def test_a_section_without_its_field_or_a_word_two_fields_share_is_refused(self) -> None:
         with pytest.raises(LayoutError, match="go together"):
@@ -2385,9 +2385,9 @@ class TestReport:
             (fr.Keyed(key_field="nope"), "no field of the row"),
             (fr.Keyed(key_field="value"), "a value field after it"),
         ]:
-            with pytest.raises(LayoutError, match=words):
-                fr.Reader(Row, fr.Text(), table=report, shape=keyed).rows(b"a 1\n")
-        with pytest.raises(LayoutError, match="reads text lines, not a sheet's cells"):
+            with pytest.raises(LayoutError, match=words):  # when the reader is built
+                fr.Reader(Row, fr.Text(), table=report, shape=keyed)
+        with pytest.raises(LayoutError, match="reads text lines, not a sheet's cells"):  # as it reads the sheet
             fr.Reader(Row, fr.Sheet(sheet="S"), shape=fr.Keyed(key_field="name")).rows(
                 workbook({"S": [["name", "value"], ["a", "1"]]})
             )

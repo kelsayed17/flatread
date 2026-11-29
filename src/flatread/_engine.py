@@ -146,6 +146,10 @@ class Engine[RowT: msgspec.Struct]:
         self.number_text = frozenset(
             field.name for field in fields if any(isinstance(meta, NumberText) for meta in _metadata(field.type))
         )
+        #: The fields marked ``Link()``: each cell's link's ``href``, which only a page's format reads.
+        self.links = frozenset(
+            field.name for field in fields if any(isinstance(meta, Link) for meta in _metadata(field.type))
+        )
         #: The fields marked ``Carried()``: an empty cell is the one above it, once cleaned, before it is typed.
         self.carried = frozenset(
             field.name for field in fields if any(isinstance(meta, Carried) for meta in _metadata(field.type))
@@ -595,9 +599,20 @@ def _check_non_finite(name: str, scalar: object, marker: NonFinite) -> None:
 def _check_metas(columns: Sequence[Column], metas: Mapping[str, Sequence[msgspec.Meta]]) -> None:
     """Raise ``LayoutError`` for a msgspec ``Meta`` a field cannot be held to.
 
-    A text's bound (a pattern, a length) on a field that is no text, or a pattern polars' regex engine cannot compile:
-    it checks the pattern on every read, and has no look-around.
+    A key no read checks (``tz``), which msgspec's own validation holds the field to: a read checks the bounds of
+    :data:`_BOUNDS` alone, and leaves the keys that document a field (its JSON schema's ``title``, ``description``,
+    ``examples``, ``extra_json_schema`` and ``extra``). A text's bound (a pattern, a length) on a field that is no text,
+    or a pattern polars' regex engine cannot compile: it checks the pattern on every read, in polars' (Rust) regex
+    dialect, not Python's, which has no look-around and whose ``$`` matches at the text's end alone.
     """
+    for name, held in metas.items():
+        for meta in held:
+            if unchecked := [key for key, _ in meta.__rich_repr__() if key not in _BOUNDS and key not in _DOCUMENTS]:
+                msg = (
+                    f"the field {name!r}'s Meta sets {unchecked[0]}, which no read checks: a read checks ge, gt, le,"
+                    " lt, multiple_of, min_length, max_length and pattern, matched in polars' (Rust) regex dialect"
+                )
+                raise LayoutError(msg)
     scalars = {column.field: column.scalar for column in columns}
     for name, held in metas.items():
         if scalars[name] is not str and (
@@ -738,6 +753,8 @@ def _refuse_values(values: pl.Series, wrong: pl.Series, column: Column, what: st
 #: Each msgspec ``Meta`` bound, the polars test a value passes, and how a failure reads.
 #: The msgspec ``Meta`` bounds of a text, which a field of another type does not take.
 _TEXT_BOUNDS: typing.Final = ("pattern", "min_length", "max_length")
+#: The msgspec ``Meta`` keys that document a field (its JSON schema's), which hold no value to anything.
+_DOCUMENTS: typing.Final = frozenset({"title", "description", "examples", "extra_json_schema", "extra"})
 
 _BOUNDS: typing.Final[dict[str, tuple[typing.Callable[[pl.Series, typing.Any], pl.Series], str]]] = {
     "ge": (lambda value, bound: value >= bound, "at least"),
