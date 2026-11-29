@@ -1310,6 +1310,14 @@ def _check_finder(finder: TableFinder, columns: Sequence[Column], format: Parser
         check(columns, format)
 
 
+def _finders(finder: TableFinder) -> Iterator[TableFinder]:
+    """Yield *finder* and each finder it hands its grid on to, outermost first (a ``Given``'s own *table*)."""
+    yield finder
+    while isinstance(finder, (Given, Beside, Sectioned, Trailer)):
+        finder = finder.table
+        yield finder
+
+
 def _header_table(
     grid: Grid, read: ReadContext, *, strip: bool = False, header_rule: HeaderRule | None = None
 ) -> Table:

@@ -855,8 +855,8 @@ def test_a_given_value_is_typed_as_its_field_not_coerced() -> None:
         name: Annotated[str, Label("Name")]
 
     assert fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3"})).rows(b"Name\na\n") == [Coded(3, "a")]
-    with pytest.raises(ReadError, match=r"^the 'code' value '3\.7' of the given values is not a whole number$"):
-        fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3.7"})).rows(b"Name\na\n")
+    with pytest.raises(LayoutError, match=r"^the 'code' value '3\.7' of the given values is not a whole number$"):
+        fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3.7"}))  # refused when built: every read would refuse it
 
 
 def test_a_csv_splits_by_any_one_character_and_takes_a_quote_of_one() -> None:

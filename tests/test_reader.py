@@ -146,7 +146,6 @@ def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
 def test_a_stated_value_no_row_states_is_named_by_what_states_it() -> None:
     named = re.compile(r"prices(?P<stamp>\d+)")
     for reader, body, where in (
-        (fr.Reader(_Stamped, fr.Csv(), table=fr.Given({"stamp": "20261340"})), b"symbol\nACME\n", "the given values"),
         (
             fr.Reader(_Stamped, fr.Csv(), source=fr.Zip(named, every=True)),
             _zipped({"prices20261340": b"symbol\nACME\n"}),
@@ -235,6 +234,40 @@ def test_a_stated_value_breaking_a_rule_names_where_it_was_stated(
         with pytest.raises(ReadError) as caught:
             reader.rows(body)
         assert (str(caught.value), caught.value.row, caught.value.label) == (message, at, "code")
+
+
+@pytest.mark.parametrize(
+    ("row", "values", "words"),
+    [
+        (
+            _Stamped,
+            {"stamp": "20261340"},
+            "the 'stamp' value '20261340' of the given values is not a date written %Y%m%d",
+        ),
+        (_Required, {"code": "NA"}, "the 'code' value of the given values is empty, and every row holds one"),
+        (_OneOrTwo, {"code": "3"}, "the 'code' value 3 of the given values is not one of its values [1, 2]"),
+        (_AtLeastFive, {"code": "3"}, "the 'code' value 3 of the given values is not at least 5"),
+        (
+            _Rate,
+            {"code": "nan"},
+            "the 'code' value nan of the given values is NaN or an infinity, which is no number here",
+        ),
+    ],
+    ids=["type", "a word for none", "Literal", "Meta", "NaN"],
+)
+def test_a_given_value_its_field_refuses_is_refused_when_the_reader_is_built(
+    row: type[msgspec.Struct], values: dict[str, str], words: str
+) -> None:
+    # Every read would refuse it, so the reader is declared wrong, wherever its finders hand the Given on.
+    for format, table in (  # noqa: A001 (the stage's name)
+        (fr.Csv(), fr.Given(values)),
+        (fr.Csv(), fr.Trailer(re.compile("END"), table=fr.Given(values))),
+        (fr.Csv(), fr.Sectioned(re.compile("symbol"), table=fr.Given(values))),
+        (fr.Sheet(), fr.Beside(table=fr.Given(values))),
+    ):
+        with pytest.raises(LayoutError) as caught:
+            fr.Reader(row, format, table=table, null_values=["NA"])
+        assert str(caught.value) == words
 
 
 def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:

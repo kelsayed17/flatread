@@ -217,11 +217,10 @@ class Engine[RowT: msgspec.Struct]:
             else:  # a field the file states once, for every row (a trailer's stamp, a sheet's Cell)
                 where = read.stated_at.get(column.field, "the stated values")  # its row, or what states it
                 if (cell := read.cells.get(column.field)) is not None:  # typed by its kind, as its column's cell
-                    value = self._typed(column, cell, cleaners, cell.numbers)
+                    value = self._held(column, self._typed(column, cell, cleaners, cell.numbers), where)
                 else:
-                    text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                    value = self._from_text(column, self._blanked(column, text, cleaners), where)
-                typed.append(self._held(column, value, where).new_from_index(0, table.cells.height))
+                    value = self.stated(column, read.stated[column.field], cleaners, where)
+                typed.append(value.new_from_index(0, table.cells.height))
         frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
 
@@ -482,6 +481,15 @@ class Engine[RowT: msgspec.Struct]:
         for column in self._own:
             self._refuse_bounds(column, frame[column.field], numbers)
         return frame
+
+    def stated(self, column: Column, text: str | None, cleaners: Sequence[Cleaner], at: int | str) -> pl.Series:
+        """Return *column*'s one value, the *text* a stage states for every row, typed and checked as a cell is.
+
+        Its errors name *at*, where it was stated (:meth:`_held`): a reader types a ``Given``'s values so when it is
+        built, as each read would.
+        """
+        value = self._from_text(column, self._blanked(column, pl.Series(column.label, [text], pl.String), cleaners), at)
+        return self._held(column, value, at)
 
     def _held(self, column: Column, value: pl.Series, at: int | str) -> pl.Series:
         """Return *column*'s *value*, which a stage states for every row, checked as a row's is, its errors naming *at*.

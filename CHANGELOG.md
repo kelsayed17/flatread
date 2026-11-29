@@ -93,6 +93,10 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
   of one's own checks so by defining `check(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
   their own finder.
+- A `Given` value its field refuses (`Given({"code": "3.7"})` for a field of whole numbers), which every read
+  refused: a reader types each given value when it is built, as a read types it, and holds it to the rules a row's
+  value is held to (a word for no value where every row holds one, its `Literal`, a `Meta` bound, NaN), the error
+  naming the value and what refuses it (`the 'code' value '3.7' of the given values is not a whole number`).
 - A declaration that never reads: `HtmlRecords(heading=...)` without `heading_pattern`, or the reverse (its
   `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
   `Csv(quote=None, misquoted=True)`. `AsWritten()` on a field that is no text still reads: each of its cells is typed
@@ -134,19 +138,18 @@ of these; a body read before to the right rows reads to the same rows:
   `ReadError.label` and in the `Column` a cleaner is handed, where its later column's internal name (`%\x001`)
   leaked.
 - **A message counts one in the singular**: `row 2 has 1 field`, `not 1 member`, `the body has 1 row`.
-- **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses,
-  names the trailer's or the title's row, where it named row 1. One no row states, a given value or a part's name's,
-  is named by what states it, with no row (`the 'stamp' value '20261340' of the given values is not a date written
-  %Y%m%d`, `... of the part's name ...`), where it was the `'stamp'` cell of row 1. `ReadContext.stated_at` holds
-  where each value was stated, its row or what states it, the one place a stage of one's own records one's origin
-  (one it records none for is `the stated values`). Every other error of a stated value names it so too: no value
-  where every row holds one, one outside its `Literal` or a `Meta` bound, and NaN or an infinity, where each named the
-  table's first row (a `Cell`'s names its cell's row). A body that is its trailer alone raises
-  `UnknownLayoutError`, its header missing, where it said the body was cut. `Observations` names the body outside a
-  zip, where it said `None`, and the observation's row and column. Each error whose message names a row or a record
-  sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
-  `HtmlRecords`' text runs, `HtmlRecords`' elements and headings, an HTML table's ragged row, and `Xml`'s and
-  `XmlRecords`' records.
+- **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses, names
+  the trailer's or the title's row, where it named row 1. One no row states, a part's name's, is named by what states
+  it, with no row (`the 'stamp' value '20261340' of the part's name is not a date written %Y%m%d`), where it was the
+  `'stamp'` cell of row 1; a given value is refused when the reader is built (above). `ReadContext.stated_at` holds
+  where each value was stated, its row or what states it, the one place a stage of one's own records one's origin (one
+  it records none for is `the stated values`). Every other error of a stated value names it so too: no value where every
+  row holds one, one outside its `Literal` or a `Meta` bound, and NaN or an infinity, where each named the table's first
+  row (a `Cell`'s names its cell's row). A body that is its trailer alone raises `UnknownLayoutError`, its header
+  missing, where it said the body was cut. `Observations` names the body outside a zip, where it said `None`, and the
+  observation's row and column. Each error whose message names a row or a record sets `ReadError.row`, and `label` where
+  it names one: the CSV tokenizer's (the row by its first line), `Html`'s and `HtmlRecords`' text runs, `HtmlRecords`'
+  elements and headings, an HTML table's ragged row, and `Xml`'s and `XmlRecords`' records.
 
 **One way to say each thing.** A second review of 1.0 found one idea spelled several ways, and rules some stages
 kept and their peers did not. Each is one now; a reader that spelled it another way changes so:
