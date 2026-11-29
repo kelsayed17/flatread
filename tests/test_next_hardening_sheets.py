@@ -311,23 +311,58 @@ class _Moment(msgspec.Struct, frozen=True, gc=False):
     at: Annotated[dt.datetime, fr.Label("Day")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="next reads an .xlsx date cell of serial 60, Excel's 1900-02-29, as fastexcel does, 1900-02-28 (60.5 as"
-    " 1900-02-28 12:00), where 7.x's SheetFile refused it; a BIFF3 or BIFF4 one is refused (_excel._biff_text)",
-)
+class _DayAndNumber(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, fr.Label("Day")]
+    n: Annotated[int, fr.Label("N")]
+
+
 @pytest.mark.parametrize("null_values", [[], ["."]], ids=["no words for none", "a word for none"])
 @pytest.mark.parametrize(("row", "serial"), [(_Day, 60.0), (_Moment, 60.5)], ids=["date", "datetime"])
 def test_a_date_cell_on_excels_day_60_is_refused(
     null_values: list[str], row: type[msgspec.Struct], serial: float
 ) -> None:
+    # fastexcel reads serial 60, the 1900-02-29 Excel's 1900 system counts, as serial 59's day: the cell is refused,
+    # as a BIFF3 or BIFF4 one is, beside a cell of day 59 itself.
     body = _raw(
         f'<row r="1">{_text("A1", "Day")}</row>',
         f'<row r="2">{_day("A2", 59.0)}</row>',
         f'<row r="3">{_day("A3", serial)}</row>',
     )
-    with pytest.raises(ReadError, match="1900-02-29"):
+    with pytest.raises(ReadError, match=r"^the cell A3 is Excel's day 60, 1900-02-29, which no calendar has$"):
         fr.Reader(row, fr.Sheet(sheet="S"), null_values=null_values).rows(body)
+
+
+def test_a_day_60_date_cell_is_refused_wherever_the_sheet_holds_it() -> None:
+    # Above the header, outside the table: refused as xlrd's reading of a BIFF3 or BIFF4 workbook refuses it.
+    body = _raw(
+        f'<row r="1">{_day("A1", 60.0)}</row>',
+        f'<row r="2">{_text("A2", "Day")}</row>',
+        f'<row r="3">{_day("A3", 61.0)}</row>',
+    )
+    with pytest.raises(ReadError, match=r"^the cell A1 is Excel's day 60, 1900-02-29, which no calendar has$"):
+        fr.Reader(_Day, fr.Sheet(sheet="S"), table=fr.Header(header_row=2)).rows(body)
+
+
+class _Written(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[str, fr.Label("Day"), fr.AsWritten()]
+
+
+def test_a_number_cell_of_60_under_a_day_59_date_cell_is_no_date_cell() -> None:
+    # The date cell has the column loaded as durations, where the number cell is 60 days too: it is no date cell.
+    body = _raw(
+        f'<row r="1">{_text("A1", "Day")}</row>',
+        f'<row r="2">{_day("A2", 59.0)}</row>',
+        '<row r="3"><c r="A3"><v>60</v></c></row>',
+    )
+    assert fr.Reader(_Written, fr.Sheet(sheet="S")).rows(body) == [_Written("1900-02-28 00:00:00"), _Written("60")]
+
+
+def test_a_number_cell_of_60_is_no_date_cell_and_the_day_59_beside_it_reads() -> None:
+    body = _raw(
+        f'<row r="1">{_text("A1", "Day")}{_text("B1", "N")}</row>',
+        f'<row r="2">{_day("A2", 59.0)}<c r="B2"><v>60</v></c></row>',
+    )
+    assert fr.Reader(_DayAndNumber, fr.Sheet(sheet="S")).rows(body) == [_DayAndNumber(dt.date(1900, 2, 28), 60)]
 
 
 def test_days_59_and_61_read_as_their_dates() -> None:

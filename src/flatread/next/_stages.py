@@ -647,7 +647,7 @@ class Sheet:
         """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
-        from flatread._excel import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
+        from flatread._excel import _BoundedXlsx, _loading, _refuse_day_60, _workbook  # noqa: PLC0415
 
         body = stream.read()
         if _biff(body):
@@ -731,6 +731,7 @@ class Sheet:
                 .alias(c)
                 for c in timed
             )
+            _refuse_day_60(workbook, name, {c: places[int(c)] for c in timed}, kinds=kinds, moments=moments)
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
         cells = Cells(
             text=text,
