@@ -100,16 +100,16 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv venv "$RUNNER_TEMP/core" && uv pip install --python "$RUNNER_TEMP/core/bin/python" .
-      # The plain-text readers import on the core dependencies alone; each extra brings its own family's modules.
-      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread.archives, flatread.delimited, flatread.fixed, flatread.found, flatread.grids, flatread.layout, flatread.reports"'
+      # Every stage loads on the core dependencies alone; each extra brings its own format's module, loaded on a read.
+      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread as fr, flatread.extend; [getattr(fr, n) for n in fr.__all__]"'
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[excel]"
-      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread.sheets"'
+      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._excel"'
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[xml]"
-      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread.markup, flatread.sdmx"'
+      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._xml, flatread._sdmx"'
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[html]"
-      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread.pages"'
+      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._html"'
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[pdf]"
-      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread.pdf"'
+      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._pdf"'
 
   audit:
     name: Dependency vulnerability audit

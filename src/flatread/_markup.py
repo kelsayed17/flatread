@@ -1,8 +1,8 @@
 """XML documents: a table whose records are its root's children (Xml), or records an XPath finds (XmlRecords).
 
-Both parse the body with :func:`flatread.markup.parse_xml` (entities left unexpanded, no network, a cut body refused)
-and read each record by the rules of :mod:`flatread.markup`, whose readers they port. Their grid is every record's
-text under the struct's labels. A name or path may write a prefix *namespaces* binds (``mes:Structure``).
+Both parse the body with :func:`flatread._xml.parse_xml` (entities left unexpanded, no network, a cut body refused).
+Their grid is every record's text under the struct's labels. A name or path may write a prefix *namespaces* binds
+(``mes:Structure``).
 """
 
 import dataclasses
@@ -12,12 +12,15 @@ from collections.abc import Callable, Mapping, Sequence
 import polars as pl
 
 from flatread._columns import Column
+from flatread._model import Cells, ReadContext, Stream, TableFinder
+from flatread._stages import records_of
 from flatread.errors import ReadError
-from flatread.next._model import Cells, ReadContext, Stream, TableFinder
-from flatread.next._stages import records_of
 
 if typing.TYPE_CHECKING:
     from lxml import etree
+
+#: An XML document's root, lxml's: an alias, so a signature that names one loads no XML parser.
+type Root = etree._Element  # noqa: SLF001 (lxml's element type, as lxml names it)
 
 __all__ = ["Xml", "XmlRecords"]
 
@@ -84,9 +87,7 @@ class XmlRecords:
 
     root: str
     record: str
-    namespaces: Mapping[str, str] | Callable[[etree._Element], Mapping[str, str]] = dataclasses.field(
-        default_factory=dict
-    )
+    namespaces: Mapping[str, str] | Callable[[Root], Mapping[str, str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._root()

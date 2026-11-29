@@ -1,17 +1,17 @@
-"""``docs/examples/README.md`` shows each reader piece on a small excerpt of a real recorded file it reads.
+"""``docs/examples/README.md`` shows each stage, option and field marker on a small excerpt of a real file it reads.
 
-These checks keep the README and its folder in step: every link in it resolves (an excerpt, a reader's module, another
-section), each excerpt has its section, whose block is the file as it is, and every reader and switch a heading names
-is one flatread has, so a rename cannot leave the README behind.
+These checks keep the README and its folder in step: every link in it resolves (an excerpt, a stage's module, another
+section), each excerpt has its section, whose block is the file as it is, and every stage, marker and parameter a
+heading names is one flatread exports, so a rename cannot leave the README behind.
 """
 
-import importlib
+import annotationlib
+import ast
 import inspect
-import pkgutil
 import re
 from pathlib import Path
 
-import flatread
+import flatread as fr
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "examples"
 _README = (_EXAMPLES / "README.md").read_text(encoding="utf-8")
@@ -49,47 +49,29 @@ def test_the_readme_shows_every_example_as_its_file_is() -> None:
     assert [name for name in files if shown[name] != _text((_EXAMPLES / name).read_bytes())] == []
 
 
-#: Every public class of flatread's modules, by name: the class-per-quirk readers the examples are filed under, not
-#: flatread.next's stages, some of which share a name (``Transcoded``).
-_CLASSES = {
-    name: value
-    for module in pkgutil.iter_modules(flatread.__path__)
-    if module.name != "next"
-    for name, value in vars(importlib.import_module(f"flatread.{module.name}")).items()
-    if inspect.isclass(value) and value.__module__.startswith("flatread.") and not name.startswith("_")
-}
+def _unknown(token: str) -> list[str]:
+    """Return what a heading's code *token* names that flatread lacks: ``Name``, ``Name(param=)`` or ``Name(arg)``.
+
+    A token is an export (``Csv``) or a call of one setting its parameters (``Csv(quote=None)``), where ``...`` stands
+    for arguments not shown (``Trailer(...)``, ``Found(section=...)``). Any other positional argument is returned too:
+    its parameter is not named, so nothing checks it.
+    """
+    named = ast.parse(token, mode="eval").body
+    call = named if isinstance(named, ast.Call) else None
+    name = call.func if call else named
+    if not isinstance(name, ast.Name) or name.id not in fr.__all__:
+        return [ast.unparse(name)]
+    if call is None:
+        return []
+    # A stage's own parameters, its annotations unevaluated: one may name a class its module imports only to type it.
+    signature = inspect.signature(getattr(fr, name.id), annotation_format=annotationlib.Format.FORWARDREF)
+    stray = [f"{name.id}({keyword.arg}=)" for keyword in call.keywords if keyword.arg not in signature.parameters]
+    shown = [arg for arg in call.args if not (isinstance(arg, ast.Constant) and arg.value is Ellipsis)]
+    return stray + [f"{name.id}({ast.unparse(arg)})" for arg in shown]
 
 
-def _has(cls: type, name: str) -> bool:
-    """Return whether *cls* has the switch or hook *name*: set, or declared for a format to set (``_trailer: ...``)."""
-    return hasattr(cls, name) or any(name in inspect.get_annotations(base) for base in cls.__mro__)
-
-
-def _named(heading: str) -> list[str]:
-    """Return what a heading names that flatread must have, each ``Class``, ``Class._switch`` or ``Class(param=)``."""
-    tokens = re.findall(r"`([^`]+)`", re.sub(r" \(`[^`]*`\)$", "", heading))  # a switch's value, ``(`None`)``, is none
-    named: list[str] = []
-    owner = ""
-    for token in tokens:
-        owner = token if not token.startswith("_") else owner
-        named.append(token if not token.startswith("_") else f"{owner.partition('.')[0]}.{token}")
-    return named
-
-
-def test_every_reader_and_switch_a_heading_names_exists() -> None:
-    missing = []
-    for heading in re.findall(r"^### (.+)$", _README, re.MULTILINE):
-        for name in _named(heading):
-            cls_name = re.split(r"[.(]", name, maxsplit=1)[0]
-            rest = name.removeprefix(cls_name)
-            cls = _CLASSES.get(cls_name)
-            known = cls is not None and (
-                _has(cls, rest[1:])
-                if rest.startswith(".")
-                else rest.removeprefix("(").partition("=")[0] in inspect.signature(cls).parameters
-                if rest.startswith("(")
-                else not rest
-            )
-            if not known:
-                missing.append(name)
+def test_every_stage_marker_and_parameter_a_heading_names_exists() -> None:
+    headings = re.findall(r"^### (.+)$", _README, re.MULTILINE)
+    assert headings
+    missing = [name for heading in headings for token in re.findall(r"`([^`]+)`", heading) for name in _unknown(token)]
     assert missing == []

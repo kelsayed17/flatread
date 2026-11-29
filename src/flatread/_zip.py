@@ -310,7 +310,7 @@ class _Forward:
 
 @dataclasses.dataclass(frozen=True)
 class _Streamed:
-    """One member of a zip read forward as it arrives, as :class:`StreamedZip` and ``flatread.next.stream_zip`` read it.
+    """One member of a zip read forward as it arrives, as :func:`flatread.stream_zip` reads it.
 
     *member* is the pattern its whole name fullmatches; *alone* and *nested* are ``stream_zip``'s.
     """

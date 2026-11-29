@@ -15,7 +15,7 @@ from flatread.errors import (
     UnknownLayoutError,
 )
 
-#: The element type every page decoder walks. A provider imports this alias, never scrapling.
+#: A parsed page's element, scrapling's ``Selector``: what each helper here walks.
 type Element = Selector
 
 
@@ -40,7 +40,7 @@ def parse_html(markup: str | bytes) -> Element | None:
 
     A ``bytes`` page that declares no encoding, neither a byte-order mark nor a ``<meta>`` charset in its head
     (libxml2 honors a ``<meta charset>`` past the WHATWG prescan's first 1024 bytes, after a long ``<style>`` or
-    ``<script>``), is UTF-8, which every provider read serves: libxml2 would fall back to Latin-1 and read UTF-8 text
+    ``<script>``), is UTF-8, as the web serves a page today: libxml2 would fall back to Latin-1 and read UTF-8 text
     as mojibake. A declared charset is honored as declared, and libxml2 decodes the page in it, but first Python does,
     strictly: a byte that is not that charset (libxml2 reads one as U+FFFD), or a charset Python does not know, raises
     :class:`~flatread.errors.ReadError` naming it, as a byte that is not UTF-8 does on a page that declares nothing.
@@ -148,9 +148,8 @@ def table_header(table: Element) -> list[str] | None:
     """Return the table's header: the first ``<tr>``'s cell text, in document order.
 
     Returns ``None`` when the element carries no ``<tr>`` at all (nothing to key against), which callers read as
-    no-data. Reads and never judges: a repeated column name or a nested table is :func:`table_frame`'s to refuse,
-    because the Senate eFD decoder reads EVERY table's header to decide whether it consumes the table at all, and a
-    table it does not consume must not fail the page.
+    no-data. Reads and never judges: a repeated column name or a nested table is the read's to refuse, as a format
+    reads each table's header to find the one it reads, and a table it does not read must not fail the page.
     """
     first = table.css("tr").first
     if first is None:

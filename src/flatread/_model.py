@@ -27,7 +27,10 @@ from flatread._columns import Column
 from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
-    from flatread.next._stages import Layout
+    from flatread._stages import Layout as _Layout
+
+#: A PDF's layout (:class:`flatread.Layout`): an alias, as the module that defines it builds on this one.
+type Layout = _Layout
 
 __all__ = [
     "Cells",
@@ -368,7 +371,7 @@ def _check_settings(stage: object, owner: str = "the") -> None:
     """Refuse a stage or a marker whose setting its annotation does not admit (``"never"``, ``"yes"``), and its stages'.
 
     A setting annotated as booleans, whole numbers, text, ``None`` or ``Literal`` values is checked by msgspec's strict
-    conversion, as 7.x checked a reader's switches; one of any other kind (a pattern, a collection) is its own stage's
+    conversion; one of any other kind (a pattern, a collection) is its own stage's
     to check. A stage a setting holds (a finder's header rule, a ``Given``'s table) is checked as a stage is. *owner*
     opens the error: a marker's names its field (``the field 'row''s``).
     """

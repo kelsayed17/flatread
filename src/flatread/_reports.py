@@ -1,8 +1,8 @@
-"""Reports: a file of text lines laid out for a page (ReportFile's), its rows among titles, headers, notes and rules.
+"""Reports: a file of text lines laid out for a page, its rows among titles, headers, notes and rules.
 
 :class:`Text` reads the file as its lines, each line one cell. :class:`Report` reads the table among them, each line
 of one kind: a row, the column header's, or framing around and between the rows, which may state a field for the rows
-below. :class:`Keyed` reads a report's rows long, a row per key (KeyedReport's): a run of value cells for each key its
+below. :class:`Keyed` reads a report's rows long, a row per key: a run of value cells for each key its
 header line names. A format's own report subclasses :class:`Report` and checks more in :meth:`Report.check` (a total
 line against the rows above it).
 """
@@ -16,6 +16,7 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _check_ending, _decoded, _lines, _polars_regex
+from flatread._model import Grid, Lines, ReadContext, Stream, Table
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -24,7 +25,6 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.next._model import Grid, Lines, ReadContext, Stream, Table
 
 __all__ = ["Keyed", "Report", "Text"]
 

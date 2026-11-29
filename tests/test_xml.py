@@ -1,4 +1,4 @@
-"""flatread.next's XML formats: Xml, a clean table of leaf elements, and XmlRecords, records found by XPath."""
+"""The XML formats: Xml, a clean table of leaf elements, and XmlRecords, records found by XPath."""
 
 import datetime as dt
 import io
@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 from lxml import etree
 
-from flatread import next as fr
+import flatread as fr
 from flatread.errors import (
     EmptyBodyError,
     EncodingError,

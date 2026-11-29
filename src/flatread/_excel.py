@@ -38,7 +38,7 @@ def _whole(numbers: pl.Series) -> pl.Series:
 def _failed(e: BaseException) -> bool:
     """Return whether *e* is fastexcel's failure to read a body: its own error, or a panic of calamine's Rust code.
 
-    A panic is known as :func:`flatread.core._panicked` knows one, as every reader here knows it.
+    A panic is known as :func:`flatread._columns._panicked` knows one, as every read knows it.
     """
     return isinstance(e, fastexcel.FastExcelError) or _panicked(e)
 
@@ -216,7 +216,7 @@ def _column_number(letters: bytes) -> int:
 def _unzipped(body: bytes) -> Generator[zipfile.ZipFile]:
     """Open an ``.xlsx`` *body*'s zip, raising ReadError for one that won't open, lists a name twice or won't inflate.
 
-    A name listed twice is refused as :mod:`flatread.archives` refuses it: zipfile reads its member once per listing.
+    A name listed twice is refused, as in any zip (:func:`flatread._zip._listed_once`): zipfile reads it each time.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
@@ -267,26 +267,21 @@ def _xlsx_sheets(body: bytes) -> dict[str, list[str]]:
     return sheets
 
 
-def _check_xlsx_span(body: bytes, parts: Collection[str], kept: dict[str, list[str]]) -> set[str]:
+def _check_xlsx_span(body: bytes, parts: Collection[str]) -> None:
     """Refuse an ``.xlsx`` *body* one of whose sheet *parts* spans past :data:`_SPAN_MAX` cells or its columns.
 
     A sheet's span runs from A1 to its last cell's row and column: a cell's own reference, or, written without one, its
     place (the next column in its row, its row's ``r`` or the row after the last). A part whose every cell opens on a
     short reference is bounded by one pass of polars' regex engine (:data:`_QUICK_SPANS`, about 1 ms a MB with its
     inflating); one with longer references has them read; one written otherwise is read tag by tag. A part in another
-    encoding than UTF-8 calamine refuses to load. Return the parts each of whose cells opens on its own reference; a
-    part of one chunk (:data:`_CHUNK`) is inflated once, and its text *kept* for a later scan, by its name.
+    encoding than UTF-8 calamine refuses to load. A part of one chunk (:data:`_CHUNK`) is inflated once for its scans.
     """
-    referenced = set()
     with _unzipped(body) as archive:
         for part in parts:
-            if archive.getinfo(part).file_size <= _CHUNK:
-                kept[part] = [archive.read(part).decode("utf-8", "replace")]
-            rows, columns, placed = _xlsx_span(archive, part, kept.get(part))
-            _refuse_span(rows, columns)
-            if not placed:
-                referenced.add(part)
-    return referenced
+            text = (
+                [archive.read(part).decode("utf-8", "replace")] if archive.getinfo(part).file_size <= _CHUNK else None
+            )
+            _refuse_span(*_xlsx_span(archive, part, text))
 
 
 def _attributes(tag: bytes) -> list[tuple[bytes, bytes]]:
@@ -294,10 +289,8 @@ def _attributes(tag: bytes) -> list[tuple[bytes, bytes]]:
     return [(match[1], match[2] if match[2] is not None else match[3]) for match in _ATTRIBUTE.finditer(tag)]
 
 
-def _xlsx_span(archive: zipfile.ZipFile, name: str, text: list[str] | None) -> tuple[int, int, bool]:
+def _xlsx_span(archive: zipfile.ZipFile, name: str, text: list[str] | None) -> tuple[int, int]:
     """Return the rows and columns sheet part *name*, or its *text* where kept, spans, from A1 to its last cell.
-
-    And whether its cells were placed tag by tag, there being one that does not open on its own reference.
 
     Where every ``<c>`` opens on its reference alone, each cell is its reference: short ones bound the span at once
     (:data:`_QUICK_SPANS`), and any other is found from the references. Any other part is placed tag by tag
@@ -305,9 +298,9 @@ def _xlsx_span(archive: zipfile.ZipFile, name: str, text: list[str] | None) -> t
     """
     for unplaced, (rows, columns) in _QUICK_SPANS:
         if not _found(_texts(archive, name, text), unplaced):
-            return rows, columns, False
+            return rows, columns
     if _found(_texts(archive, name, text), _UNREFERENCED):
-        return *_placed_span(archive, name), True
+        return _placed_span(archive, name)
     rows = columns = 0
     for chunk in _texts(archive, name, text):
         parts = pl.Series([chunk]).str.extract_all(_REFERENCE).explode().str.extract_groups(_REFERENCE)
@@ -318,7 +311,7 @@ def _xlsx_span(archive: zipfile.ZipFile, name: str, text: list[str] | None) -> t
         )
         rows = max(rows, int(str(widest[0] or 0)))
         columns = max(columns, _column_number(str(widest[1] or "").lstrip("@").encode()))
-    return rows, columns, False
+    return rows, columns
 
 
 def _found(texts: Iterable[str], pattern: str) -> bool:
@@ -398,10 +391,8 @@ class _BoundedXlsx(fastexcel.ExcelReader):
         super().__init__(opened._reader)  # noqa: SLF001 - fastexcel's open workbook, as read_excel wraps it
         self._body = body
         self._parts = sheets
-        # This open's own: the parts not yet bounded, and those bounded whose every cell opens on its reference.
+        # This open's own: the parts not yet bounded.
         self._unbounded = {part for parts in sheets.values() for part in parts}
-        self._referenced: set[str] = set()
-        self._kept: dict[str, list[str]] = {}  # a small part's text, inflated once for its scans
 
     @typing.override
     def load_sheet(self, idx_or_name: int | str, **options: typing.Any) -> typing.Any:
@@ -415,44 +406,8 @@ class _BoundedXlsx(fastexcel.ExcelReader):
         else:  # a sheet by its index, or by a name the workbook lists not as written: bound every one
             parts = [part for listed in self._parts.values() for part in listed]
         if unbounded := [part for part in parts if part in self._unbounded]:
-            self._referenced |= _check_xlsx_span(self._body, unbounded, self._kept)
+            _check_xlsx_span(self._body, unbounded)
             self._unbounded.difference_update(unbounded)
-
-    def forget(self) -> None:
-        """Drop the text kept for the sheets bounded so far: a read sheet by sheet keeps one sheet's at a time."""
-        self._kept.clear()
-
-    def unnumbered(self, sheet: str, columns: Collection[int]) -> pl.DataFrame | None:
-        """Return the cells of *columns* (``A`` is 0) on loaded *sheet* that are no number cells, as its part writes.
-
-        A cell is a number cell but where its ``t`` attribute names another kind (``s``, ``inlineStr`` and ``str``
-        text, ``b``, ``e``, ``d``); found by one pass of polars' regex engine, each as its column (``"at"``) and its
-        row (``"row"``, from 1). ``None`` where its cells are not each placed by their own reference, as the scan of
-        its span found (:func:`_xlsx_span`): only a load tells them then.
-        """
-        parts = self._parts.get(sheet, [])
-        if len(parts) != 1 or parts[0] not in self._referenced:
-            return None
-        letters = {_column_letters(at): at for at in columns}
-        unnumbered = (
-            rf'[:<]c r="((?i:{"|".join(letters)}))([0-9]+)"'
-            r"""(?:(?:[^>"']|"[^"]*"|'[^']*')*["'\s])?t\s*=\s*["'](?:[^n"']|n[^"']|["'])"""
-        )
-        found = []
-        cells = pl.col("part").str.extract_all(unnumbered).explode().drop_nulls().str.extract_groups(unnumbered)
-        with _unzipped(self._body) as archive:
-            found.extend(
-                pl.DataFrame({"part": [text]}).select(cells)
-                for text in _texts(archive, parts[0], self._kept.get(parts[0]))
-            )
-        return pl.concat(found).select(
-            pl.col("part")
-            .struct.field("1")
-            .str.to_uppercase()
-            .replace_strict(letters, return_dtype=pl.Int64)
-            .alias("at"),
-            pl.col("part").struct.field("2").cast(pl.Int64).alias("row"),
-        )
 
 
 #: The BOF record opening a BIFF3 and a BIFF4 worksheet (Excel 3 and 4), which calamine cannot open.
@@ -460,10 +415,7 @@ _BIFF_BOFS: Final = (0x0209, 0x0409)
 
 
 def _biff_book(body: bytes) -> typing.Any:  # noqa: ANN401 (xlrd's Book, which xlrd does not type)
-    """Return the BIFF3 or BIFF4 workbook *body*, open; raise ReadError for one that is neither or xlrd cannot read."""
-    if int.from_bytes(body[:2], "little") not in _BIFF_BOFS:
-        msg = f"the body is not a BIFF3 or BIFF4 workbook: it opens {body[:4]!r}"
-        raise UnknownLayoutError(msg)
+    """Return the BIFF3 or BIFF4 workbook *body* (opening on its BOF record), open; raise ReadError if xlrd cannot."""
     try:
         # A workbook with no CODEPAGE record reads its text as latin-1, as Excel did; xlrd's note of it is dropped.
         return xlrd.open_workbook(file_contents=body, logfile=io.StringIO())

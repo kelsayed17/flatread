@@ -1,28 +1,189 @@
-"""Read publishers' files strictly into typed rows: every cell its value, a missing-value token, or an error.
+"""Read publishers' flat files strictly into typed rows: every cell its value, a word for no value, or an error.
 
-A reader is a msgspec row struct, whose fields say where each value comes from (:mod:`flatread.fields`), given to
-the reader class for the file's shape. Every reader is a :class:`~flatread.core.File`, read two ways:
-:meth:`~flatread.core.File.frame` (a polars DataFrame of the struct's fields) and :meth:`~flatread.core.File.rows`
-(a list of the struct). A file's quirks are switches, class attributes a subclass sets, and the readers compose by
-inheritance: ``class _Volumes(TrailerCsv[Row], HeadersCsv[Row])`` is a CSV under one of several headers, closed by a
-trailer.
+A reader is a row struct and the stages that read its file: ``Reader(Row, Csv(separator="|"), table=Trailer(...),
+shape=Long(...), cells=[Padded()], source=Zip(...))``. Each stage is one frozen value with one job, configured by
+keyword. A read has two outputs: ``reader.frame(body)``, a polars DataFrame of the struct's fields, and
+``reader.rows(body)``, a list of the struct. A cell that is not its field's value raises
+:class:`~flatread.errors.ReadError`, naming its row and its column; a reader declared wrong raises
+:class:`~flatread.errors.LayoutError` when it is built.
 
-A module per format family, each importing only the ones below it (``pyproject.toml``'s layers contract), so a reader
-loads the parsers of its own format alone; a CSV-only install loads no HTML, PDF, XML or workbook library.
+* field markers (:mod:`flatread.fields`): :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`,
+  :class:`Joined`, :class:`Span`, :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`,
+  :class:`Carried`, :class:`Numbered` (a field no cell holds, each row's number), :class:`Spilled` (an unquoted file's
+  text field that may hold its separator), :class:`Annotation` (an SDMX series' field read from its annotation of a
+  type); a text field's pattern is msgspec's own ``Meta(pattern=...)``, which every read checks;
+* sources: :class:`Zip`, :class:`Transcoded`; and beside the reader, :func:`stream_zip`, one member of a zip too large
+  to hold, its bytes yielded as an async download arrives;
+* formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
+  :class:`Layout`), :class:`Sdmx` (a row per observation, or per series), :class:`Html`, :class:`HtmlRecords`,
+  :class:`Xml`, :class:`XmlRecords`, and :class:`Derived` (a file another reader reads first);
+* table finders: :class:`Header` (the default), :class:`Headerless`, :class:`Preamble`, :class:`Titled`,
+  :class:`Trailer`, :class:`Noted`, :class:`Beside`, :class:`Sectioned` (one of several tables one after another),
+  :class:`Cut`, :class:`Found`, :class:`Given`, :class:`Report`; a finder's header rule: :class:`Headers`,
+  :class:`Named`;
+* shapes: :class:`Long`, :class:`Keyed`, :class:`Observations`;
+* cleaners: :class:`Padded`, :class:`Thousands`.
 
-* :mod:`~flatread.errors`: :class:`~flatread.errors.ReadError` for a bad body, :class:`~flatread.errors.LayoutError`
-  for a reader declared wrong;
-* :mod:`~flatread.fields`: a row field's markers (``Label``, ``Format``, ``Flag``, ``Span``, ...), with no polars;
-* :mod:`~flatread.core`: ``File``, ``TextFile`` and the pieces every format shares (``Thousands``, ``Carried``,
-  ``Reshaped``);
-* :mod:`~flatread.grids`: a table cut from a grid of text cells, and the pieces that find and end it;
-* :mod:`~flatread.layout`: ``LongFile``, a wide table read long;
-* :mod:`~flatread.archives`: a file inside a zip (whole or streamed), or in a legacy encoding;
-* :mod:`~flatread.found`: a table whose header is found by its labels;
-* :mod:`~flatread.delimited`, :mod:`~flatread.fixed`, :mod:`~flatread.reports`: CSV and delimited text, fixed-width
-  text, and tables laid out for print;
-* :mod:`~flatread.sheets` (the ``excel`` extra): xlsx and xls workbooks;
-* :mod:`~flatread.markup` and :mod:`~flatread.sdmx` (``xml``): XML tables and SDMX messages;
-* :mod:`~flatread.pages` (``html``): HTML tables and records;
-* :mod:`~flatread.pdf` (``pdf``): a PDF's text layer.
+A read's errors are in :mod:`flatread.errors`, and what a stage of one's own implements in :mod:`flatread.extend`. The
+markers load with this module and each stage on its first use, so a module that only declares row structs imports no
+polars; a format loads its parser, an extra's, only when a body of it is read.
 """
+
+import importlib
+import typing
+
+from flatread.fields import (
+    Annotation,
+    AsWritten,
+    Carried,
+    Cell,
+    Flag,
+    Format,
+    Joined,
+    Label,
+    Link,
+    NonFinite,
+    Numbered,
+    NumberText,
+    Span,
+    Spilled,
+)
+
+if typing.TYPE_CHECKING:
+    from flatread._headers import Headers, Named
+    from flatread._markup import Xml, XmlRecords
+    from flatread._pages import Html, HtmlRecords
+    from flatread._reader import Reader
+    from flatread._reports import Keyed, Report, Text
+    from flatread._stages import (
+        Beside,
+        Csv,
+        Cut,
+        Derived,
+        Fixed,
+        Found,
+        Given,
+        Header,
+        Headerless,
+        Layout,
+        Long,
+        Noted,
+        Observations,
+        Padded,
+        Pdf,
+        Preamble,
+        Sdmx,
+        Sectioned,
+        Sheet,
+        Thousands,
+        Titled,
+        Trailer,
+        Transcoded,
+        Zip,
+        stream_zip,
+    )
+
+#: Each stage's module, imported on the stage's first use: what declares row structs alone imports no polars.
+_STAGES: typing.Final = {
+    "flatread._headers": ("Headers", "Named"),
+    "flatread._markup": ("Xml", "XmlRecords"),
+    "flatread._pages": ("Html", "HtmlRecords"),
+    "flatread._reader": ("Reader",),
+    "flatread._reports": ("Keyed", "Report", "Text"),
+    "flatread._stages": (
+        "Beside",
+        "Csv",
+        "Cut",
+        "Derived",
+        "Fixed",
+        "Found",
+        "Given",
+        "Header",
+        "Headerless",
+        "Layout",
+        "Long",
+        "Noted",
+        "Observations",
+        "Padded",
+        "Pdf",
+        "Preamble",
+        "Sdmx",
+        "Sectioned",
+        "Sheet",
+        "Thousands",
+        "Titled",
+        "Trailer",
+        "Transcoded",
+        "Zip",
+        "stream_zip",
+    ),
+}
+_WHERE: typing.Final = {name: module for module, names in _STAGES.items() for name in names}
+
+
+def __getattr__(name: str) -> object:
+    """Return the stage *name*, importing its module on its first use."""
+    if (module := _WHERE.get(name)) is None:
+        msg = f"module 'flatread' has no attribute {name!r}"
+        raise AttributeError(msg)
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value  # its later uses find it without this function
+    return value
+
+
+def __dir__() -> list[str]:
+    """Return the module's names, every stage's among them before its first use."""
+    return sorted({*globals(), *__all__})
+
+
+__all__ = [
+    "Annotation",
+    "AsWritten",
+    "Beside",
+    "Carried",
+    "Cell",
+    "Csv",
+    "Cut",
+    "Derived",
+    "Fixed",
+    "Flag",
+    "Format",
+    "Found",
+    "Given",
+    "Header",
+    "Headerless",
+    "Headers",
+    "Html",
+    "HtmlRecords",
+    "Joined",
+    "Keyed",
+    "Label",
+    "Layout",
+    "Link",
+    "Long",
+    "Named",
+    "NonFinite",
+    "Noted",
+    "NumberText",
+    "Numbered",
+    "Observations",
+    "Padded",
+    "Pdf",
+    "Preamble",
+    "Reader",
+    "Report",
+    "Sdmx",
+    "Sectioned",
+    "Sheet",
+    "Span",
+    "Spilled",
+    "Text",
+    "Thousands",
+    "Titled",
+    "Trailer",
+    "Transcoded",
+    "Xml",
+    "XmlRecords",
+    "Zip",
+    "stream_zip",
+]

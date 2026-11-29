@@ -11,9 +11,8 @@ import msgspec
 import polars as pl
 
 from flatread._columns import Column, _panicked
-from flatread.errors import EmptyBodyError, LayoutError, ReadError
-from flatread.next._engine import Engine
-from flatread.next._model import (
+from flatread._engine import Engine
+from flatread._model import (
     Cleaner,
     Parser,
     ReadContext,
@@ -24,6 +23,7 @@ from flatread.next._model import (
     _check_settings,
     _check_stage,
 )
+from flatread.errors import EmptyBodyError, LayoutError, ReadError
 
 __all__ = ["Reader", "frame_and_context"]
 
@@ -32,7 +32,7 @@ class Reader[RowT: msgspec.Struct]:
     """Reads a body into rows of *row*: opened by *source*, read by *format*, its table found, shaped, cleaned, typed.
 
     *row* is the schema: each field's column is its ``Label``, or its own name where it has none, and its markers
-    (``Label``, ``Format``, ...: :mod:`flatread.next` exports them) say how its cells are written. *source* opens the
+    (``Label``, ``Format``, ...: :mod:`flatread` exports them) say how its cells are written. *source* opens the
     body as a stream (``Zip(member=...)``; by default the body as it is); *format* reads it into a grid
     (``Csv(separator="|")``, ``Sheet(sheet="DATA")``); *table* finds the table in it (the first row its header, unless
     another finder is given: ``Trailer(...)``, ``Titled(...)``); *shape* reshapes it (``Long(keys=...)``); *cells*
@@ -76,7 +76,7 @@ class Reader[RowT: msgspec.Struct]:
         null_values: Collection[str] = (),
         empty: bool | None = None,
     ) -> None:
-        from flatread.next._stages import Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
+        from flatread._stages import Header, Sheet  # noqa: PLC0415 (the default finder, built on this module)
 
         if format is None:
             msg = "a reader reads its body by a format (Csv(), Sheet(), ...), not None"
@@ -261,7 +261,7 @@ class Reader[RowT: msgspec.Struct]:
 def frame_and_context(reader: Reader[typing.Any], body: bytes) -> tuple[pl.DataFrame, ReadContext]:
     """Read *body* as ``reader.frame`` does, and return the read's context with the frame: what the read learned.
 
-    For a stage of one's own built on another reader, as :class:`~flatread.next.Derived` is: the context holds what
+    For a stage of one's own built on another reader, as :class:`~flatread.Derived` is: the context holds what
     each stage noted (a trailer's match, the zip member read, the fields a finder stated). A read in parts (``every``)
     reads each part with a context of its own, and returns the last part's. A reader's own outputs are
     :meth:`Reader.frame` and :meth:`Reader.rows`.
@@ -349,7 +349,7 @@ def _check_layout(
     header rule takes no shape; a carried field takes no long table out of the wide table's order; a ``Label``'s
     alternatives need a header read by name.
     """
-    from flatread.next._stages import Fixed, Long, Sdmx, Sheet  # noqa: PLC0415 (built on this module)
+    from flatread._stages import Fixed, Long, Sdmx, Sheet  # noqa: PLC0415 (built on this module)
 
     held = engine.held
     if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value
@@ -418,7 +418,7 @@ def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any
     ``Preamble``, ``Titled``, ``Trailer``, ``Noted``, a ``Given`` or ``Sectioned`` over one), where any other refuses
     the line, or reads no header.
     """
-    from flatread.next._stages import Csv  # noqa: PLC0415 (built on this module)
+    from flatread._stages import Csv  # noqa: PLC0415 (built on this module)
 
     if (spilled := engine.spilled) is None:
         return

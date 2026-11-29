@@ -27,8 +27,8 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+import flatread as fr
 from flatread import _columns, _native
-from flatread import next as fr
 from flatread.fields import Format
 
 if typing.TYPE_CHECKING:

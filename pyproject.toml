@@ -1,7 +1,7 @@
 [project]
 name = "flatread"
 version = "0.5.0"
-description = "Read a provider's published files (CSV, workbooks, fixed-width, XML, HTML, PDF, SDMX) into typed rows, exactly, or fail loudly."
+description = "Read publishers' flat files (CSV, workbooks, fixed width, XML, HTML, PDF, SDMX) into typed rows, exactly, or fail loudly."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -26,15 +26,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Each extra brings one format family's parsers; a module of another family never imports them (the import-linter
-# contracts below), so a CSV-only consumer installs none.
-# flatread.sheets: xlsx through fastexcel (calamine), legacy .xls through xlrd.
+# Each extra brings one format's parsers, which only its stages load, when a body of it is read (the import-linter
+# contracts below, and CI's install without extras), so a CSV-only consumer installs none.
+# Sheet: xlsx through fastexcel (calamine), legacy .xls through xlrd.
 excel = ["fastexcel>=0.21", "polars[calamine]>=2.0", "xlrd>=2.0.2"]
-# flatread.markup and flatread.sdmx: XML through lxml's strict etree.
+# Xml, XmlRecords and Sdmx: XML through lxml's strict etree.
 xml = ["lxml>=6.1.1"]
-# flatread.pages: HTML pages, Scrapling over lxml's lenient libxml2 parser.
+# Html and HtmlRecords: HTML pages, Scrapling over lxml's lenient libxml2 parser.
 html = ["lxml>=6.1.1", "scrapling>=0.4.15"]
-# flatread.pdf: a PDF's text layer, through pdfminer.six.
+# Pdf: a PDF's text layer, through pdfminer.six.
 pdf = ["pdfminer.six>=20260107"]
 
 [project.urls]
@@ -194,93 +194,57 @@ include_external_packages = true
 exclude_type_checking_imports = true
 
 [[tool.importlinter.contracts]]
-# A module per format family, each importing only the ones below it, and errors under them all. layout reads a stacked
-# header through File._joined_header, so it never imports sheets; sheets reads a found table's lines from a workbook,
-# so found sits below it. Under core, the private modules both APIs build on: one per extra's parser, then zips and the
-# columns.
-name = "The readers are layered by format family"
+# Each module imports only those below it. A reader and its stages import each other where one is built on the other
+# (Derived), and the stages load each format's parser from its own module, when a body of the format is read.
+name = "The modules are layered"
 type = "layers"
 containers = ["flatread"]
 layers = [
-    "pages | pdf | sdmx",
-    "reports",
-    "delimited | sheets | fixed | markup",
-    "layout | archives | found | grids",
-    "core",
-    "_html | _pdf | _sdmx | _excel | _xml",
-    "_zip | _columns",
-    "fields",
-    "errors",
+    "extend",
+    "_pages | _markup",
+    "_reader : _stages",
+    "_reports | _headers | _engine",
+    "_excel | _pdf | _sdmx | _html | _xml",
+    "_zip | _model",
+    "_columns",
+    "fields | errors",
 ]
 
 [[tool.importlinter.contracts]]
-# flatread.next stands alone: it builds on the private modules beside the 7.x readers, never on a reader's module.
-name = "flatread.next imports no 7.x reader module"
-type = "forbidden"
-source_modules = ["flatread.next"]
-forbidden_modules = [
-    "flatread.archives",
-    "flatread.core",
-    "flatread.delimited",
-    "flatread.fixed",
-    "flatread.found",
-    "flatread.grids",
-    "flatread.layout",
-    "flatread.markup",
-    "flatread.pages",
-    "flatread.pdf",
-    "flatread.reports",
-    "flatread.sdmx",
-    "flatread.sheets",
-]
-
-[[tool.importlinter.contracts]]
-# A CSV, sheet or fixed-width reader never loads the HTML, PDF or XML parsers: its consumer need not install their
-# extras, nor pay for them at import. Root packages only: import-linter 2.15 refuses an external subpackage (lxml.html).
-name = "The plain-text and sheet readers load no HTML, PDF or XML parser"
+# What every read builds on loads no HTML, PDF or XML parser: a CSV's or a sheet's reader needs none of those extras.
+# Root packages only: import-linter 2.15 refuses an external subpackage (lxml.html).
+name = "The modules under the stages load no HTML, PDF or XML parser"
 type = "forbidden"
 source_modules = [
     "flatread._columns",
+    "flatread._engine",
     "flatread._excel",
+    "flatread._headers",
+    "flatread._model",
+    "flatread._reports",
     "flatread._zip",
-    "flatread.archives",
-    "flatread.core",
-    "flatread.delimited",
     "flatread.errors",
     "flatread.fields",
-    "flatread.fixed",
-    "flatread.found",
-    "flatread.grids",
-    "flatread.layout",
-    "flatread.sheets",
 ]
 forbidden_modules = ["lxml", "pdfminer", "scrapling"]
 
 [[tool.importlinter.contracts]]
-# Only the workbook readers, flatread.sheets and flatread._excel, load the workbook libraries (the excel extra).
-name = "Only the workbook readers load fastexcel and xlrd"
+# Only the workbook module, flatread._excel, loads the workbook libraries (the excel extra).
+name = "Only the workbook module loads fastexcel and xlrd"
 type = "forbidden"
 source_modules = [
     "flatread._columns",
+    "flatread._engine",
+    "flatread._headers",
     "flatread._html",
+    "flatread._model",
     "flatread._pdf",
+    "flatread._reports",
     "flatread._sdmx",
     "flatread._xml",
     "flatread._zip",
-    "flatread.archives",
-    "flatread.core",
-    "flatread.delimited",
     "flatread.errors",
     "flatread.fields",
-    "flatread.fixed",
-    "flatread.found",
-    "flatread.grids",
-    "flatread.layout",
-    "flatread.markup",
-    "flatread.pages",
-    "flatread.pdf",
-    "flatread.reports",
-    "flatread.sdmx",
 ]
 forbidden_modules = ["fastexcel", "xlrd"]
 

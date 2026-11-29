@@ -1,11 +1,11 @@
-"""HTML pages: a page's one table (HtmlFile's), or records that are elements a CSS selector finds (HtmlRecords').
+"""HTML pages: a page's one table (:class:`Html`), or the records a CSS selector finds (:class:`HtmlRecords`).
 
 Both formats know their fields, as an HTML cell is read its field's way: as its text, as its link's ``href`` for a
 :class:`~flatread.fields.Link` field, and as one text run for a field that is no text (a number, a date or time, a
 boolean), so that markup splitting a cell (``5.3<sup>1</sup>``, ``1<br>25``) raises rather than reading ``5.31``.
 Several fields may read one cell, each its own way (a link's text and its ``href``). A format reads a page its own way
 by subclassing: :meth:`Html.tables`, :meth:`Html.rows` and either format's ``value``. The page is parsed as
-:mod:`flatread.pages` parses it, with its helpers (``parse_html``, ``table_header``, ``table_cells``, ``cell_text``).
+:mod:`flatread._html` parses it, with its helpers (``parse_html``, ``table_header``, ``table_cells``, ``cell_text``).
 """
 
 import dataclasses
@@ -20,14 +20,17 @@ import msgspec
 import polars as pl
 
 from flatread._columns import Column
+from flatread._headers import _label
+from flatread._model import Cells, ReadContext, Stream
+from flatread._stages import _check_header, _unique, records_of
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import Link
-from flatread.next._headers import _label
-from flatread.next._model import Cells, ReadContext, Stream
-from flatread.next._stages import _check_header, _unique, records_of
 
 if typing.TYPE_CHECKING:
-    from scrapling.parser import Selector as Element
+    from scrapling.parser import Selector
+
+#: An element of a parsed page, scrapling's: an alias, so a signature that names one loads no HTML parser.
+type Element = Selector
 
 __all__ = ["Html", "HtmlRecords", "HtmlRows"]
 
@@ -278,7 +281,7 @@ class HtmlRecords:
         """Return what each of the *found* records is stated by its heading (``None``: it sits under no heading).
 
         A record's heading is the last stating heading that ends before it starts, found in one walk of the page in
-        document order, as :class:`flatread.pages.HtmlRecords` finds it.
+        document order.
         """
         from lxml.etree import iterwalk  # noqa: PLC0415 (the html extra)
 

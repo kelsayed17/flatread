@@ -6,6 +6,55 @@ in the README, under "Versions".
 
 ## Unreleased
 
+**1.0: a reader is built from stages.** `flatread.next` is `flatread` itself, and 7.x's class-per-quirk readers are
+gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `found`, `grids`, `layout`, `markup`,
+`pages`, `pdf`, `reports`, `sdmx`, `sheets`). What a reader declared for 0.5.0 must change:
+
+- **On `flatread.next`:** import `flatread` where it imported `flatread.next` (`import flatread as fr`), and
+  `flatread.extend` for `flatread.next.extend`. Nothing else changes.
+- **On a 7.x reader:** build its `Reader` from the stage, option or marker each 7.x reader and switch became, in the
+  table below. Each section of `docs/examples/README.md` shows one on a file that needs it. The paragraphs after the
+  table say where a read differs from 7.x's; they name the API by its 0.5.0 name, `flatread.next`.
+
+| 7.x | 1.0 |
+|---|---|
+| `CsvFile`, its `_quote_char`, `_closing_separator` | `Csv()`, `Csv(quote=None)`, `Csv(closing="always")` |
+| `CsvText`, its `_misquoted` | `Csv()` under `Cut()`, `Csv(misquoted=True)` |
+| a `_header = False` reader | `Headerless()`, and `Headerless(skip=n)` below rows it does not read |
+| `HeadersCsv`, `NamedCsv` | `Header(header=Headers(...))`, `Header(header=Named(...))` |
+| `File._blank_columns`, `File._unread` | `Headers(blank=...)`, `Headers(unread=...)` |
+| `PreambleCsv`, `PreambleSheet` | `Preamble()` |
+| `TitledCsv`, `TitledSheet` | `Titled([...])` |
+| `TrailerCsv` | `Trailer(pattern)` |
+| `SectionedCsv` | `Sectioned(pattern, at=, count=)` |
+| `SpilledCsv` | the `Spilled` marker |
+| `Thousands`, `ThousandsCsv`; `PaddedCsv`, `PaddedSheet` | `cells=[Thousands()]`; `cells=[Padded()]` |
+| `FoundTable` (`FoundCsv`), its `_open`, `_numbered_rows`, `_section_prefix` | `Found(key=...)`, `open=True`, `numbered_rows=True`, `section=` |
+| `SheetFile`, its `_blank_rows`, `_strip`, `_above` | `Sheet()`, `Sheet(blank_rows=...)`, `Header(strip=True)`, `Cut(above=n)` |
+| `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` or a pattern, `Sheet(sheet=re.compile(...), every=True)` |
+| `BiffSheet`, `TextNumbersSheet` | `Sheet()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
+| `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(above=n)` |
+| `NotedSheet`, `DatedSheet`, `BesideSheet` | `Noted()`, `Noted(ends="undated")`, `Beside(at=...)` |
+| `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
+| `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option, `Long(repeats=True)` |
+| `FixedWidthFile` | `Fixed()` and `Span` fields; a file laid out for print, `Text()` under `Report(...)` |
+| `TextFile`, `ReportFile`, `KeyedReport` | `Text()`, `Text()` under `Report(...)`, `shape=Keyed(...)` |
+| `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(table=...)`; `HtmlRecords(record=...)` |
+| `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
+| `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
+| `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
+| `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
+| `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
+| `StreamedZip`, `Transcoded` | `stream_zip(chunks, member=...)`, `source=Transcoded(encodings)` |
+| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner, shape)` |
+| the `Shape` marker | msgspec's `Meta(pattern=...)`, which searches where `Shape` fullmatched |
+| the `_label` and `_format` hooks, `CsvFile._check`, `ZippedFiles._part`, `SheetFile._value` | dropped: a field states its label and a type alias its format; a check reads `frame()` or `rows()`; a `Cleaner` of one's own reads what `_value` did |
+
+`import flatread` loads the markers alone, and each stage on its first use, so a module that only declares row structs
+imports no polars, as `flatread.fields` promised. Every public signature resolves (`help()`, an editor's hover): a
+type a signature names from an extra (an HTML `Element`, an XML root) is an alias that loads no parser.
+`flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take.
+
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
 from `pyproject.toml`'s version, releases nothing.

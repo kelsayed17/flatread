@@ -1,6 +1,6 @@
 """A row struct field's markers for its flat file — stdlib only, so a ``models.py`` names them without importing polars.
 
-A field of a struct that :class:`flatread.delimited.CsvFile` reads says, in ``Annotated``, where its value
+A field of a reader's row struct says, in ``Annotated``, where its value
 comes from and how its text is read: :class:`Label`, the header label of its column (``Annotated[float,
 Label("WK_RPX_CNT")]``), and, for a date or a time, :class:`Format`, the ``strptime`` format the file writes it in
 (``Annotated[dt.date, Label("WK_ENDING"), Format("%m-%d-%Y")]``), and for a boolean :class:`Flag`, its words; a date
@@ -31,7 +31,6 @@ __all__ = [
     "NonFinite",
     "NumberText",
     "Numbered",
-    "Shape",
     "Span",
     "Spilled",
 ]
@@ -39,7 +38,7 @@ __all__ = [
 
 @dataclasses.dataclass(frozen=True)
 class AsWritten:
-    """A field whose every cell is its text exactly as the file writes it (``flatread.next``'s readers).
+    """A field whose every cell is its text exactly as the file writes it.
 
     No cell is blanked or trimmed: a cell of spaces is that text, a word for no value that word. A cell its format
     stored as a number, a boolean or a moment (a sheet's) is read as its text, where a text field otherwise refuses
@@ -52,7 +51,7 @@ class AsWritten:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class NonFinite:
-    """A float field whose cells may be NaN or an infinity (``flatread.next``'s readers): an SDMX value, a ratio.
+    """A float field whose cells may be NaN or an infinity: an SDMX value, a ratio.
 
     Its text is read as polars reads a float: ``nan`` and ``inf`` or ``infinity`` in any case, signed or not, and a
     number past a float's range (``1e999``) as an infinity. Every other float field refuses them, naming the row.
@@ -75,11 +74,11 @@ class NonFinite:
 
 @dataclasses.dataclass(frozen=True)
 class NumberText:
-    """A number field whose cells a sheet may store as text (``flatread.next``'s readers): ``' 1.03'`` beside ``0.60``.
+    """A number field whose cells a sheet may store as text: ``' 1.03'`` beside ``0.60``.
 
     Each text cell is read as its text's number, strictly, as ``Sheet(text_numbers=True)`` reads every number field's:
     an int's is digits after an optional ``-``, of 64 bits; a float's a decimal (``-1.03``, ``.5``; no exponent,
-    ``nan`` or ``inf``). Every other number field still refuses a text cell, as 7.x's ``_number_text`` set does. A
+    ``nan`` or ``inf``). Every other number field still refuses a text cell. A
     field that is no int or float, or one read by a format other than ``Sheet`` (only a sheet stores a cell's kind),
     raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
     """
@@ -87,7 +86,7 @@ class NumberText:
 
 @dataclasses.dataclass(frozen=True)
 class Carried:
-    """A group's label written on its first row alone (a sector over its holdings), ``flatread.next``'s readers.
+    """A group's label written on its first row alone (a sector over its holdings).
 
     Where a row leaves the field empty, it takes the value of the row above: its text is filled once cleaned and
     shaped, before it is typed. A carried field still empty on the table's first row is refused as any empty cell
@@ -98,15 +97,14 @@ class Carried:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Numbered:
-    """A field no cell holds, each row's number (``flatread.next``'s readers): ``Annotated[int, Numbered(of="file")]``.
+    """A field no cell holds, each row's number: ``Annotated[int, Numbered(of="file")]``.
 
-    *of* ``"file"`` is the row's number in the file, as an error names it: its row in a sheet, as 7.x's ``_numbered``
-    numbers it, and its line in a text file, a row's first where a quoted cell runs over several (7.x numbered a CSV's
-    rows from its header line, as though no cell did). *of* ``"table"`` is its place among the table's rows as its
-    finder found them, the first *start*; a part of a table read in parts (``every``) is a table of its own. A long
-    table's rows read from one row of the file share its number and its place, whichever rows the shape drops or
-    however it orders them. The field is an ``int`` and takes no other marker, once, and a whole *start* is a table's;
-    otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    *of* ``"file"`` is the row's number in the file, as an error names it: its row in a sheet and its line in a text
+    file, a row's first where a quoted cell runs over several. *of* ``"table"`` is its place among the table's rows as
+    its finder found them, the first *start*; a part of a table read in parts (``every``) is a table of its own. A long
+    table's rows read from one row of the file share its number and its place, whichever rows the shape drops or however
+    it orders them. The field is an ``int`` and takes no other marker, once, and a whole *start* is a table's; otherwise
+    the reader raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
     """
 
     of: Literal["file", "table"]
@@ -115,15 +113,15 @@ class Numbered:
 
 @dataclasses.dataclass(frozen=True)
 class Spilled:
-    """A text field an unquoted file may write its separator in (SEC's ``BAM| ENTMT INC``), ``flatread.next``'s readers.
+    """A text field an unquoted file may write its separator in (SEC's ``BAM| ENTMT INC``).
 
-    A row wider than the header holds its surplus cells in the field: the cells from the header's place of its label
-    on, one more for each the row is wider, are its text, joined back by the separator, as 7.x's ``SpilledCsv`` reads
-    them. A row as wide as the header, or narrower, reads as any row does, and a header that lacks the label raises
-    ``UnknownLayoutError``. One field of a struct spills, a ``str`` a column holds, read by a ``Csv`` that quotes
-    nothing (``quote=None``) under a finder that cuts its table below a header line (``Header``, ``Preamble``,
-    ``Titled``, ``Trailer``, ``Noted``, or a ``Given`` or ``Sectioned`` over one); otherwise the reader raises
-    ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    A row wider than the header holds its surplus cells in the field: the cells from the header's place of its label on,
+    one more for each the row is wider, are its text, joined back by the separator. A row as wide as the header, or
+    narrower, reads as any row does, and a header that lacks the label raises ``UnknownLayoutError``. One field of a
+    struct spills, a ``str`` a column holds, read by a ``Csv`` that quotes nothing (``quote=None``) under a finder that
+    cuts its table below a header line (``Header``, ``Preamble``, ``Titled``, ``Trailer``, ``Noted``, or a ``Given`` or
+    ``Sectioned`` over one); otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as
+    :class:`AsWritten` is.
     """
 
 
@@ -133,7 +131,7 @@ class Label(NamedTuple):
     A nested XML document's field gives the XPath from its record to its node instead (``@id``, ``../statedistrict``).
 
     *alternatives* are other words some of a file's headers write the same column in (SEC's ``file_no`` for
-    ``file_number``); only a header read by name (:class:`flatread.delimited.NamedCsv`) takes them.
+    ``file_number``); only a header read by name (:class:`flatread.Named`) takes them.
     """
 
     text: str
@@ -198,24 +196,12 @@ class Link(NamedTuple):
 
     A cell with no link, or a link with no ``href``, holds no value; one with several raises.
 
-    Only an HTML reader (:class:`flatread.pages.HtmlFile`,
-    :class:`flatread.pages.HtmlRecords`) reads it.
+    Only an HTML reader (:class:`flatread.Html`, :class:`flatread.HtmlRecords`) reads it.
     """
-
-
-class Shape(NamedTuple):
-    r"""A text field's shape: the regex each of its cells fullmatches, every reader checking it.
-
-    ``Shape(r"[0-9]{4}(?::Q[1-4])?")`` is a period a file writes as text, ``2026:Q2`` or ``1946``. A cell of another
-    shape raises, naming its row. The regex is polars' (Rust's ``regex``), which has no look-around and no ``\Z``: one
-    it does not compile raises ``LayoutError`` when the reader is built.
-    """
-
-    pattern: str
 
 
 class Annotation(NamedTuple):
-    """An SDMX series' field read from its annotation of the type *type*: its ``AnnotationText`` (``flatread.next``).
+    """An SDMX series' field read from its annotation of the type *type*: its ``AnnotationText``.
 
     ``Annotated[str, Annotation("Short Description")]``, where the series' other fields are its attributes. Only
     ``Sdmx(rows="series")`` reads it: each series carries its struct's annotations, exactly those, in the order the
@@ -230,7 +216,7 @@ class Cell(NamedTuple):
     """A sheet's field that one cell states for every row, as Excel names the cell (``"I1"``).
 
     A date over the table, the code atop a column: the field takes no column, and only a sheet reader
-    (:class:`flatread.sheets.SheetFile`) reads it, typed as a cell of its column would be.
+    (:class:`flatread.Sheet`) reads it, typed as a cell of its column would be.
     """
 
     address: str

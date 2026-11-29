@@ -1,4 +1,4 @@
-"""flatread.next, the preview: a reader is a row struct and a pipeline of stage values."""
+"""The reader: a row struct and a pipeline of stage values, each stage one job, and the engine that types a read."""
 
 import dataclasses
 import datetime as dt
@@ -16,7 +16,8 @@ import msgspec
 import polars as pl
 import pytest
 
-from flatread import next as fr
+import flatread as fr
+from flatread import extend as fx
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -28,11 +29,9 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
+from flatread.extend import Column, PdfLine
 from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
-from flatread.fields import Shape as Shaped
-from flatread.next import extend as fx
-from flatread.next.extend import Column, PdfLine
 from tests.support import html, sdmx
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
@@ -884,7 +883,7 @@ def test_a_zip_member_too_large_or_that_will_not_inflate_raises(monkeypatch: pyt
     for body in HOSTILE.values():
         with pytest.raises(ReadError):
             reader.frame(body)
-    monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", 4)
+    monkeypatch.setattr("flatread._stages._INFLATED_MAX", 4)
     with pytest.raises(ReadError, match="inflates to"):
         reader.frame(_zipped({"x.csv": b"symbol,close,day\n"}))
 
@@ -957,7 +956,7 @@ def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_b
 
 
 class _Checked(msgspec.Struct, frozen=True):
-    code: Annotated[str, Shaped(r"[A-Z]+")]
+    code: Annotated[str, msgspec.Meta(pattern=r"^[A-Z]+$")]
     side: Literal["buy", "sell"]
     size: float
     lots: int = 5
@@ -969,7 +968,7 @@ _CHECKED = fr.Reader(_Checked, fr.Csv())
 @pytest.mark.parametrize(
     ("row", "words"),
     [
-        ("ab,buy,1,", "shape"),
+        ("ab,buy,1,", "a match for"),
         ("AB,hold,1,", "one of its values"),
         ("AB,buy,nan,", "NaN or an infinity"),
         ("AB,buy,,", "an empty cell"),
@@ -1312,7 +1311,7 @@ def test_an_xls_sheet_is_read_by_its_grid_where_its_one_load_finds_another_heade
 
 
 class TestWhereAReadWentWrong:
-    """A flatread.next read's ``ReadError`` carries the row, the label and the member, as values beside its message."""
+    """A read's ``ReadError`` carries the row, the label and the member, as values beside its message."""
 
     def test_a_cell_names_its_row_and_label(self) -> None:
         with pytest.raises(ReadError) as caught:
@@ -1379,7 +1378,7 @@ class _WhereName(msgspec.Struct, frozen=True, gc=False):
 
 
 class TestThousandsZippedOrBareAndTranscoded:
-    """Three stages the class-per-quirk readers had: ThousandsCsv, ZippedOrBare and Transcoded, as next's values."""
+    """Three stages: Thousands, a zip of a member or the body bare, and Transcoded."""
 
     class Volume(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -4383,7 +4382,7 @@ class TestAZipOfParts:
         for body in HOSTILE.values():
             with pytest.raises(ReadError):
                 reader.frame(body)
-        monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", len(b"Name\na\n") + 1)  # each part under it
+        monkeypatch.setattr("flatread._stages._INFLATED_MAX", len(b"Name\na\n") + 1)  # each part under it
         reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r".\.csv"), every=True))
         with pytest.raises(ReadError, match=r"^the zip's members inflate to 14 bytes in all, over 8$"):
             reader.frame(self._zip(**{"x.csv": b"Name\na\n", "y.csv": b"Name\nb\n"}))
@@ -4513,26 +4512,26 @@ class TestAWorkbookOfParts:
         expected = [self.Yearly(2026, "b", 2), self.Yearly(2026, "c", None), self.Yearly(2025, "a", 1)]
         assert self._READER.rows(body) == expected
 
-    def test_the_workbook_opens_once_keeping_one_sheet_s_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from flatread import _excel  # noqa: PLC0415 (the workbook's opener, which next's Sheet loads with)
+    def test_the_workbook_opens_once_and_bounds_each_sheet_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from flatread import _excel  # noqa: PLC0415 (the workbook's opener, which Sheet loads with)
 
-        opened, kept = [], []
-        opener, forget = _excel._workbook, _excel._BoundedXlsx.forget
+        opened, bounded = [], []
+        opener, bound = _excel._workbook, _excel._check_xlsx_span
 
         def counted(body: bytes) -> object:
             opened.append(book := opener(body))
             return book
 
-        def forgotten(book: _excel._BoundedXlsx) -> None:
-            kept.append(sorted(book._kept))
-            forget(book)
+        def recorded(body: bytes, parts: list[str]) -> None:
+            bounded.append(list(parts))
+            bound(body, parts)
 
         monkeypatch.setattr(_excel, "_workbook", counted)
-        monkeypatch.setattr(_excel._BoundedXlsx, "forget", forgotten)
+        monkeypatch.setattr(_excel, "_check_xlsx_span", recorded)
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2024, 2025, 2026)})
         assert [row.count for row in self._READER.rows(body)] == [2024, 2025, 2026]
         assert len(opened) == 1
-        assert kept == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
+        assert bounded == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
 
     def test_a_part_handed_another_workbook_reads_that_one(self) -> None:
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2025, 2026)})
@@ -4668,7 +4667,7 @@ class TestABiffWorkbook:
     """A BIFF3 or BIFF4 workbook, which calamine cannot open: ``Sheet`` reads it by xlrd."""
 
     class AsText(msgspec.Struct, frozen=True, gc=False):
-        """7.x's ``_Biff`` of ``tests/test_flat.py``, each date, boolean and number cell read as its text."""
+        """A BIFF3 sheet's row, each date, boolean and number cell read as its text."""
 
         when: Annotated[str, Label("When"), AsWritten()]
         flag: Annotated[str, Label("Flag"), AsWritten()]
@@ -4974,7 +4973,7 @@ class TestASectionedFile:
 
     @classmethod
     def _wpsr(cls, at: int, count: int = 2, pattern: re.Pattern[str] | None = None) -> fr.Reader[_Stub]:
-        """Return EIA's ``_Table`` as next's stages: its table *at*."""
+        """Return the reader of EIA's table *at*."""
         long = fr.Long(
             keys=re.compile(r"(?!STUB_)\s*(?P<heading>.*?)\s*", re.DOTALL),
             key_count=2,
@@ -5073,7 +5072,7 @@ class TestASectionedFile:
             (lambda: fr.Sectioned(re.compile("x"), at=2, count=2), r"^the file's 2 tables have no table 2$"),
             (lambda: fr.Sectioned(re.compile("x"), at=-1), r"^the file's 1 tables have no table -1$"),
             (
-                lambda: fr.Sectioned(re.compile(rb"x")),  # ty: ignore[invalid-argument-type] (7.x's _section may be)
+                lambda: fr.Sectioned(re.compile(rb"x")),  # ty: ignore[invalid-argument-type] (a pattern of bytes, refused)
                 r"^a table's header line is matched by a regex compiled from str, not re\.compile\(b'x'\)$",
             ),
         ],
@@ -5300,7 +5299,7 @@ class TestAnSdmxDataSetsSeries:
     """
 
     class Series(msgspec.Struct, frozen=True, gc=False):
-        """7.x's ``_Series`` of ``tests/test_sdmx.py``: its ``title`` is the text of its ``Title`` annotation."""
+        """A series: its ``title`` is the text of its ``Title`` annotation."""
 
         series_name: str
         freq: str

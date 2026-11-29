@@ -15,6 +15,22 @@ import polars.selectors as cs
 
 from flatread import _native
 from flatread._columns import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
+from flatread._headers import _LACKED, _laid_out
+from flatread._model import (
+    Cells,
+    Grid,
+    HeaderRule,
+    Lines,
+    PdfLine,
+    ReadContext,
+    Records,
+    Source,
+    Stream,
+    Table,
+    TableFinder,
+    _check_stage,
+)
+from flatread._reader import Reader
 from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
 from flatread.errors import (
     ControlTotalError,
@@ -27,26 +43,9 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.next._headers import _LACKED, _laid_out
-from flatread.next._model import (
-    Cells,
-    Grid,
-    HeaderRule,
-    Lines,
-    ReadContext,
-    Records,
-    Source,
-    Stream,
-    Table,
-    TableFinder,
-    _check_stage,
-)
 
 if typing.TYPE_CHECKING:
     from lxml import etree
-
-    from flatread.next._model import PdfLine
-    from flatread.next._reader import Reader
 
 __all__ = [
     "Beside",
@@ -128,8 +127,8 @@ _MOMENT_TEXT = r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$"
 class Zip:
     """The body is a zip; the file is its one member whose whole name fullmatches *member*, read as it inflates.
 
-    A zip :mod:`flatread.archives` refuses (a name listed twice, a member that will not inflate or that inflates past
-    its cap) raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
+    A zip read safely refuses (a name listed twice, a member that will not inflate or that inflates past its cap)
+    raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
     as does a zip of another count of members than *members*, where the format fixes it (``None`` takes any number).
     The member's name is noted on the read (``read.member``).
 
@@ -139,7 +138,7 @@ class Zip:
 
     With *every*, a table published in parts (a file a day, a file a month): every member's whole name fullmatches
     *member*, and each is read in name order as a file of its own, by the reader's format, table finder, shape and
-    cells, the typed parts concatenated, as 7.x's ``ZippedFiles`` reads them. A group of *member* named for a field
+    cells, the typed parts concatenated. A group of *member* named for a field
     states that field on its member's rows (the day a file's name writes), typed as the field, as a trailer's groups
     do; an unnamed group states nothing. A zip holding no member, or one of another name, raises
     ``UnknownLayoutError``, and one whose members inflate past the cap in all, ``ReadError``. A table of no rows is
@@ -349,7 +348,7 @@ class Csv:
     *closing* is a separator closing a line, past its last cell: ``"always"``, every line's, the header's too (a line
     without it raises ``RaggedRowError``, naming it, and so does a quoted cell spanning lines, whose first line ends
     inside it); ``"sometimes"``, a line's that may write one (a separator just before a line ending is dropped,
-    wherever it stands, so a row whose real last cell is empty is one short and raises). 7.x's ``_closing_separator``.
+    wherever it stands, so a row whose real last cell is empty is one short and raises).
 
     A CSV writes each cell exactly (:attr:`exact`): a number padded with whitespace (`` 5``) is refused and a text
     cell of spaces is that text, unless a :class:`Padded` cleaner strips them. One byte order mark opens the body or
@@ -482,12 +481,12 @@ class Fixed:
 class Sheet:
     """A workbook's sheet, each cell of the kind the workbook stored, beside its text.
 
-    *sheet* names it: its name, its place in the workbook (``0`` the first, 7.x's ``FoundSheet``), the one sheet whose
-    whole name fullmatches a pattern, or ``None``, the workbook's one sheet whatever its name (7.x's ``OneSheet``). A
+    *sheet* names it: its name, its place in the workbook (``0`` the first), the one sheet whose
+    whole name fullmatches a pattern, or ``None``, the workbook's one sheet whatever its name. A
     workbook without it (no sheet of the name, none or several matching, too few sheets for the place) raises
     ``UnknownLayoutError``; a place below 0 raises ``LayoutError`` when built.
 
-    With *every*, a table published a sheet a part (a sheet a year), as 7.x's ``EverySheet`` reads it: every sheet's
+    With *every*, a table published a sheet a part (a sheet a year): every sheet's
     whole name fullmatches the pattern *sheet*, and each is read in workbook order as a file of its own, by the
     reader's table finder, shape and cells, the typed parts concatenated, as :class:`Zip`'s *every* reads a zip's
     members. A group of *sheet* named for a field states that field on its sheet's rows (the year a name writes), and
@@ -502,12 +501,12 @@ class Sheet:
     reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Trailer`,
     :class:`Noted`, :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
     ``"drop"``, a gap no row stands for (Cboe's VXO archive, between two days); ``"keep"``, a row of no values (a table
-    whose rows keep their places, CFTC's Swaps Report), as 7.x's ``_blank_rows`` reads it. Each row keeps its number,
+    whose rows keep their places, CFTC's Swaps Report). Each row keeps its number,
     so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Cut` and a :class:`Found` drop
     their empty rows whatever it says.
 
     fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
-    which calamine cannot open: xlrd reads it, as 7.x's ``BiffSheet`` does, each cell of the kind xlrd reads and its
+    which calamine cannot open: xlrd reads it, each cell of the kind xlrd reads and its
     text as fastexcel would write it (an error cell its code, ``#N/A``, as text). One xlrd cannot read raises
     ``ReadError``.
     """
@@ -516,7 +515,7 @@ class Sheet:
     moments: typing.ClassVar[bool] = True
     sheet: str | int | re.Pattern[str] | None = None
     #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
-    #: read as its text's number, strictly (7.x's ``TextNumbersSheet``; with ``cells=[Padded()]``, its ``PaddedSheet``).
+    #: read as its text's number, strictly (with ``cells=[Padded()]``, a number padded with spaces too).
     text_numbers: bool = False
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
     every: bool = False
@@ -543,7 +542,7 @@ class Sheet:
 
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
         """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
-        from flatread._excel import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
+        from flatread._excel import _biff_book, _workbook  # noqa: PLC0415 (the excel extra)
 
         pattern = typing.cast("re.Pattern[str]", self.sheet)
         if _biff(body):
@@ -558,11 +557,9 @@ class Sheet:
             raise UnknownLayoutError(msg)
         for match in matched:
             part = dataclasses.replace(self, sheet=match.string, every=False)
-            object.__setattr__(part, "_book", book)  # opened once, as 7.x's EverySheet opens it, each sheet bounded
+            object.__setattr__(part, "_book", book)  # opened once, each sheet bounded as it is read
             object.__setattr__(part, "_from", body)
             yield match, part
-            if isinstance(book, _BoundedXlsx):  # the sheet is read: its text kept for its scans is not needed again
-                book.forget()
 
     def _shared(self, body: bytes) -> typing.Any:  # noqa: ANN401 (fastexcel's workbook, or xlrd's)
         """Return the workbook :meth:`each` opened for this part, where *body* is the one it opened; else ``None``."""
@@ -825,7 +822,7 @@ class Layout:
     baseline: float = 1.0
 
     def lines(self, lines: Sequence[PdfLine]) -> list[PdfLine]:
-        """Return *lines* (:func:`~flatread.pdf.text_layer`'s) as the pages lay them out."""
+        """Return *lines* (:func:`~flatread._pdf.text_layer`'s) as the pages lay them out."""
         from flatread._pdf import _joined  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
 
         drawn = sorted(
@@ -912,7 +909,7 @@ class Sdmx:
 
     The row's first field is the attribute naming each series (its key). Under *rows* ``"observations"`` (the default)
     the others are each observation's attributes, a row an observation, each observation holding them alone. Under
-    ``"series"`` a row is a series, as 7.x's ``SdmxSeries`` reads one: the others are its attributes, but for a field
+    ``"series"`` a row is a series: the others are its attributes, but for a field
     marked ``Annotation(type)``, the text of its annotation of that type (SDMX-ML 1.0's ``common:Annotation``, its
     ``AnnotationType`` then its ``AnnotationText``). Each series carries exactly the struct's attributes, and exactly
     its annotations in the struct's order (a struct of none, no annotation), and its key is unique within its data set.
@@ -1151,14 +1148,14 @@ class Derived:
 
     *shape* takes the inner reader's frame and that read's context (its trailer's match) and returns a String frame of
     the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates). The
-    inner read is :func:`flatread.next.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
+    inner read is :func:`flatread.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
     """
 
     inner: Reader[typing.Any]
     shape: Callable[[pl.DataFrame, ReadContext], pl.DataFrame]
 
     def __post_init__(self) -> None:
-        from flatread.next._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
+        from flatread._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
 
         if not isinstance(self.inner, Reader):
             msg = f"Derived reads its file through another reader first, not {self.inner!r}"
@@ -1169,7 +1166,7 @@ class Derived:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
-        from flatread.next._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
+        from flatread._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
 
         frame, inner = frame_and_context(self.inner, stream.read())
         read.matches.update(inner.matches)
@@ -1243,7 +1240,7 @@ def _spilled(rows: Lines, header: Sequence[str], column: Column, header_rule: He
     """Return *rows*, each line wider than *header* holding its surplus cells in *column*, as one text.
 
     The cells from the header's place of *column* on, one more for each the line is wider, are joined back by the
-    separator they were split at, as 7.x's ``SpilledCsv`` joins them: the file quotes nothing, so a line's cells are
+    separator they were split at: the file quotes nothing, so a line's cells are
     its raw text split at it. A line as wide or narrower is as it was, and the header is its rule's to read where no
     line is wider. *column* is found where the rule finds it: its label or one of its alternatives, each header cell
     folded by the rule's *heading* where it has one. A wide line under a header with no one such column raises
@@ -1353,7 +1350,7 @@ class Header:
     *blank_rows*). The header is the struct's labels in order, unless a *header*
     rule reads it (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first
     (from 1) drops the rows above it unread (a title, a source): the grid's table starts there. With *strip*, each
-    header cell is read stripped of its whitespace (EIA pads some headings), as 7.x's ``_strip`` reads it, whatever
+    header cell is read stripped of its whitespace (EIA pads some headings), whatever
     reads it after: the struct's labels in order, a rule, or a shape's keys.
     """
 
@@ -1385,7 +1382,7 @@ class Preamble:
 
     The header is the first row whose first cell is *label*, by default the first column's no stage states; the rows
     above it are dropped unread, and the table below it read as :class:`Header` reads one. A grid with no such row
-    raises ``UnknownLayoutError``. One stage for a CSV's and a sheet's (``PreambleCsv``, ``PreambleSheet``); a preamble
+    raises ``UnknownLayoutError``. One stage for a CSV's and a sheet's; a preamble
     whose every row is known is a :class:`Titled`'s.
     """
 
@@ -1460,8 +1457,8 @@ class Noted:
     """A table with notes under it (a ``Source:`` line, a ``Notes:`` heading, disclosures), the notes dropped.
 
     Its header is row *header_row* (from 1), and its rows run to the first row holding nothing past its first column
-    (*ends* ``"bare"``, NotedSheet's), or to the first whose first cell is no date cell (``"undated"``, a sheet's dated
-    rows, DatedSheet's: a row of empty values is still a row). Below it only the first column holds anything, the
+    (*ends* ``"bare"``), or to the first whose first cell is no date cell (``"undated"``, a sheet's dated rows: a row
+    of empty values is still a row). Below it only the first column holds anything, the
     notes; a cell past it there is a row the table lost, and raises, naming its row. The table is read as
     :class:`Header` reads one, a *header* rule reading its header.
     """
@@ -1523,8 +1520,8 @@ class Headerless:
     ``Numbered`` one, which no cell holds), in the struct's
     order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
     the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
-    sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not read,
-    as 7.x's ``header_row`` with no ``_header``); each row keeps its number in the file.
+    sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not
+    read); each row keeps its number in the file.
     """
 
     fields: Sequence[str] | None = None
@@ -1708,9 +1705,8 @@ class Sectioned:
     A row opens a table where *pattern* matches at the start of its raw text (a CSV's line, a sheet's cells joined by
     tabs, as :class:`Titled` reads them); the grid opens with one and holds *count* of them, or raises
     ``UnknownLayoutError``. Table *at* (from 0) is its rows from its header line to the next table's, in which *table*
-    (:class:`Header` by default) finds the table. Its rows keep their numbers in the file, where 7.x's
-    ``SectionedCsv`` numbered them from the table's own header. Raises ``LayoutError`` when built for a pattern not
-    compiled from ``str``, or an *at* that is no table of *count*.
+    (:class:`Header` by default) finds the table. Its rows keep their numbers in the file. Raises ``LayoutError`` when
+    built for a pattern not compiled from ``str``, or an *at* that is no table of *count*.
     """
 
     pattern: re.Pattern[str]
@@ -1809,7 +1805,7 @@ class Titled:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Cut:
-    """A table cut from an irregular grid (CsvText's, SheetText's): its header in a row, every filled row below it.
+    """A table cut from an irregular grid, a CSV's or a sheet's: its header in a row, every filled row below it.
 
     The grid is taken whole: a short row's missing cells are no value, and so is a cell of spaces or one of the file's
     words for none. Its header is in row *header_row* of the file (from 1), to its last filled cell, and its rows are
@@ -1971,7 +1967,7 @@ class Cut:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Found:
-    """An export whose header is found below any title lines (FoundTable's), each column read by its label.
+    """An export whose header is found below any title lines, each column read by its label.
 
     The header is the first row with a cell that is a word of the *key* field's label (its ``Label`` and alternatives,
     each cell as *heading* folds it). Each cell of it names a column: one word of a field's label, which is that
