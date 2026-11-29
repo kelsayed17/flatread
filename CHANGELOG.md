@@ -167,6 +167,9 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   field's do, `%q` included, where `date_format` restated the field's `Format` and read no quarter. A period its
   field refuses raises the engine's error, naming its cell and row; a status, a number or a no-value marker
   `Observations` refuses still names the observation.
+- **`Preamble`, `Trailer`, `Noted`, `Titled`, `Cut` and `Found` take `strip`**, as `Header` does: each header cell is
+  read stripped of its whitespace, where only `Header` took it (`Preamble(strip=True)` was a `TypeError`).
+  `Preamble` matches its label against the stripped first cell, and `Found` strips a cell before `heading` folds it.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

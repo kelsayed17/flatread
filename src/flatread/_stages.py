@@ -1486,8 +1486,9 @@ class Preamble:
 
     The header is the first row whose first cell is *label*, by default the first column's no stage states; the rows
     above it are dropped unread, and the table below it read as :class:`Header` reads one. A grid with no such row
-    raises ``UnknownLayoutError``. One stage for a CSV's and a sheet's; a preamble
-    whose every row is known is a :class:`Titled`'s.
+    raises ``UnknownLayoutError``. One stage for a CSV's and a sheet's; a preamble whose every row is known is a
+    :class:`Titled`'s. With *strip*, each header cell is read stripped of its whitespace, as :class:`Header` reads it,
+    the first one too as it is matched against *label*.
     """
 
     label: str | None = None
@@ -1495,6 +1496,7 @@ class Preamble:
     vouches: typing.ClassVar[bool] = False
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         _check_header_rule(self.header)
@@ -1504,11 +1506,14 @@ class Preamble:
         read_columns = [column for column in read.columns.values() if column.field not in read.stated]
         label = self.label if self.label is not None else read_columns[0].label
         first = (grid.cells if isinstance(grid, Lines) else grid.text).get_column("0", default=None)
+        if first is not None and self.strip:
+            first = first.str.strip_chars()
         found = None if first is None else (first == label).fill_null(value=False).arg_true()
         if found is None or not found.len():
             msg = f"no row opens with the header's first label {label!r}"
             raise UnknownLayoutError(msg)
-        return _matched(_header_table(grid.slice(int(found[0])), read, header_rule=self.header), self.header, read)
+        table = _header_table(grid.slice(int(found[0])), read, strip=self.strip, header_rule=self.header)
+        return _matched(table, self.header, read)
 
 
 def _counted(match: re.Match[str], what: str) -> int:
@@ -1526,13 +1531,15 @@ class Trailer:
     A group ``count`` is the number of rows, checked; a group named for a field is that field's text on every row (an
     error typing it names the trailer's line); an unnamed group states nothing (a later stage reads the match:
     ``read.matches["trailer"]``). The trailer is what a cut body lacks, so it vouches for a table of no rows; a body
-    that is its trailer alone lacks its header, and raises ``UnknownLayoutError``.
+    that is its trailer alone lacks its header, and raises ``UnknownLayoutError``. With *strip*, each header cell is
+    read stripped of its whitespace, as :class:`Header` reads it.
     """
 
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
     vouches: typing.ClassVar[bool] = True
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         _check_header_rule(self.header)
@@ -1555,7 +1562,9 @@ class Trailer:
         read.matches["trailer"] = match
         read.stated.update({field: match[field] for field in self.stated})
         read.stated_rows.update(dict.fromkeys(self.stated, row))
-        table = _matched(_header_table(grid.slice(0, -1), read, header_rule=self.header), self.header, read)
+        table = _matched(
+            _header_table(grid.slice(0, -1), read, strip=self.strip, header_rule=self.header), self.header, read
+        )
         if "count" in self.pattern.groupindex and (counted := _counted(match, "trailer")) != table.cells.height:
             msg = f"the trailer counts {_count(counted, 'row')}, and the body holds {table.cells.height}"
             raise ControlTotalError(msg)
@@ -1570,7 +1579,8 @@ class Noted:
     (*ends* ``"bare"``), or to the first whose first cell is no date cell (``"undated"``, a sheet's dated rows: a row
     of empty values is still a row). Below it only the first column holds anything, the
     notes; a cell past it there is a row the table lost, and raises, naming its row. The table is read as
-    :class:`Header` reads one, a *header* rule reading its header.
+    :class:`Header` reads one, a *header* rule reading its header, and with *strip* each header cell stripped of its
+    whitespace.
     """
 
     header_row: int = 1
@@ -1579,6 +1589,7 @@ class Noted:
     vouches: typing.ClassVar[bool] = False
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         _check_header_rule(self.header)
@@ -1612,8 +1623,8 @@ class Noted:
             ends = int(below.numbers[end])
             msg = f"row {row} holds a cell past its first column under the table, ending at row {ends}: notes go there"
             raise ReadError(msg, row=row)
-        table = _header_table(grid.slice(self.header_row - 1, self.header_row + end), read, header_rule=self.header)
-        return _matched(table, self.header, read)
+        rows = grid.slice(self.header_row - 1, self.header_row + end)
+        return _matched(_header_table(rows, read, strip=self.strip, header_rule=self.header), self.header, read)
 
     def _ended(self, below: Grid, text: pl.DataFrame) -> pl.Series:
         """Return, for each row below the header, whether it is past the table's end."""
@@ -1894,13 +1905,15 @@ class Titled:
 
     The header is the row below the last title. A title states the fields its named groups name, on every row (an
     as-of date), and a group ``count`` is the number of rows, checked. The same finder serves any format: a CSV's raw
-    row is its line, a sheet's its cells joined by tabs (an empty row is ``re.compile("")``).
+    row is its line, a sheet's its cells joined by tabs (an empty row is ``re.compile("")``). With *strip*, each header
+    cell is read stripped of its whitespace, as :class:`Header` reads it.
     """
 
     titles: Sequence[re.Pattern[str]] = dataclasses.field(kw_only=False)
     vouches: typing.ClassVar[bool] = False
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         _freeze(self)
@@ -1928,7 +1941,8 @@ class Titled:
             read.stated.update({group: match[group] for group in stated})
             read.stated_rows.update(dict.fromkeys(stated, int(grid.numbers[at])))
             read.matches[f"title {at}"] = match
-        table = _matched(_header_table(grid.slice(len(self.titles)), read, header_rule=self.header), self.header, read)
+        rows = grid.slice(len(self.titles))
+        table = _matched(_header_table(rows, read, strip=self.strip, header_rule=self.header), self.header, read)
         for match in read.matches.values():
             if "count" in match.re.groupindex and (counted := _counted(match, "title")) != table.cells.height:
                 msg = f"a title counts {_count(counted, 'row')}, and the body holds {table.cells.height}"
@@ -1954,7 +1968,8 @@ class Cut:
     *ends* ``"blank"`` ends the rows at the first empty one (notes or another table below); *band* ``(first, past)``
     cuts the grid's columns to those, ``past`` ``None`` the grid's end (a second table beside it); *full_rows* refuses
     a text file's row narrower than its widest but a blank line. One finder for a CSV's grid and a sheet's, which keeps
-    its cells' kinds; a *header* rule reads the header, as under every finder.
+    its cells' kinds; a *header* rule reads the header, as under every finder. With *strip*, each header cell is read
+    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped).
     """
 
     header_row: int = 1
@@ -1967,6 +1982,7 @@ class Cut:
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
     header: HeaderRule | None = None
+    strip: bool = False
 
     def __post_init__(self) -> None:
         _freeze(self)
@@ -2090,7 +2106,7 @@ class Cut:
             raise UnknownLayoutError(msg)
         rows = [text.row(row) for row in range(at - 1 - self.above, at)]
         if not self.above:
-            header: list[str] = [cell or "" for cell in rows[-1]]
+            header: list[str] = [(cell or "").strip() if self.strip else cell or "" for cell in rows[-1]]
             while header and not header[-1]:
                 header.pop()
             return header
@@ -2113,7 +2129,8 @@ class Found:
     states *section_field* for the rows below, the text after the prefix; *numbered_rows* reads a first column with no
     header cell, its cells whole numbers, as the export's own row numbers, no data. A sheet's cells keep their kinds.
     A header and no rows is a table of none, which the reader refuses, as under every finder that reads a header,
-    unless it takes one (``Reader(empty=True)``).
+    unless it takes one (``Reader(empty=True)``). With *strip*, each header cell is read stripped of its whitespace,
+    as :class:`Header` reads it, before *heading* folds it.
     """
 
     key: str = dataclasses.field(kw_only=False)
@@ -2122,6 +2139,7 @@ class Found:
     section: str = ""
     section_field: str = ""
     numbered_rows: bool = False
+    strip: bool = False
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
     #: A header read by name: a field's Label may name alternatives.
@@ -2191,7 +2209,8 @@ class Found:
         self, table: Table, widths: pl.Series, by_word: Mapping[str, str], key_words: Collection[str], read: ReadContext
     ) -> tuple[int, list[str | None]]:
         """Return the header's place, the first row naming the key field, and the column each of its cells names."""
-        fold = self.heading or (lambda cell: cell)
+        heading = self.heading or (lambda cell: cell)
+        fold = (lambda cell: heading(cell.strip())) if self.strip else heading
         rows = enumerate(table.cells.iter_rows())
         at = next((n for n, row in rows if set(key_words) & {fold(cell) for cell in row if cell is not None}), None)
         if at is None:

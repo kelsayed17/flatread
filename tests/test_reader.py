@@ -5335,6 +5335,29 @@ class TestAStrippedHeader:
     def test_a_csv_s_header_is_stripped_too(self) -> None:
         assert fr.Reader(_WhereName, fr.Csv(), table=fr.Header(strip=True)).rows(b" Name \na\n") == [_WhereName("a")]
 
+    class Counted(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+
+    @pytest.mark.parametrize(
+        ("finder", "body"),
+        [
+            (fr.Preamble(strip=True), b"Report\n Name ,Count\na,1\n"),
+            (fr.Trailer(re.compile("END"), strip=True), b" Name ,Count\na,1\nEND\n"),
+            (fr.Noted(strip=True), b" Name ,Count\na,1\nSource: x\n"),
+            (fr.Titled([re.compile("Report")], strip=True), b"Report\n Name ,Count\na,1\n"),
+            (fr.Cut(strip=True), b" Name ,Count\na,1\n"),
+            (fr.Found(key="name", strip=True), b"Report\n Name ,Count\na,1\n"),
+        ],
+        ids=["Preamble", "Trailer", "Noted", "Titled", "Cut", "Found"],
+    )
+    def test_every_finder_that_reads_a_header_row_strips_it(
+        self, finder: fr.Preamble | fr.Trailer | fr.Noted | fr.Titled | fr.Cut | fr.Found, body: bytes
+    ) -> None:
+        assert fr.Reader(self.Counted, fr.Csv(), table=finder).rows(body) == [self.Counted("a", 1)]
+        with pytest.raises(UnknownLayoutError):  # the header as written, " Name ", is not the label
+            fr.Reader(self.Counted, fr.Csv(), table=dataclasses.replace(finder, strip=False)).rows(body)
+
 
 class TestAHeaderlessTableBelowRows:
     """``Headerless(skip=n)``: a table of rows alone below *n* rows unread."""
