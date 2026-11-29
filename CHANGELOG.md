@@ -209,7 +209,13 @@ each number greedily, then `strftime` refused a cell it writes otherwise, and a 
 (`tests/test_native.py` holds the core to those polars expressions on generated formats and cells). A time in a zone,
 any other directive and a leap second are read in polars, as before. A date field's cells are blanked in the same pass,
 and a run of one cell, a long table's date on each of its keys' rows, is read once, so the engine no longer types such
-a column's distinct cells and joins them back.
+a column's distinct cells and joins them back. Two cells read otherwise, in both APIs:
+
+- A date of a year past 9999, which polars reads with its sign (`+10000-01-05`), is refused as no date, naming its
+  cell, as one of the year 0 is, where `frame()` read it and `rows()` raised a bare `ValueError`: no date of Python's
+  is in that year.
+- A reader's words for no value may repeat one, or list `""`, where reading a text or date field raised polars' own
+  `InvalidOperationError`.
 
 On the benchmark's bodies (`benchmarks/test_speed.py`, best of 15 on an M2 Pro), a long table reads in 3.6 ms where it
 read in 7.9 (7.x's `LongFile`, its dates read in the core too, takes 6.1), a fixed-width file in 2.8 ms where 4.5 (7.x's

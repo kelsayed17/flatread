@@ -298,7 +298,7 @@ class Engine[RowT: msgspec.Struct]:
             text = text.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
         for cleaner in cleaners:
             text = cleaner.clean(text, column)
-        return text.replace(["", *self._null_values], None)
+        return text.replace(list(dict.fromkeys(["", *self._null_values])), None)  # polars' replace takes no word twice
 
     def _from_cells(
         self, column: Column, cells: pl.Series, cleaners: Sequence[Cleaner], numbers: pl.Series

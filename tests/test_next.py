@@ -438,6 +438,43 @@ def test_an_sdmx_series_of_no_observations_is_no_row_between_two_that_hold_some(
     ]
 
 
+class _DayOrNone(msgspec.Struct, frozen=True):
+    k: str
+    d: Annotated[dt.date | None, Format("%Y-%m-%d")]
+
+
+class _ZonedStamp(msgspec.Struct, frozen=True):
+    k: str
+    d: Annotated[dt.datetime, Format("%Y-%m-%d %H:%M", time_zone="UTC")]
+
+
+@pytest.mark.parametrize(
+    ("reader", "body"),
+    [
+        (fr.Reader(_DayOrNone, fr.Csv()), b"k,d\na,+10000-01-05\n"),  # read in the native core
+        (fr.Reader(_ZonedStamp, fr.Csv()), b"k,d\na,+10000-01-05 00:00\n"),  # a zone's: read in polars
+    ],
+)
+def test_a_date_of_a_year_past_9999_is_refused_as_no_date(reader: fr.Reader[typing.Any], body: bytes) -> None:
+    # polars reads +10000 by %Y and writes it back so, but no date of Python's is in that year, as in the year 0.
+    for read in (reader.frame, reader.rows):
+        with pytest.raises(ReadError, match=r"cell '\+10000-01-05.*' is not a (date|time) written"):
+            read(body)
+
+
+@pytest.mark.parametrize("null_values", [["", "ND"], ["ND", "ND"]])
+@pytest.mark.parametrize("cells", [[], [fr.Padded()]])
+def test_a_reader_s_words_for_no_value_may_repeat_one_or_name_the_empty_cell(
+    null_values: list[str], cells: list[fr.Padded]
+) -> None:
+    reader = fr.Reader(_DayOrNone, fr.Csv(), null_values=null_values, cells=cells)
+    assert reader.rows(b"k,d\na,2020-01-05\nb,ND\nc,\n") == [
+        _DayOrNone("a", dt.date(2020, 1, 5)),
+        _DayOrNone("b", None),
+        _DayOrNone("c", None),
+    ]
+
+
 @pytest.mark.parametrize(
     ("body", "words"),
     [

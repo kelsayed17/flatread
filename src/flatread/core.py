@@ -947,7 +947,8 @@ class TextFile[RowT: msgspec.Struct](File[RowT]):
         typed = []
         for column in columns:
             cells = self._clean(text[column.label], column)
-            cells = cells if column.field in self._as_written else cells.replace(["", *self._null_values], None)
+            nulls = list(dict.fromkeys(["", *self._null_values]))  # polars' replace takes no word twice
+            cells = cells if column.field in self._as_written else cells.replace(nulls, None)
             typed.append(_typed(column, cells, f"{column.label!r} cell", rows))
         return pl.DataFrame(typed)
 
@@ -1212,7 +1213,8 @@ def _moment(
     """Parse *cells* as *dtype* by *written*, refusing a cell that is not its value written in one of its formats.
 
     A cell must be what a format writes for its value: polars' ``%Y`` takes one to four digits (``01/08/71`` is the
-    year 71) and ``%m`` one or two, and a day that does not exist (``02/30/2026``) is no date. A date's format with no
+    year 71) and ``%m`` one or two, and a day that does not exist (``02/30/2026``), or a year no date of Python's is in
+    (0, or one past 9999, which polars reads with its sign: ``+10000``), is no date. A date's format with no
     day writes a period, read as its first day by the pattern :func:`_period` gives it (``%YQ%q`` is ``2026Q1``,
     ``%Ym%-m`` ``2011m9``). A two-digit year, ``%y``, is read as ``strptime`` reads it (``69`` to ``99`` the 1900s,
     the rest the 2000s), a period's as a date's. A cell takes the first of the formats it is written in. A time in a
@@ -1267,7 +1269,7 @@ def _reads_natively(written: Format, dtype: pl.DataType) -> bool:
 def _blank(cells: pl.Series, nulls: Collection[str]) -> pl.Series:
     """Return a text table's *cells* with each one blank, or one of *nulls*, no value (the engine's ``_blanked``)."""
     blanked = cells.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
-    return blanked.replace(["", *nulls], None)
+    return blanked.replace(list(dict.fromkeys(["", *nulls])), None)  # polars' replace takes no word twice
 
 
 def _native_moments(
@@ -1303,13 +1305,13 @@ def _polars_moments(
         for written_as, period in zip(formats, periods, strict=True)
     ]
     # A period's pattern matches only its exact text; any other cell must be what strftime writes for its value, and
-    # polars reads the year 0, which no date of Python's is in.
+    # polars reads the year 0 and years past 9999 (+10000), which no date of Python's is in.
     exact = [
         values.is_not_null()
         if period
         else (
             values.is_not_null()
-            & (dtype == pl.Time or values.dt.year() >= dt.MINYEAR)
+            & (dtype == pl.Time or values.dt.year().is_between(dt.MINYEAR, dt.MAXYEAR))
             & (values.dt.strftime(written_as) == cells)
         ).fill_null(value=False)
         for values, written_as, period in zip(parsed, formats, periods, strict=True)

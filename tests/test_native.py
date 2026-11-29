@@ -370,7 +370,7 @@ def _written(written_as: str, value: dt.date | dt.datetime | dt.time) -> str:
 
 
 _NOISE = st.lists(
-    st.sampled_from([*"0123456789", "-", "/", " ", ":", "T", "Q", "m", "Jan", "June", "\u00a0"]), max_size=8
+    st.sampled_from([*"0123456789", "-", "+", "/", " ", ":", "T", "Q", "m", "Jan", "June", "\u00a0"]), max_size=8
 ).map("".join)
 _VALUES = {
     "date": st.dates(),
@@ -420,6 +420,9 @@ def _moments_alike(
 
 @_SETTINGS
 @given(_moments())
+@example(
+    moments=(pl.Datetime("us"), Format("%Y-%m-%d", alternatives=("%-d+%-m%Y",)), ["+10000-01-05", "5+1+10000"], None)
+)
 @example(
     moments=(
         pl.Date(),
