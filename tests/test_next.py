@@ -44,7 +44,7 @@ from tests.test_hardening_archives import _HOSTILE
 from tests.test_native import _reference as _by_csv
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from flatread.pages import Element
 
@@ -309,6 +309,54 @@ def test_a_long_table_s_record_and_keys_are_checked() -> None:
         reader.frame(b",Jan,Jab\nA,1,2\n")
     with pytest.raises(UnknownLayoutError, match="opens"):
         reader.frame(b"station,Jan\nA,1\n")
+
+
+class _Keyed(msgspec.Struct, frozen=True):
+    name: str
+    key: str
+    value: float | None
+
+
+class _Typed(msgspec.Struct, frozen=True):
+    name: str
+    a: int
+    b: float
+
+
+@pytest.mark.parametrize(
+    ("shape", "values"),
+    [
+        (lambda frame, _: frame, [1.0, 2.5, 3.0, 4.5]),  # an int and a float column: their supertype, a float
+        (lambda frame, _: frame.with_columns(pl.col("a").cast(pl.String)), [1.0, 2.5, 3.0, 4.5]),
+        (lambda frame, _: frame.with_columns(pl.lit(None).alias("a")), [None, 2.5, None, 4.5]),  # a Null column
+    ],
+)
+def test_a_long_table_reads_keyed_columns_a_format_typed_each_its_own_way(
+    shape: Callable[[pl.DataFrame, fx.ReadContext], pl.DataFrame], values: list[float | None]
+) -> None:
+    # A Derived format hands over typed columns, which unpivot read in their supertype, as Long still does.
+    reader = fr.Reader(_Keyed, fr.Derived(fr.Reader(_Typed, fr.Csv()), shape), shape=fr.Long(keys=re.compile("[ab]")))
+    rows = reader.rows(b"name,a,b\nx,1,2.5\ny,3,4.5\n")
+    assert [(row.name, row.key, row.value) for row in rows] == [
+        (name, key, value)
+        for (name, key), value in zip([("x", "a"), ("x", "b"), ("y", "a"), ("y", "b")], values, strict=True)
+    ]
+
+
+class _Underscored(msgspec.Struct, frozen=True):
+    row: Annotated[str, Label("_row")]
+    key_text: Annotated[str, Label("_key")]
+    key: str
+    value: float | None
+
+
+def test_a_long_table_s_headings_may_be_any_text_its_own_rows_hold_no_column() -> None:
+    # Record and key headings _row and _key, which the long table's own columns were named, read as any heading.
+    reader = fr.Reader(_Underscored, fr.Csv(), shape=fr.Long(keys=re.compile(r"\d{4}|_row|_key")))
+    assert reader.rows(b"_row,_key,2001,_row\na,b,1,2\n") == [
+        _Underscored("a", "b", "2001", 1.0),
+        _Underscored("a", "b", "_row", 2.0),
+    ]
 
 
 def test_a_layout_s_cells_and_rows() -> None:
@@ -795,6 +843,18 @@ def test_an_sdmx_message_reads_its_data_set_among_others() -> None:
 def test_an_sdmx_message_out_of_its_layout_raises(body: bytes, error: type[ReadError], words: str) -> None:
     with pytest.raises(error, match=words):
         _SDMX.frame(body)
+
+
+@pytest.mark.parametrize(
+    ("number", "date_format"),
+    [(r"(?=1)[0-9.]+", "%Y-%m"), ("[", "%Y-%m"), (r"-?[0-9]+(?:\.[0-9]+)?", "%Y-%m-%Q")],
+)
+def test_an_observation_s_status_is_refused_before_a_rule_polars_cannot_check(number: str, date_format: str) -> None:
+    # The four rules are checked in one pass; one polars cannot read (a look-around, a bad pattern, a format with no
+    # directive of its) is checked in turn, so the rule before it still names the observation first.
+    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format=date_format, number=number)
+    with pytest.raises(ReadError, match="has no status of its code list"):
+        fr.Reader(_Observation, _SDMX_FORMAT, shape=shape).frame(_message(_obs(status=b"Z")))
 
 
 def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_built() -> None:
