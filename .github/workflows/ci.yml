@@ -102,12 +102,15 @@ jobs:
       - run: uv venv "$RUNNER_TEMP/core" && uv pip install --python "$RUNNER_TEMP/core/bin/python" .
       # Every stage loads on the core dependencies alone; each extra brings its own format's module, loaded on a read.
       - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread as fr, flatread.extend; [getattr(fr, n) for n in fr.__all__]"'
-      # A Sheet reads an .xlsx and an .xls with no extra: the native core opens them itself, through calamine.
+      # A Sheet reads an .xlsx and an .xls, and Sdmx an SDMX-ML message (the Board's excerpt, past its members line),
+      # with no extra: the native core reads each itself, through calamine and quick-xml, loading neither xlrd nor lxml.
       - run: |
           "$RUNNER_TEMP/core/bin/python" - <<'PY'
           import io
           import sys
           from pathlib import Path
+
+          import msgspec
 
           import flatread as fr
           from flatread import extend as fx
@@ -115,7 +118,14 @@ jobs:
           for name in ("eia_wpsr_errata.xlsx", "eia_ngsstats.xls"):
               body = Path("tests/fixtures", name).read_bytes()
               assert fr.Sheet(sheet=0).grid(io.BytesIO(body), fx.ReadContext(body=body)).height, name
-          assert "xlrd" not in sys.modules
+          Obs = msgspec.defstruct("Obs", [(f, str) for f in ("series_name", "time_period", "obs_value", "obs_status")])
+          frb = {"frb": "http://www.federalreserve.gov/structure/compact/common"}
+          sdmx = fr.Sdmx(data_set="TERMS", root="message:MessageGroup", data_set_element="frb:DataSet",
+                         observation="frb:Obs", annotations="frb:Annotations", namespaces=frb)
+          body = Path("docs/examples/sdmx_observations.txt").read_bytes().partition(b"\n")[2]
+          rows = fr.Reader(Obs, sdmx).rows(body)
+          assert len(rows) == 5 and rows[0] == Obs("DTCTLVENM_N.M", "2008-03-31", "62.01", "A"), rows
+          assert not {"xlrd", "lxml"} & sys.modules.keys(), sorted({"xlrd", "lxml"} & sys.modules.keys())
           PY
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[excel]"
       # The excel extra is xlrd alone, for a BIFF3 or BIFF4 workbook (Excel 3 and 4), which calamine cannot open.
@@ -132,7 +142,7 @@ jobs:
           assert fr.Sheet(sheet=0).grid(io.BytesIO(body), read).height
           PY
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[xml]"
-      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._xml, flatread._sdmx"'
+      - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._xml"'
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[html]"
       - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread._html"'
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[pdf]"

@@ -971,14 +971,16 @@ class Sdmx:
     ``SERIES_NAME``). *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element
     names, and *namespaces* binds the format's own prefixes beside SDMX-ML 1.0's. The data set read is the
     *data_set_element* whose *id_attribute* (``id``) is *data_set*, and a series is each element in it of the local
-    name *series* (``Series``), in whatever namespace. The message is read a series at a time, each cleared once read,
-    so a zip's member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each data
-    set after the last, a series holding only its annotations and observations, nothing else between them, and the
-    data set read holding a series. A prefix none binds, *rows* of neither kind, or a key read from an annotation
-    raises ``LayoutError`` when built.
+    name *series* (``Series``), in whatever namespace. The native core reads the message as it streams, a series at a
+    time, so a zip's member streams through (``source=Zip(...)``), and needs no extra installed. The message is XML as
+    strictly well-formed as libxml2 holds it, in UTF-8, and declares no document type. Every part of it is checked: its
+    root, each data set after the last, a series holding only its annotations and observations, nothing else between
+    them, and the data set read holding a series. A prefix none binds, *rows* of neither kind, or a key read from an
+    annotation raises ``LayoutError`` when built.
     """
 
-    #: A message is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
+    #: A message is read as UTF-8, SDMX-ML's encoding, one its XML declaration names otherwise refused: its reader
+    #: takes no ``Transcoded`` source.
     decodes: typing.ClassVar[bool] = True
     data_set: str
     root: str

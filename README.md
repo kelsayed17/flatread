@@ -125,10 +125,10 @@ at its end, for a reader of the member or of its blocks of whole lines.
 
 A format imports its parsers when it reads, so a CSV-only install needs no extra and loads no HTML, PDF, XML or workbook
 library: `Sheet` needs none for an `.xlsx` or an `.xls` and the `excel` extra for a BIFF3 or BIFF4 workbook (Excel 3 and
-4), `Xml`, `XmlRecords` and `Sdmx` the `xml` extra, `Html` and `HtmlRecords` the `html` extra, and `Pdf` the `pdf`
-extra. `Html` and `HtmlRecords` read through libxml2's HTML parser, so a page reads as the libxml2 inside lxml parses
-it. lxml's Windows wheels bundle libxml2 2.11, which keeps the text of a CDATA section in a cell and nests one level
-deeper before its 256-level limit. Elsewhere lxml bundles 2.14.
+4), `Sdmx` none (the native core reads an SDMX-ML message), `Xml` and `XmlRecords` the `xml` extra, `Html` and
+`HtmlRecords` the `html` extra, and `Pdf` the `pdf` extra. `Html` and `HtmlRecords` read through libxml2's HTML parser,
+so a page reads as the libxml2 inside lxml parses it. lxml's Windows wheels bundle libxml2 2.11, which keeps the text of
+a CDATA section in a cell and nests one level deeper before its 256-level limit. Elsewhere lxml bundles 2.14.
 
 ## Errors
 
