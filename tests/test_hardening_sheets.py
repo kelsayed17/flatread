@@ -759,8 +759,8 @@ def test_a_sheet_writing_more_cells_than_the_cap_or_an_xls_past_it_is_refused(mo
         _grid(_parts(_data(*[written] * 7)))
     monkeypatch.setattr(_excel, "_SPAN_MAX", 12)  # the xlwt sheet's 4 rows by 3 columns
     assert _grid(_XLWT, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
-    monkeypatch.setattr(_excel, "_SPAN_MAX", 11)
-    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 4 rows by 3 columns, past the 11 cells"):
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 11)  # its DIMENSIONS record declares them, before any cell
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 4 rows by 3"):
         _grid(_XLWT, "S")
 
 
@@ -802,6 +802,180 @@ def test_an_xls_sheet_spanning_past_the_cap_is_refused_before_a_load(row: int, c
 
 def test_an_xls_sheet_spanning_under_the_cap_reads() -> None:
     assert _grid(_moved(1_000, 30), _EIA).shape == (1_001, 34)
+
+
+# --- An Excel 97 workbook's sheets, read for their bound where calamine reads them ---
+
+
+def _bof(kind: int) -> bytes:
+    """Return a BIFF8 BOF record: of a workbook's globals (5), or of a worksheet (0x10)."""
+    return _record(0x0809, struct.pack("<HHHHII", 0x0600, kind, 0, 0, 0, 0))
+
+
+_END = _record(0x000A, b"")
+
+
+def _globals(*places: int) -> bytes:
+    """Return an Excel 97 workbook stream's globals: a BOUNDSHEET for a sheet at each of *places*, named S, T, ..."""
+    sheets = (struct.pack("<IBBBB", at, 0, 0, 1, 0) + bytes([ord("S") + n]) for n, at in enumerate(places))
+    return _bof(0x0005) + b"".join(_record(0x0085, sheet) for sheet in sheets) + _END
+
+
+def _laid(places: list[int], *parts: bytes) -> bytes:
+    """Return a compound document of an Excel 97 workbook stream: its globals placing sheets at *places*, *parts*."""
+    return compound({"Workbook": _globals(*places) + b"".join(parts)})
+
+
+def _book(*sheets: bytes) -> bytes:
+    """Return a compound document of an Excel 97 workbook of *sheets*, each the records between its BOF and its EOF."""
+    parts, places, at = [_bof(0x0010) + sheet + _END for sheet in sheets], [], len(_globals(*[0] * len(sheets)))
+    for part in parts:
+        places.append(at)
+        at += len(part)
+    return _laid(places, *parts)
+
+
+def _number(row: int, column: int) -> bytes:
+    """Return a NUMBER record of 1 at *row* and *column*."""
+    return _record(0x0203, struct.pack("<HHHd", row, column, 0, 1.0))
+
+
+def _dimensions(first: int, last: int, low: int, high: int, *, wide: bool = True) -> bytes:
+    """Return a DIMENSIONS record: rows *first* to before *last*, columns *low* to before *high*; BIFF5's if narrow."""
+    return _record(0x0200, struct.pack("<IIHHH" if wide else "<HHHHH", first, last, low, high, 0))
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "refused"),
+    [
+        pytest.param(_dimensions(0, 2, 0, 3), None, id="at the caps"),
+        pytest.param(_dimensions(0, 7, 0, 1), "7 rows by 1 columns, past the 6 cells", id="a cell past"),
+        pytest.param(_dimensions(0, 1, 0, 4), "1 rows by 4 columns", id="a column past"),
+        pytest.param(_dimensions(0, 7, 0, 1, wide=False), "7 rows by 1 columns", id="BIFF5's 16-bit rows"),
+        pytest.param(_dimensions(5, 1, 0, 1), "4294967292 rows by 1 columns", id="its last row before its first"),
+        pytest.param(_dimensions(0, 1, 256, 260), "1 rows by 260 columns", id="a first column past 255"),
+        pytest.param(_dimensions(0, 3, 9, 3), "3 rows by 3 columns", id="a first column past the last"),
+        pytest.param(_dimensions(9, 0, 0, 9), None, id="no last row: one cell"),
+    ],
+)
+def test_a_dimensions_record_is_held_to_the_caps_as_calamine_reads_it(
+    dimensions: bytes, refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Room calamine reserves for the cells a sheet's DIMENSIONS declares, before it reads one: here caps of 6 and 3."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    monkeypatch.setattr(_excel, "_COLUMNS_MAX", 3)
+    body = _book(dimensions + _number(0, 0))
+    if refused is None:
+        assert _grid(body, "S").rows() == [("1",)]
+        return
+    with pytest.raises(ReadError, match=f"^a sheet of the workbook declares, in its DIMENSIONS record, {refused}"):
+        _grid(body, "S")
+
+
+def test_a_dimensions_record_past_the_cap_or_of_no_size_calamine_reads_is_refused() -> None:
+    """One a cell past 2^23 is refused before calamine reserves room for them; one of 12 bytes calamine refuses."""
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 8388609 rows"):
+        _grid(_book(_dimensions(0, 2**23 + 1, 0, 1) + _number(0, 0)), "S")
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+        _grid(_book(_record(0x0200, bytes(12)) + _number(0, 0)), "S")
+
+
+def test_a_sheet_is_bounded_where_its_boundsheet_places_it_inside_another_record() -> None:
+    """Read from the place its BOUNDSHEET gives, as calamine reads it: reading the records in turn missed it."""
+    first, hidden = _bof(0x0010) + _number(0, 0) + _END, _bof(0x0010) + _number(0, 0) + _number(65_535, 255) + _END
+    start = len(_globals(0, 0))
+    body = _laid([start, start + len(first) + 4], first, _record(0x0001, hidden))
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 65536 rows by 256 columns, past the 8388608"):
+        _grid(body, "S")
+
+
+_SHEET = _bof(0x0010) + _number(0, 0) + _END
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(_laid([len(_globals(0, 0))] * 2, _SHEET), id="two sheets in one place"),
+        pytest.param(_laid([0], _SHEET), id="a sheet in the globals"),
+        pytest.param(
+            _laid([len(_globals(0, 0)), len(_globals(0, 0)) + len(_SHEET) - 4], _SHEET[:-4], _SHEET),
+            id="a sheet with no EOF, running into the next",
+        ),
+        pytest.param(
+            compound({"Workbook": _globals(len(_globals(0)))[:-4] + _SHEET[:-4]}),
+            id="globals with no EOF, read on to the stream's end",
+        ),
+    ],
+)
+def test_sheets_whose_records_overlap_are_refused(body: bytes) -> None:
+    """Records calamine would read twice, building a sheet of them each time: a sheet's records are read once."""
+    with pytest.raises(ReadError, match=r"^the workbook's sheets overlap"):
+        _grid(body, "S")
+
+
+def test_a_sheet_ending_the_stream_with_no_eof_reads_and_a_record_cut_short_is_calamines_to_refuse() -> None:
+    """Read to the stream's end, as calamine reads it; a record cut short ends calamine's read with an error."""
+    start = len(_globals(0))
+    assert _grid(_laid([start], _SHEET[:-4]), "S").rows() == [("1",)]
+    for body in (_laid([start], _SHEET[:-4] + _number(5, 5)[:-3]), compound({"Workbook": _globals(start)[:-6]})):
+        with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+            _grid(body, "S")
+
+
+def test_an_xls_s_sheets_are_held_to_the_cap_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every sheet calamine builds as it opens the workbook: two of 2 rows by 2 columns, 8 cells in all."""
+    body = _book(*[_number(0, 0) + _number(1, 1)] * 2)
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 8)
+    assert _grid(body, "S").shape == (2, 2)
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 7)
+    with pytest.raises(ReadError, match=r"^the workbook's sheets span 8 cells in all, past the 7 cells"):
+        _grid(body, "S")
+
+
+def test_a_formulas_string_is_a_cell_at_the_formula_before_it_or_at_a1(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A STRING record's text is at the FORMULA's place before it, as calamine places it, and at A1 before any."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 35)
+    text = _record(0x0207, struct.pack("<HB", 1, 0) + b"x")
+    formula = _record(0x0006, struct.pack("<HHH", 5, 5, 0) + bytes([0] * 6 + [0xFF] * 2) + bytes(8))
+    assert _grid(_book(formula + text), "S").rows()[-1] == ("x",)
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 6 rows by 6 columns, past the 35 cells"):
+        _grid(_book(text + _number(5, 5)), "S")
+
+
+def test_a_mulrk_run_is_read_as_calamine_reads_it_and_one_it_refuses_places_no_more() -> None:
+    """Its run is checked against its size in 16-bit arithmetic: one from column 60,000 to column 0 is 5,537 cells."""
+    run = _record(0x00BD, struct.pack("<HH", 0, 60_000) + bytes(6 * 5_537) + struct.pack("<H", 0))
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 1 rows by 65537 columns, past the"):
+        _grid(_book(_number(0, 0) + run), "S")
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):  # 4 bytes, no last column
+        _grid(_book(_record(0x00BD, struct.pack("<HH", 0, 3))), "S")
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        pytest.param(with_word(_OWN, 44, 11), None, id="as many FAT sectors as sectors"),
+        pytest.param(
+            with_word(_OWN, 44, 12),
+            "its header counts 12 FAT sectors, more than the 11 sectors it holds",
+            id="one more",
+        ),
+        pytest.param(with_word(_TINY, 64, 128), None, id="2^23 DIFAT ids"),
+        pytest.param(
+            with_word(_TINY, 64, 129), "its header has calamine reserve 8454144 DIFAT ids, past 8388608", id="past them"
+        ),
+    ],
+)
+def test_a_compound_documents_header_is_held_to_what_calamine_reserves_room_for(body: bytes, why: str | None) -> None:
+    """Room calamine reserves for FAT ids, by its count of FAT sectors, and for DIFAT ids, by offset 62's 32 bits.
+
+    The 32 bits are half the mini FAT's first sector and half its count, which calamine reads as the DIFAT's count.
+    """
+    if why is None:
+        assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
+        return
+    with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}$"):
+        _grid(body, "S")
 
 
 # --- A text cell written as a number, and a word for none the strict load reads as none ---

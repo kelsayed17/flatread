@@ -1,13 +1,18 @@
 """A workbook opened safely and its sheets read, each in one parse of the native core; BIFF3 and BIFF4 through xlrd.
 
 An ``.xlsx`` and an ``.xls`` (BIFF5 and BIFF8) are read by calamine, in Rust (``rust/sheet.rs``): each cell's kind, text
-and value at once. An ``.xls`` is bounded before it opens, by its BIFF records, since calamine builds its every sheet as
-it opens it; an ``.xlsx`` sheet is bounded as it is read, cell by cell. Neither needs an extra: xlrd, the ``excel``
-extra, is imported only where a BIFF3 or BIFF4 workbook is read (:func:`_biff_book`, :func:`_biff_text`).
+and value at once. An ``.xlsx`` sheet is bounded as it is read, cell by cell. An ``.xls`` is bounded before it opens, by
+its BIFF records (:func:`_check_xls_span`): calamine's ``Xls`` builds every sheet's dense range as it opens the workbook
+(``parse_workbook``, ``Range::from_sparse``, with no limit), so the bound reads the very stream and records calamine
+reads, its compound document read as calamine's ``cfb`` module reads it (:class:`_Compound`). xlrd's reader finds its
+stream otherwise, case-insensitively and through the directory's tree: of a document holding a ``Book`` and a
+``WORKBOOK``, it bounded the ``WORKBOOK``, where calamine builds the ``Book``. Neither needs an extra: xlrd, the
+``excel`` extra, is imported only where a BIFF3 or BIFF4 workbook is read (:func:`_biff_book`, :func:`_biff_text`).
 """
 
 import contextlib
 import io
+import itertools
 import struct
 import typing
 import zipfile
@@ -38,25 +43,37 @@ def _whole(numbers: pl.Series) -> pl.Series:
 #: The most cells a sheet may span, its rows by its columns, and the most columns, as ``rust/sheet.rs`` holds an
 #: ``.xlsx`` sheet's cells to: calamine builds an ``.xls`` sheet's whole span as one dense grid as it opens the
 #: workbook, about 33 bytes a cell and more a column (a 200 KB ``.xls`` with one cell moved to row 65,536 and column 256
-#: took 860 MB), so a span past them is refused before it opens. 2^23 cells is 1,048,576 rows by 8 columns, 4,000 times
+#: took 860 MB), so a span past them, a DIMENSIONS record declaring one, or an ``.xls``'s sheets spanning past
+#: :data:`_SPAN_MAX` cells in all, is refused before it opens. 2^23 cells is 1,048,576 rows by 8 columns, 4,000 times
 #: the largest real sheet among the tests' (2,006 cells); 16,384 columns is Excel's own limit.
 _SPAN_MAX: Final = 2**23
 _COLUMNS_MAX: Final = 16_384
 
 
-#: An Excel 97 or 95 workbook's opening, a compound document's; the BIFF records of a cell calamine reads (a BLANK's or
-#: MULBLANK's it does not), each opening with its row and column; MULRK, whose last column ends it; a sheet's BOF.
+#: An Excel 97 or 95 workbook's opening, a compound document's. The BIFF records calamine reads as it opens one: the
+#: globals' BOUNDSHEETs, each placing a sheet in the stream, to their EOF; then each sheet from its place to its EOF,
+#: its DIMENSIONS, by which calamine reserves room for its cells, and its cells (a BLANK or MULBLANK it does not read),
+#: each record opening with its row and column, a MULRK a run of them; a STRING, a formula's text, is a cell at the
+#: place of the FORMULA before it, A1 before any.
 _COMPOUND: Final = bytes.fromhex("d0cf11e0a1b11ae1")
-_BIFF_CELLS: Final = frozenset({0x0006, 0x00D6, 0x00FD, 0x0203, 0x0204, 0x0205, 0x027E})
+_BOUNDSHEET: Final = 0x0085
+_EOF: Final = 0x000A
+_DIMENSIONS: Final = 0x0200
+_FORMULA: Final = 0x0006
 _MULRK: Final = 0x00BD
-_BOF: Final = 0x0809
+_STRING: Final = 0x0207
+_BIFF_CELLS: Final = frozenset({_FORMULA, _MULRK, 0x00D6, 0x00FD, 0x0203, 0x0204, 0x0205, 0x027E})
+#: A record's kind and size, then its data's first two words: a cell's row and column, a BOUNDSHEET's place.
+_HEAD: Final = struct.Struct("<HHHH")
+#: The last first column of a DIMENSIONS record calamine keeps (MS-XLS's ColU): one past it is read as column 0.
+_COLUMN_U: Final = 0xFF
 
 
-def _refuse_span(rows: int, columns: int) -> None:
+def _refuse_span(rows: int, columns: int, *, spans: str = "spans") -> None:
     """Raise ReadError for a sheet of *rows* by *columns*, past :data:`_SPAN_MAX` cells or :data:`_COLUMNS_MAX`."""
     if rows > 0 and (columns > _COLUMNS_MAX or rows * columns > _SPAN_MAX):  # a sheet of no cell spans none
         msg = (
-            f"a sheet of the workbook spans {rows} rows by {columns} columns, past the {_SPAN_MAX} cells and"
+            f"a sheet of the workbook {spans} {rows} rows by {columns} columns, past the {_SPAN_MAX} cells and"
             f" {_COLUMNS_MAX} columns a sheet is read to"
         )
         raise ReadError(msg)
@@ -70,6 +87,10 @@ _DIFAT_SECTOR: Final = 0xFFFF_FFFC
 _RESERVED: Final = 0xFFFF_FFFA
 _MINI_SECTOR: Final = 64
 _MINI_CUTOFF: Final = 4096
+#: The most DIFAT ids calamine may reserve room for as it opens a document, 4 bytes each: it reads their count from the
+#: header's 32 bits at offset 62, half the mini FAT's first sector and half its count, unchecked. 2^23 is a mini FAT
+#: of under 128 sectors, a mini stream under 1 MiB.
+_DIFAT_IDS_MAX: Final = 2**23
 #: The streams calamine reads a workbook from, the first of them the document holds, in turn: an Excel 97's, a 95's.
 _WORKBOOK_STREAMS: Final = ("Workbook", "Book", "WORKBOOK", "BOOK")
 
@@ -96,6 +117,13 @@ class _Compound:
         if len(body) < self.size:
             _not_compound("its header is cut")
         self.data, self.last = memoryview(body)[self.size :], len(body) // self.size
+        # calamine reserves room for as many FAT ids as the header counts FAT sectors, and for DIFAT ids by the count it
+        # reads at offset 62, each unchecked: on a host that does not overcommit, a failed reservation aborts.
+        fats, difat_ids = struct.unpack_from("<I", body, 44)[0], struct.unpack_from("<I", body, 62)[0]
+        if fats > self.last:
+            _not_compound(f"its header counts {fats} FAT sectors, more than the {self.last} sectors it holds")
+        if difat_ids > _DIFAT_IDS_MAX:
+            _not_compound(f"its header has calamine reserve {difat_ids} DIFAT ids, past {_DIFAT_IDS_MAX}")
         difat, sid, seen = _words(body[76:_HEADER]), struct.unpack_from("<I", body, 68)[0], set()
         while sid < _RESERVED:  # each DIFAT sector's last word is the next one's
             if sid in seen:
@@ -162,31 +190,119 @@ def _not_compound(why: str) -> typing.NoReturn:
 
 
 def _check_xls_span(body: bytes) -> None:
-    """Refuse an Excel 97 or 95 workbook *body* one of whose sheets spans past :data:`_SPAN_MAX` or its columns.
+    """Refuse an Excel 97 or 95 workbook *body* whose sheets calamine would build, or reserve room for, past the caps.
 
-    A sheet's span runs from its first filled cell to its last, as calamine builds it (a BLANK cell is none), in the
-    workbook stream calamine reads (:class:`_Compound`).
+    calamine builds each sheet's span, from its first filled cell to its last (a BLANK cell is none), as one dense grid
+    as it opens the workbook, having reserved room for the cells its DIMENSIONS record declares: a span or a declared
+    one past :data:`_SPAN_MAX` cells or :data:`_COLUMNS_MAX` columns is refused, as are sheets spanning past
+    :data:`_SPAN_MAX` cells in all. The records are those calamine reads: of the workbook stream it reads
+    (:class:`_Compound`), the globals to their EOF, then each sheet from the place its BOUNDSHEET record gives to its
+    own EOF; a record cut short ends them, as it ends calamine's read with an error. Sheets whose records overlap each
+    other's or the globals', which calamine would read twice, are refused.
     """
     if (stream := _Compound(body).workbook()) is None:  # no workbook in it, which calamine refuses
         return
-    unpack, at, end = struct.Struct("<HHHH").unpack_from, 0, len(stream)
-    spans: list[tuple[int, int]] = []
-    low_row = low_column = 1 << 16
-    high_row = high_column = -1
-    while at + 8 <= end:
-        kind, size, row, column = unpack(stream, at)
+    padded, end, at, places = stream + bytes(4), len(stream), 0, []  # padded: a head read at the stream's end
+    while at + 4 <= end:
+        kind, size, low, high = _HEAD.unpack_from(padded, at)
+        if at + 4 + size > end:
+            break
         at += 4 + size
-        if kind == _BOF:  # a sheet's records begin
-            spans.append((high_row - low_row + 1, high_column - low_column + 1))
-            low_row = low_column = 1 << 16
-            high_row = high_column = -1
-        elif kind in _BIFF_CELLS or (kind == _MULRK and at <= end):
-            last = int.from_bytes(stream[at - 2 : at], "little") if kind == _MULRK else column
-            low_row, high_row = min(low_row, row), max(high_row, row)
-            low_column, high_column = min(low_column, column), max(high_column, last)
-    spans.append((high_row - low_row + 1, high_column - low_column + 1))
-    for rows, columns in spans:
+        if kind == _BOUNDSHEET and size >= 4:  # noqa: PLR2004 (its place, 32 bits: a shorter one calamine refuses)
+            places.append(low | high << 16)
+        elif kind == _EOF:
+            break
+    places.sort()
+    total = 0
+    for place, stop in itertools.pairwise([*places, end]):
+        if place < at:  # at: where the globals end
+            _overlap()
+        rows, columns = _span(padded, end, place, stop)
         _refuse_span(rows, columns)
+        total += max(rows, 0) * max(columns, 0)
+    if total > _SPAN_MAX:
+        msg = f"the workbook's sheets span {total} cells in all, past the {_SPAN_MAX} cells its sheets are read to"
+        raise ReadError(msg)
+
+
+def _overlap() -> typing.NoReturn:
+    msg = "the workbook's sheets overlap each other or its globals: calamine would read their records twice"
+    raise ReadError(msg)
+
+
+def _span(stream: bytes, end: int, place: int, stop: int) -> tuple[int, int]:
+    """Return the rows and columns of the grid calamine builds of the sheet at *place* of *stream*'s first *end* bytes.
+
+    A DIMENSIONS record declaring past the caps raises ReadError, as does a record reaching *stop*, where the next part
+    of the stream begins. A cell record too short for its row and column, which calamine refuses with its workbook,
+    places none.
+    """
+    unpack, at, formula = _HEAD.unpack_from, place, (0, 0)  # formula: a STRING's place, the FORMULA's before it
+    low_row = low_column = 1 << 32
+    high_row = high_column = -1
+    while at + 4 <= end:
+        if at >= stop:
+            _overlap()
+        kind, size, row, first = unpack(stream, at)
+        if at + 4 + size > end:
+            break
+        data, at = at + 4, at + 4 + size
+        if kind in _BIFF_CELLS and size >= 4:  # noqa: PLR2004 (its row and column)
+            last = first + _run(stream, data, size) - 1 if kind == _MULRK else first
+            if kind == _FORMULA:
+                formula = (row, first)
+        elif kind == _STRING:
+            row, first = formula
+            last = first
+        elif kind == _DIMENSIONS:
+            if (declared := _declared(stream[data:at])) is not None:
+                _refuse_span(*declared, spans="declares, in its DIMENSIONS record,")
+            continue
+        elif kind == _EOF:
+            break
+        else:
+            continue
+        low_row, high_row = min(low_row, row), max(high_row, row)
+        low_column, high_column = min(low_column, first), max(high_column, last)
+    return int(high_row - low_row + 1), int(high_column - low_column + 1)
+
+
+def _word(data: bytes, at: int, width: int = 2) -> int:
+    """Return the little-endian unsigned integer of *width* bytes at *at* of *data*."""
+    return int.from_bytes(data[at : at + width], "little")
+
+
+def _run(stream: bytes, at: int, size: int) -> int:
+    """Return how many cells calamine reads of the MULRK record of *size* bytes at *at*: none of one it refuses.
+
+    Its cells are the 6-byte runs between its first column and its last, which calamine checks against the record's
+    size in 16-bit arithmetic, so a last column before the first wraps.
+    """
+    if size < 6:  # noqa: PLR2004 (its row, first column and last)
+        return 0
+    first, stated = _word(stream, at + 2), _word(stream, at + size - 2)
+    return (size - 6) // 6 if size == 6 + 6 * ((stated - first + 1) & 0xFFFF) else 0
+
+
+def _declared(data: bytes) -> tuple[int, int] | None:
+    """Return the rows and columns a DIMENSIONS record's *data* has calamine reserve room for, as it reads them.
+
+    A BIFF8 record's rows are 32 bits, a BIFF5 one's 16; its last row and column are one past the sheet's, and a first
+    column past :data:`_COLUMN_U`, or past the last, is read as 0. A last row before the first wraps the rows at 2^32,
+    as calamine's subtraction does. ``None`` for a record of another size, which calamine refuses with its workbook.
+    """
+    match len(data):
+        case 10:
+            first, last, low, high = _word(data, 0), _word(data, 2), _word(data, 4), _word(data, 6)
+        case 14:
+            first, last, low, high = _word(data, 0, 4), _word(data, 4, 4), _word(data, 8), _word(data, 10)
+        case _:
+            return None
+    if low > _COLUMN_U or high < low:
+        low = 0
+    if not last or not high:  # no span declared: calamine reserves one cell
+        return 1, 1
+    return (last - first) % (1 << 32), high - low
 
 
 @contextlib.contextmanager

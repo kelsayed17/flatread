@@ -279,6 +279,13 @@ the body. A sheet reads as it did, but for these:
   (`+10113-09-19 00:00:00`), and one far out of range made calamine panic.
 - **A cell written empty** (`<c r="AA2"/>`) is no cell of a sheet's span: the span bound is the cells', so a sheet is no
   longer refused for an empty cell far past its others.
+- **An `.xls` is bounded by the records calamine reads.** Each sheet is read for its bound from the place its
+  BOUNDSHEET record gives, where the records were read in turn, which missed a sheet placed inside another record, and
+  a MULRK's run and a formula's STRING are placed as calamine places them. A DIMENSIONS record declaring past 2^23
+  cells or 16,384 columns, which calamine reserves room for before it reads a cell, is refused, as are sheets spanning
+  past 2^23 cells in all (calamine builds every one as it opens the workbook), sheets whose records overlap, and a
+  compound document whose header has calamine reserve room for more FAT or DIFAT ids than it could hold. Each let a
+  small crafted file make calamine reserve or build gigabytes.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

@@ -92,10 +92,11 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   columns)`: one parse of a sheet into its grid's text, kinds, floats and moments, each an Arrow batch of its columns,
   from row 1 and the first column holding a cell. An `.xlsx` sheet is streamed cell by cell (`worksheet_cells_reader`),
   so a span it declares allocates nothing and one its cells make past *cells* cells or *columns* columns (Python's
-  caps, 2^23 and 16,384) is refused as it is found; an `.xls` is bounded by its BIFF records before calamine builds
-  it, in Python. A number cell's text is its shortest round-trip (ryu); a date cell's moment is calamine's, its
-  milliseconds rounded, and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word for none names
-  are refused (`SheetError`), naming the cell.
+  caps, 2^23 and 16,384) is refused as it is found; an `.xls` is bounded before calamine builds it, in Python, by the
+  records calamine reads: each sheet's cells from its BOUNDSHEET's place, its DIMENSIONS, and its sheets' spans in all.
+  A number cell's text is its shortest round-trip (ryu); a date cell's moment is calamine's, its milliseconds rounded,
+  and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word for none names are refused
+  (`SheetError`), naming the cell.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' already are.
 
 ### Public API (1.0)
