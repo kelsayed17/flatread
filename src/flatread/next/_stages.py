@@ -465,29 +465,13 @@ class Fixed:
             raise EmptyBodyError(msg)
         if self.final_line_ending is not None:
             _check_ending(body, final_line_ending=self.final_line_ending)
-        spans = [column.span for column in read.columns.values() if column.span is not None]
-        ends = [0, *(span.end for span in spans)]
-        line = pl.col("line")
+        spans = [(column.span.start, column.span.end) for column in read.columns.values() if column.span is not None]
         frame = _lines(body).to_frame("line")
-        laid = frame.select(
-            pl.all_horizontal(
-                line.str.len_chars() == spans[-1].end,
-                *(
-                    line.str.slice(end, span.start - end).str.strip_chars(" ") == ""
-                    for span, end in zip(spans, ends[:-1], strict=True)
-                ),
-            )
-        ).to_series()
-        cells = frame.select(
-            pl.when(laid)
-            .then(line.str.slice(span.start, span.end - span.start).str.strip_chars(" "))
-            .otherwise(pl.lit(None, pl.String))
-            .alias(str(at))
-            for at, span in enumerate(spans)
+        # A line not laid out holds no cells: no laid-out row's width (0), whatever the spans' count.
+        cells = pl.DataFrame(_native.split_fixed(frame, spans))
+        return Lines(
+            cells=cells.drop("width"), widths=cells["width"], raw=frame["line"], numbers=_numbered(frame.height)
         )
-        # A line not laid out holds no cells: no laid-out row's width, whatever the spans' count.
-        widths = pl.select(pl.when(laid).then(len(spans)).otherwise(0).cast(pl.Int64)).to_series()
-        return Lines(cells=cells, widths=widths, raw=frame["line"], numbers=_numbered(frame.height))
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -1049,6 +1033,8 @@ class Sdmx:
         junk = etree.XPath(
             f"count({self.observation}/node()) + count(text()[normalize-space()])", namespaces=namespaces
         )
+        # Counted in libxml2: findall would make a Python element of every observation, only to count them.
+        observations = etree.XPath(f"count({self.observation})", namespaces=namespaces)
         metered = _Metered(name, stream)  # ty: ignore[invalid-argument-type] (any stream with read())
         sets: list[str] = []
         found = 0
@@ -1088,7 +1074,7 @@ class Sdmx:
                     note = element.find(notes)
                     if (
                         junk(element)
-                        or len(element) != len(element.findall(self.observation, namespaces)) + (note is not None)
+                        or len(element) != typing.cast("float", observations(element)) + (note is not None)
                         or (note is not None and note.getprevious() is not None)
                     ):
                         msg = (
@@ -2293,41 +2279,47 @@ class Long:
         A value cell blank or one of *nulls*, the reader's words for no value, is empty.
         """
         by_label = {label: name for name, label in record} | dict(besides)
-        index = [by_label[column.label] for column in fields if column.label in by_label]
         lacked = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
+        # Long row i is record row i // width's key i % width (key by key: key i // height's row i % height). Each
+        # column gathers the wide one by it: no unpivot, nor a second pass to put its rows in record order, and no
+        # column of the long table's own beside the struct's, so no heading can be one.
+        height, width = table.cells.height, len(keyed)
+        at = pl.int_range(height * width, eager=True)
+        rows, of = (at % height, at // height) if self.by_key else (at // width, at % width)
 
         def long(
             frame: pl.DataFrame | None, kind: pl.DataType | type[pl.DataType], *, text: bool
         ) -> pl.DataFrame | None:
             if frame is None:
                 return None
-            if not keyed:
-                cells = (
-                    frame.select(index)
-                    .clear()
-                    .with_columns(pl.lit(None, kind).alias("_key"), pl.lit(None, kind).alias(value.label))
-                )
-            else:
-                cells = frame.with_row_index("_row").unpivot(
-                    index=["_row", *index], on=list(keyed), variable_name="_key", value_name=value.label
-                )
-                # unpivot writes key by key; row r's key j is at j * height + r, so rows come record by record.
-                if not self.by_key:
-                    height, at = frame.height, pl.int_range(frame.height * len(keyed))
-                    cells = cells.select(pl.all().gather((at % len(keyed)) * height + at // len(keyed)))
-            out = [
-                pl.col(by_label[column.label]).alias(column.label)
-                if column.label in by_label
-                else pl.lit(None, kind).alias(column.label)
+            if keyed:
+                return stacked(frame, kind, text=text)
+            # No key, so no long row: the columns alone, of the record's kinds. Every column of the wide table is taken
+            # by its name as written (frame[name]), so a heading polars reads as a pattern (`*`, `^a$`) is a heading.
+            empty = [
+                (frame[by_label[column.label]].clear() if column.label in by_label else pl.Series(dtype=kind))
                 for column in fields
             ]
+            empty.extend(pl.Series(dtype=pl.String if text else kind) for _ in keys)
+            empty.append(pl.Series(dtype=kind))
+            labels = [*(column.label for column in fields), *(key.label for key in keys), value.label]
+            return pl.select(pl.lit(series).alias(label) for series, label in zip(empty, labels, strict=True))
+
+        def stacked(frame: pl.DataFrame, kind: pl.DataType | type[pl.DataType], *, text: bool) -> pl.DataFrame:
+            # Key by key in one chunk (a gather from many costs some three times one from one), in the keyed columns'
+            # supertype, as unpivot wrote them: a format's typed columns (a Derived one's) may be of several types.
+            stacked_values = [frame[name].alias(value.label).to_frame() for name in keyed]
+            values = pl.lit(pl.concat(stacked_values, how="vertical_relaxed", rechunk=True)[value.label])
+            columns = []
+            for column in fields:
+                name = by_label.get(column.label)
+                cells = pl.lit(frame[name]).gather(pl.lit(rows)) if name is not None else pl.lit(None, kind)
+                columns.append(cells.alias(column.label))
             for place, key in enumerate(keys):
-                named = {name: text_of[place] for name, text_of in zip(keyed, texts, strict=True)}
-                key_text = (
-                    pl.col("_key").replace_strict(named, return_dtype=pl.String) if keyed else pl.lit(None, pl.String)
-                )
-                out.append(key_text.alias(key.label) if text else pl.lit(None, kind).alias(key.label))
-            return cells.select(*(["_row"] if keyed else []), *out, value.label)
+                named = pl.Series([text_of[place] for text_of in texts], dtype=pl.String)
+                columns.append((pl.lit(named).gather(pl.lit(of)) if text else pl.lit(None, kind)).alias(key.label))
+            columns.append((values if self.by_key else values.gather(pl.lit(of * height + rows))).alias(value.label))
+            return pl.select(columns)  # the columns gathered in parallel
 
         frames = [
             long(frame, kind, text=at in (0, 1))
@@ -2336,13 +2328,13 @@ class Long:
         cells = typing.cast("pl.DataFrame", frames[0])
         if frames[1] is not None:  # a key is text, whatever kind its column's cells are
             frames[1] = frames[1].with_columns(pl.lit("text").alias(key.label) for key in keys)
-        keep = pl.repeat(True, cells.height, dtype=pl.Boolean, eager=True)  # noqa: FBT003 (a mask's value)
         if self.empty_cells == "drop":  # a word for no value as written, as Cut reads one
             text = cells[value.label]
             keep = (text.str.strip_chars().fill_null("") != "") & ~text.is_in(list(nulls))
-        numbers = table.numbers.gather(cells.filter(keep)["_row"]) if keyed else table.numbers.clear()
+            frames = [None if f is None else f.filter(keep) for f in frames]
+            rows = rows.filter(keep) if keyed else rows
+        numbers = table.numbers.gather(rows) if keyed else table.numbers.clear()
         table = dataclasses.replace(table, written=frozenset(key.label for key in keys))
-        frames = [None if f is None else f.filter(keep).drop("_row", strict=False) for f in frames]
         return table.with_frames(frames, numbers)
 
 
@@ -2379,7 +2371,7 @@ class Observations:
         status, value = pl.col(self.status), pl.col(self.value)
         normal = status == self.normal
         period = pl.col(self.period).str.to_date(self.date_format, strict=False)
-        for condition, what in (
+        checks = (
             (~status.is_in(list(self.statuses)), "has no status of its code list"),
             (
                 period.is_null() | (period.dt.strftime(self.date_format) != pl.col(self.period)),
@@ -2387,9 +2379,17 @@ class Observations:
             ),
             (normal & ~value.str.contains(f"^(?:{self.number})$"), "is not a number"),
             (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker"),
-        ):
-            if len(bad := cells.filter(condition)):
-                row = bad.row(0, named=True)
+        )
+        try:  # the four in one pass
+            wrong: list[pl.Series] | None = list(
+                cells.select(condition.alias(str(at)) for at, (condition, _) in enumerate(checks)).iter_columns()
+            )
+        except pl.exceptions.PolarsError:  # a pattern or format polars refuses: a check before it still raises first
+            wrong = None
+        for at, (condition, what) in enumerate(checks):
+            refused = cells.select(condition).to_series() if wrong is None else wrong[at]
+            if refused.any():
+                row = cells.row(int(refused.arg_true()[0]), named=True)
                 msg = f"the observation {row} in {read.member} {what}"
                 raise ReadError(msg)
         return Table(cells.with_columns(pl.when(normal).then(value).alias(self.value)), table.numbers)

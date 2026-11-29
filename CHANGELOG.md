@@ -194,6 +194,18 @@ CSV reads in 8.4 ms, where it read in 13.7 (7.x's `CsvFile` takes 9.9). Two bodi
 - A cell longer than `csv`'s field limit (131,072 characters) is read under `Csv(misquoted=True)` too, as the other
   readings always read it, where that one refused it.
 
+`flatread.next` reads a long table, a fixed-width file and an SDMX message faster, every cell as it read it. A
+table of fewer plain columns than the machine has threads has them typed in pieces of 16,384 rows, a thread a core,
+so a long table's few tall columns take every core, as a wide table's many do a column a thread. `Long` gathers each long column from the wide table, where it unpivoted
+the table and then put its rows in record order. `Fixed` cuts its lines at their spans in the native core
+(`tests/test_native.py` holds it to the polars expressions it replaces). `Sdmx` counts a series' observations in
+libxml2, and `Observations` checks its four rules in one pass. A long table whose header writes `_row` or `_key`,
+the names its own columns took, or a key heading polars reads as a pattern (`*`, `^a$`), reads as any other, where
+polars raised its own error or, read key by key, dropped that key's rows. On the benchmark's bodies
+(`benchmarks/test_speed.py`, best of 15 on an M2 Pro), a long table reads in 5.8 ms where it read in 8.5 (7.x's
+`LongFile` takes 6.9), a fixed-width file in 2.9 ms where 4.8 (7.x's 4.2), the 3 MB CSV in 7.2 ms where 7.9, and an
+SDMX message in 34.5 ms where 36.8 (7.x's 33.4).
+
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
 - A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;

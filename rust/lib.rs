@@ -3,6 +3,7 @@
 //! A panic raises pyo3's `PanicException`, which a reader raises as `ReadError` (`flatread.core._panicked`).
 
 mod csv;
+mod fixed;
 mod stream;
 mod typing;
 
@@ -10,6 +11,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema};
@@ -62,8 +64,62 @@ fn split_csv(
     }
 }
 
-/// The cells a table holds at which its columns are typed on a thread a core: a thread costs some 20 us.
+/// The cells a table holds at which its pieces are worked on a thread a core: a thread costs some 20 us.
 const PARALLEL: usize = 50_000;
+
+/// The rows of a piece: a thread works on one piece of one column at a time, so a tall table of a few columns (a long
+/// table's) takes as many threads as a wide one.
+const PIECE: usize = 1 << 14;
+
+/// *batches* cut into pieces of at most [`PIECE`] rows, each a view of its batch (no cell is copied); a batch of no
+/// rows is one piece of none.
+fn pieces(batches: &[RecordBatch]) -> Vec<RecordBatch> {
+    batches
+        .iter()
+        .flat_map(|batch| {
+            let rows = batch.num_rows();
+            (0..rows.max(1)).step_by(PIECE).map(move |start| batch.slice(start, PIECE.min(rows - start)))
+        })
+        .collect()
+}
+
+/// The threads the machine runs at once.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// *work* done on each of `0..units`, in order: on a thread a core where the table holds *cells* enough, each thread
+/// taking the next unit left as it finishes one, so no thread waits on another's slow column.
+fn parallel<T: Send>(units: usize, cells: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = cores().min(units);
+    if threads < 2 || cells < PARALLEL {
+        return (0..units).map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<Option<T>> = std::iter::repeat_with(|| None).take(units).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let unit = next.fetch_add(1, Ordering::Relaxed);
+                        if unit >= units {
+                            return done;
+                        }
+                        done.push((unit, work(unit)));
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            for (unit, result) in worker.join().expect("a worker thread does not panic") {
+                done[unit] = Some(result);
+            }
+        }
+    });
+    done.into_iter().map(|result| result.expect("every unit is worked on")).collect()
+}
 
 /// Type each text column of *frame* (a polars `DataFrame`) as its field in *fields*, by position: the field's name,
 /// its scalar (`str`, `int`, `float` or `bool`) and whether it keeps its cells as written; `null_values` are the
@@ -98,40 +154,36 @@ fn type_plain(
             Ok(Rules { scalar, nulls: &null_values, exact, as_written: *as_written })
         })
         .collect::<PyResult<Vec<_>>>()?;
-    let column = |at: usize| {
-        batches.iter().map(|batch| typing::type_column(batch.column(at), &rules[at])).collect::<Option<Vec<_>>>()
-    };
     let count = rules.len();
+    // A table of fewer columns than threads (a long table's few tall ones) is cut in pieces of rows, so it takes every
+    // thread; a wider one keeps each thread busy a column whole, each column one chunk, as read.
+    let pieces = if count < cores() { pieces(&batches) } else { batches.clone() };
     let cells: usize = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * count;
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(count);
+    // A unit is one column of one piece, the piece's columns in turn: none reads another's, and a table thousands of
+    // columns wide asks the OS for no more threads than a narrow one. A column refused in one piece is typed no
+    // further: the engine reads it again, to name the cell.
+    let refused: Vec<AtomicBool> = (0..count).map(|_| AtomicBool::new(false)).collect();
     let typed = py.detach(|| {
-        if threads > 1 && cells >= PARALLEL {
-            // A thread a core, the columns dealt round them (none reads another's), so a table thousands of columns
-            // wide asks the OS for no more threads than a narrow one.
-            let mut typed: Vec<Option<Vec<ArrayRef>>> = vec![None; count];
-            std::thread::scope(|scope| {
-                let dealt: Vec<_> = (0..threads)
-                    .map(|first| {
-                        scope.spawn(move || {
-                            (first..count).step_by(threads).map(|at| (at, column(at))).collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                for thread in dealt {
-                    for (at, chunks) in thread.join().expect("a typing thread does not panic") {
-                        typed[at] = chunks;
-                    }
-                }
-            });
+        parallel(pieces.len() * count, cells, |unit| {
+            let at = unit % count;
+            if refused[at].load(Ordering::Relaxed) {
+                return None;
+            }
+            let typed = typing::type_column(pieces[unit / count].column(at), &rules[at]);
+            if typed.is_none() {
+                refused[at].store(true, Ordering::Relaxed);
+            }
             typed
-        } else {
-            (0..count).map(column).collect::<Vec<_>>()
-        }
+        })
     });
+    let mut columns: Vec<Vec<Option<ArrayRef>>> = vec![Vec::with_capacity(pieces.len()); count];
+    for (unit, typed) in typed.into_iter().enumerate() {
+        columns[unit % count].push(typed);
+    }
     let mut kept = Vec::new();
     let mut refused = Vec::new();
-    for ((name, _, _), (chunks, rules)) in fields.iter().zip(typed.into_iter().zip(&rules)) {
-        match chunks {
+    for ((name, _, _), (typed, rules)) in fields.iter().zip(columns.into_iter().zip(&rules)) {
+        match typed.into_iter().collect::<Option<Vec<_>>>() {
             Some(chunks) => kept.push((name, rules.scalar, chunks)),
             None => refused.push(name.clone()),
         }
@@ -149,12 +201,12 @@ fn type_plain(
             })
             .collect::<Vec<_>>(),
     ));
-    let out = batches
+    let out = pieces
         .iter()
         .enumerate()
-        .map(|(at, batch)| {
+        .map(|(at, piece)| {
             let columns = kept.iter().map(|(_, _, chunks)| Arc::clone(&chunks[at])).collect();
-            let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+            let options = RecordBatchOptions::new().with_row_count(Some(piece.num_rows()));
             RecordBatch::try_new_with_options(Arc::clone(&schema), columns, &options)
                 .map_err(|e| PyValueError::new_err(e.to_string()))
         })
@@ -162,9 +214,42 @@ fn type_plain(
     Ok((Stream::new(out, schema), refused))
 }
 
+/// Cut each line of *frame*'s one text column (a polars `DataFrame`) at *spans*, each the `(start, end)` of its
+/// characters, in order and apart (`rust/fixed.rs`).
+///
+/// Returns the cell columns `0`, `1`, ... (a line not laid out null in each) and `width` (the spans' count on a line
+/// laid out, 0 on any other) as an Arrow stream. Raises `ValueError` for spans out of order or empty, or a frame that
+/// is not one text column.
+#[pyfunction]
+fn split_fixed(py: Python<'_>, frame: &Bound<'_, PyAny>, spans: Vec<(usize, usize)>) -> PyResult<Stream> {
+    let (batches, schema) = stream::import(frame)?;
+    if schema.fields().len() != 1 {
+        return Err(PyValueError::new_err("one column of lines"));
+    }
+    let ends = std::iter::once(0).chain(spans.iter().map(|&(_, end)| end));
+    if spans.is_empty() || spans.iter().zip(ends).any(|(&(start, end), last)| start < last || end <= start) {
+        return Err(PyValueError::new_err("the spans are one or more, in order, each after the last, none empty"));
+    }
+    let pieces = pieces(&batches);
+    let cells = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * spans.len();
+    let cut = py.detach(|| parallel(pieces.len(), cells, |at| fixed::cut(pieces[at].column(0), &spans)));
+    let mut fields: Vec<_> = (0..spans.len()).map(|at| Field::new(at.to_string(), DataType::Utf8View, true)).collect();
+    fields.push(Field::new("width", DataType::Int64, false));
+    let schema = Arc::new(Schema::new(fields));
+    let out = cut
+        .into_iter()
+        .map(|columns| {
+            let columns = columns.ok_or_else(|| PyValueError::new_err("one column of lines, as text"))?;
+            RecordBatch::try_new(Arc::clone(&schema), columns).map_err(|e| PyValueError::new_err(e.to_string()))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(Stream::new(out, schema))
+}
+
 #[pymodule(name = "_native", gil_used = false)]
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
+    m.add_function(wrap_pyfunction!(split_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(type_plain, m)?)?;
     m.add_class::<Stream>()?;
     m.add("SplitError", m.py().get_type::<SplitError>())?;
