@@ -74,22 +74,27 @@ def _value(cell: Element, column: Column, read: ReadContext) -> str:
     return "".join(runs)
 
 
-def _read_cell(
+def _read_cell(  # noqa: PLR0913 (the cell, and where it stands)
     value: typing.Callable[[Element, Column, ReadContext], str],
     cell: Element,
     column: Column,
     read: ReadContext,
-    where: str,
+    *,
+    what: str,
+    number: int,
 ) -> str:
-    """Return *value*'s reading of *cell*, a ``ValueError`` raised as a ``ReadError`` naming the cell and *where*."""
+    """Return *value*'s reading of *cell*, a ``ValueError`` raised as a ``ReadError`` naming the cell and its row.
+
+    The row is *what* (``row``, ``record``) *number*, the error's ``row``.
+    """
     try:
         return value(cell, column, read)
     except LayoutError:  # a reader declared wrong stays one: no ValueError below relabels it
         raise
     except ValueError as e:
         label = _label(column.label)
-        msg = f"{where}: its {f'{label!r} ' if label else ''}cell {e}"
-        raise ReadError(msg) from e
+        msg = f"{what} {number}: its {f'{label!r} ' if label else ''}cell {e}"
+        raise ReadError(msg, row=number, label=label or None) from e
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -200,7 +205,7 @@ class Html:
                 labels.append(label)
                 cells.append(
                     [
-                        _read_cell(self.value, row[place], column, read, f"row {number}")
+                        _read_cell(self.value, row[place], column, read, what="row", number=number)
                         for row, number in zip(found, numbers, strict=True)
                     ]
                 )
@@ -277,7 +282,7 @@ class HtmlRecords:
             if stated is None:  # under headings, each matching the pattern that goes with them
                 pattern = typing.cast("re.Pattern[str]", self.heading_pattern)
                 msg = f"record {number} sits under no heading matching {pattern.pattern!r}"
-                raise ReadError(msg)
+                raise ReadError(msg, row=number)
             values: list[str | None] = []
             for column in columns:
                 if column.field in heads:
@@ -290,8 +295,8 @@ class HtmlRecords:
                     continue
                 if len(elements) != 1:
                     msg = f"record {number} holds {len(elements)} elements {under!r} finds, not one"
-                    raise ReadError(msg)
-                values.append(_read_cell(self.value, elements[0], column, read, f"record {number}"))
+                    raise ReadError(msg, row=number, label=under)
+                values.append(_read_cell(self.value, elements[0], column, read, what="record", number=number))
             rows.append(values)
         return records_of(pl.DataFrame(rows, schema={column.label: pl.String for column in columns}, orient="row"))
 

@@ -2,7 +2,7 @@
 
 A field of a reader's row struct says, in ``Annotated``, where its value
 comes from and how its text is read: :class:`Label`, the header label of its column (``Annotated[float,
-Label("WK_RPX_CNT")]``), and, for a date or a time, :class:`Format`, the ``strptime`` format the file writes it in
+Label("WK_RPX_CNT")]``), and, for a date or a time, :class:`Format`, the format the file writes it in
 (``Annotated[dt.date, Label("WK_ENDING"), Format("%m-%d-%Y")]``), and for a boolean :class:`Flag`, its words; a date
 written across two columns (a month's name and its year) names the second with :class:`Joined`. A file whose labels a
 format derives (ECB's, the field name upper-cased) needs no ``Label``. A fixed-width file's field gives
@@ -140,7 +140,12 @@ class Label(NamedTuple):
 
 
 class Format(NamedTuple):
-    """How a date or time field's cells are written: their ``strptime`` format and, for a time, its zone.
+    """How a date or time field's cells are written: their format and, for a time, its zone.
+
+    A format is chrono's dialect, as polars reads it (``%-m`` a month unpadded, ``%e`` a day padded with a space), but
+    for ``%f``, read as Python writes it: six digits of a second (chrono's ``%6f``; its own ``%f`` is nine). A cell is
+    exactly what its format writes for its value (``1/2/2026`` is no ``%m/%d/%Y``), and a month's name is matched as
+    written (``%b`` reads ``Jan``, so a file writing ``JAN`` needs a cleaner first).
 
     *time_zone* is the zone a file writes every time of the column in, with no zone in the cells
     (``Format("%m/%d/%Y %-I:%M:%S %p", time_zone="UTC")``): the time is read as aware, in that zone, a zone of the

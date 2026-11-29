@@ -255,7 +255,7 @@ def test_a_body_with_nothing_to_read_is_empty(body: bytes, message: str) -> None
 
 def test_a_short_row_is_ragged_naming_its_line() -> None:
     # a row is numbered by its line in the file
-    with pytest.raises(RaggedRowError, match=r"^row 3 has 1 fields, not the header's 2$") as raised:
+    with pytest.raises(RaggedRowError, match=r"^row 3 has 1 field, not the header's 2$") as raised:
         _PAIRS.rows(b"Name,Value\na,1\nb\n")
     assert raised.value.row == 3
 
@@ -344,7 +344,7 @@ def test_a_table_opens_only_where_a_row_begins_with_its_pattern_by_the_pattern_s
     first, second = (fr.Reader(_Volume, fr.Csv(separator="|"), table=table) for table in sections)
     assert first.rows(body) == [_Volume("A Symbol", 1)]
     assert second.rows(body) == [_Volume("B", 2)]
-    with pytest.raises(UnknownLayoutError, match=r"^the body has 1 tables, at rows \[1\], not 2 from its first row$"):
+    with pytest.raises(UnknownLayoutError, match=r"^the body has 1 table, at rows \[1\], not 2 from its first row$"):
         first.rows(b"Symbol|Volume\nA Symbol|1\n")
     for pattern in (re.compile(r"(?i)name,count"), re.compile(r"NAME,COUNT", re.IGNORECASE)):
         reader = fr.Reader(_Named, fr.Csv(), table=fr.Sectioned(pattern, at=1, count=2))
@@ -361,7 +361,7 @@ def test_a_found_table_s_row_narrower_than_its_header_is_ragged() -> None:
     reader = fr.Reader(_Found, fr.Csv(), table=fr.Found(key="name"))
     for body, cells in (
         (b"Name,Value,Note\nA,1,x\nB,2", "2 cells.*'B', '2'"),
-        (b"Name,Value,Note\nA,1,x\nB\n", "1 cells"),
+        (b"Name,Value,Note\nA,1,x\nB\n", "1 cell,"),
     ):
         with pytest.raises(RaggedRowError, match=rf"^row 3 has {cells}"):
             reader.rows(body)
@@ -519,7 +519,7 @@ def test_a_literal_of_whole_numbers_reads_as_ints_and_refuses_another_value() ->
 
     reader = fr.Reader(Coded, fr.Csv())
     assert reader.frame(b"k\n1\n").schema == {"code": pl.Int64}
-    assert reader.rows(b"k\n1\n\n2\n") == [Coded(1), Coded(None), Coded(2)]
+    assert reader.rows(b'k\n1\n""\n2\n') == [Coded(1), Coded(None), Coded(2)]
     with pytest.raises(ReadError, match=r"^the 'k' cell 3 is not one of its values \[1, 2\]: row 3$"):
         reader.rows(b"k\n1\n3\n")
 
@@ -617,6 +617,7 @@ def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object
 
 
 _NOT_WRITTEN = r"^the field 'x''s Format '{}' is no {} polars reads and writes: "
+_NOT_READ = r"^the field 'x''s Format '{}' does not read back the {} it writes, '{}'$"
 _PERIOD = r"writes no day, so it writes a period: %Y \(or %y\) and at most one of"
 
 
@@ -658,11 +659,50 @@ _PERIOD = r"writes no day, so it writes a period: %Y \(or %y\) and at most one o
         (Annotated[dt.date, Label("x"), Format("%YQ%q %m")], r"^the date format '%YQ%q %m' " + _PERIOD),
         (Annotated[dt.date, Label("x"), Format("%Y", alternatives=("%Y%yQ%q",))], r"^the date format '%Y%yQ%q' "),
         (Annotated[dt.date, Label("x"), Format("%m")], r"^the date format '%m' " + _PERIOD),
+        (Annotated[dt.time, Label("x"), Format("%M:%S")], _NOT_READ.format("%M:%S", "time of day", "04:05")),
+        (Annotated[dt.date, Label("x"), Format("%d %b")], _NOT_READ.format("%d %b", "date", "02 Jan")),
+        (
+            Annotated[dt.datetime, Label("x"), Format("%a %d %b %H:%M:%S.%f")],
+            _NOT_READ.format("%a %d %b %H:%M:%S.%f", "time", "Sun 02 Jan 03:04:05.678901"),
+        ),
     ],
 )
 def test_a_format_its_field_is_not_written_in_is_refused_when_built(annotation: object, message: str) -> None:
     with pytest.raises(LayoutError, match=message):
         _built(annotation)
+
+
+@pytest.mark.parametrize(
+    ("written_as", "value"),
+    [
+        ("%Y-%m-%d %H:%M:%S.%f", dt.datetime(2026, 1, 2, 12, 0, 0, 500)),
+        ("%Y-%m-%d %H:%M:%S.%f", dt.datetime(2026, 1, 2, 12, 0, 0, 500_000)),
+        ("%Y%m%d%H%M%S%f", dt.datetime(2026, 1, 2, 12, 0, 0, 123_456)),
+        ("%H:%M:%S.%f", dt.time(9, 30, 0, 1)),
+    ],
+)
+def test_a_fraction_of_a_second_is_read_as_python_writes_it(written_as: str, value: dt.datetime | dt.time) -> None:
+    annotation = (
+        Annotated[dt.time, Label("x"), Format(written_as)]
+        if isinstance(value, dt.time)
+        else Annotated[dt.datetime, Label("x"), Format(written_as)]
+    )
+    reader = _built(annotation)
+    assert reader.frame(f"x\n{value.strftime(written_as)}\n".encode())["x"].to_list() == [value]
+
+
+@pytest.mark.parametrize("cell", ["2026-01-02 12:00:00.5", "2026-01-02 12:00:00.500000000", "2026-01-02 12:00:00"])
+def test_a_fraction_python_does_not_write_is_refused(cell: str) -> None:
+    reader = _built(Annotated[dt.datetime, Label("x"), Format("%Y-%m-%d %H:%M:%S.%f")])
+    with pytest.raises(ReadError) as caught:
+        reader.rows(f"x\n{cell}\n".encode())
+    assert str(caught.value) == f"the 'x' cell {cell!r} is not a time written %Y-%m-%d %H:%M:%S.%f: row 2"
+
+
+@pytest.mark.filterwarnings("ignore::polars.exceptions.ChronoFormatWarning")  # polars warns of any %f text
+def test_a_literal_percent_before_an_f_is_text() -> None:
+    reader = _built(Annotated[dt.date, Label("x"), Format("%Y-%m-%d %%f")])
+    assert reader.frame(b"x\n2026-01-02 %f\n")["x"].to_list() == [dt.date(2026, 1, 2)]
 
 
 def test_a_literal_percent_before_a_z_is_text() -> None:

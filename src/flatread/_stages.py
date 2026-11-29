@@ -15,7 +15,18 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread import _native
-from flatread._columns import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
+from flatread._columns import (
+    _NUL,
+    _THOUSANDS,
+    _UNIT,
+    Column,
+    _check_above,
+    _check_ending,
+    _count,
+    _decoded,
+    _lines,
+    _stacked,
+)
 from flatread._headers import _LACKED, _laid_out
 from flatread._model import (
     Cells,
@@ -34,7 +45,7 @@ from flatread._model import (
     _freeze,
 )
 from flatread._reader import Reader
-from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
+from flatread._zip import _INFLATED_MAX, _LOCAL_SIGNATURE, _UNZIP_ERRORS, _files, _Inflating, _Streamed, _unzipped
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -91,18 +102,30 @@ def _unraw(height: int) -> pl.Series:
     return pl.repeat("", height, dtype=pl.String, eager=True).alias("raw")
 
 
-def _split(body: bytes, separator: str, quote: str | None, *, strict: bool) -> Lines:
+def _split(
+    body: bytes,
+    separator: str,
+    quote: str | None,
+    *,
+    strict: bool,
+    closing: typing.Literal["always", "sometimes"] | None = None,
+) -> Lines:
     """Return the lines grid of *body*, UTF-8 delimited text, as ``csv.reader`` reads its lines (``_native.split_csv``).
 
     A quoted cell open at the body's end was cut (``TruncatedFileError``, where *strict*); any other quote out of place
-    is a malformed row, and a body not UTF-8 raises ``EncodingError``.
+    is a malformed row, and a body not UTF-8 raises ``EncodingError``. Each names the refused row by its first line. A
+    separator closing a line (*closing*, :class:`Csv`'s) is dropped with its empty cell, and a line it does not close
+    under ``"always"`` raises ``RaggedRowError``, naming it.
     """
     try:
-        table = pl.DataFrame(_native.split_csv(body, separator, quote, strict))
+        table = pl.DataFrame(_native.split_csv(body, separator, quote, strict, closing))
     except _native.SplitError as e:
-        message, row, cut = e.args
+        message, row, why = e.args
+        if why == "unclosed":
+            msg = f"line {row} {message} {separator!r}"
+            raise RaggedRowError(msg, row=row) from e
         msg = f"row {row}: {message}"
-        raise (TruncatedFileError if cut else ReadError)(msg) from e
+        raise (TruncatedFileError if why == "cut" else ReadError)(msg, row=row) from e
     except UnicodeDecodeError as e:
         msg = f"the body is not UTF-8: {e}"
         raise EncodingError(msg) from e
@@ -133,11 +156,13 @@ class Zip:
     A zip read safely refuses (a name listed twice, a member that will not inflate or that inflates past its cap)
     raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
     as does a zip of another count of members than *members*, where the format fixes it (``None`` takes any number).
-    The member's name is noted on the read (``read.member``).
+    A folder's entry (``2026/``, as ``zip -r`` writes one) is no member. The member's name is noted on the read
+    (``read.member``).
 
     With *bare*, a file published zipped or not: a body that is no zip, or a zip with no member matching (a workbook is
-    a zip of its parts), is the file itself, read whole, whatever it holds; a zip :mod:`zipfile` opens only to fail on
-    raises ``CorruptArchiveError``.
+    a zip of its parts), is the file itself, read whole, whatever it holds; a zip :mod:`zipfile` opens only to fail on,
+    or a body opening with a zip's first record that it cannot open (a download cut short), raises
+    ``CorruptArchiveError``.
 
     With *every*, a table published in parts (a file a day, a file a month): every member's whole name fullmatches
     *member*, and each is read in name order as a file of its own, by the reader's format, table finder, shape and
@@ -177,7 +202,7 @@ class Zip:
             yield io.BytesIO(body)
             return
         with _unzipped(body, self.members) as archive:
-            names = archive.namelist()
+            names = _files(archive)
             found = [name for name in names if self.member.fullmatch(name)]
             if len(found) != 1:
                 msg = f"the zip holds {len(found)} members matching {self.member.pattern}, not one: {names[:5]!r}"
@@ -192,7 +217,7 @@ class Zip:
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], contextlib.AbstractContextManager[Stream]]]:
         """Yield each member's match, in name order, and its stream's opener: one member inflating at a time."""
         with _unzipped(body, self.members) as archive:
-            names = archive.namelist()
+            names = _files(archive)
             matched = sorted(filter(None, map(self.member.fullmatch, names)), key=lambda match: match.string)
             if not names or len(matched) != len(names):
                 msg = f"the zip holds {names[:5]!r}, not one or more members, each matching {self.member.pattern}"
@@ -204,12 +229,18 @@ class Zip:
                 yield match, _inflating(archive, match.string)
 
     def _zipped(self, body: bytes) -> bool:
-        """Return whether *body* is a zip holding a member *member* matches."""
+        """Return whether *body* is a zip holding a member *member* matches.
+
+        A body opening with a zip's first record that zipfile cannot open was cut or damaged: it raises, as a zip.
+        """
         try:
             with zipfile.ZipFile(io.BytesIO(body)) as archive:
-                return any(self.member.fullmatch(name) for name in archive.namelist())
-        except zipfile.BadZipFile:
-            return False
+                return any(self.member.fullmatch(name) for name in _files(archive))
+        except zipfile.BadZipFile as e:
+            if not body.startswith(_LOCAL_SIGNATURE):
+                return False
+            msg = f"the body is a zip that will not open: {e}"
+            raise CorruptArchiveError(msg) from e
         except _UNZIP_ERRORS as e:
             msg = f"the body is a zip that will not open: {e}"
             raise CorruptArchiveError(msg) from e
@@ -238,10 +269,11 @@ def stream_zip(
     neither the zip nor the member held: a caller joins them for a reader of the member alone
     (``reader.frame(b"".join([b async for b in stream_zip(...)]))``) or cuts them into blocks of whole lines and reads
     each. The member is the first whose whole name, folders and all, fullmatches *member* (``(?:.*/)?x\.csv``), stored
-    or deflated, zip64 or not. Its name and sizes are read as :mod:`zipfile` reads them: the name by Info-ZIP's Unicode
-    Path record, and to a NUL; a zip64 record's size only where its header's is ``0xFFFFFFFF``; a deflated member of no
-    data as empty; and one whose header states its sizes beside a descriptor's flag, by them, where no descriptor
-    follows. Each member before it is passed as it arrives, by the size its header states, or, one whose data
+    or deflated, zip64 or not; a folder's own entry (``dir/``) is none. Its name and sizes are read as :mod:`zipfile`
+    reads them: the name by Info-ZIP's Unicode Path record, and to a NUL; a zip64 record's size only where its header's
+    is ``0xFFFFFFFF``; a deflated member of no data as empty; and one whose header states its sizes beside a
+    descriptor's flag, by them, where no descriptor follows. Each member before it is passed as it arrives, by the size
+    its header states, or, one whose data
     descriptor alone states it, inflated to its end and dropped, its data's size alone checked: damage within data no
     one reads does not matter. The read stops at the member's end, once the signature of the record after it has
     arrived, so the rest of the zip is never fetched, nor a later member matching seen (``Zip``, which reads the zip's
@@ -347,16 +379,22 @@ class Csv:
     """A delimited file: rows of cells split at *separator*, a cell quoted with *quote* (``None``: nothing is quoted).
 
     *final_line_ending* is whether the file always ends its last line with a line ending, so a body that ends otherwise
-    was cut; ``None`` leaves it unchecked. A blank line is a row of one empty cell. *misquoted* reads a quote that does
-    not close its cell as text, and a cell left open at the end runs to it (``csv``'s ``strict`` off), for a file whose
-    prose notes misquote (``"ts." Holdings o"``); a cell quoted cleanly still holds its separator. Raises
-    ``LayoutError`` when built for a separator or quote that is not one character, ends a line, or is the other, and
-    for *misquoted* where nothing is quoted.
+    was cut; ``None`` leaves it unchecked. *misquoted* reads a quote that does not close its cell as text, and a cell
+    left open at the end runs to it (``csv``'s ``strict`` off), for a file whose prose notes misquote (``"ts."
+    Holdings o"``); a cell quoted cleanly still holds its separator. Raises ``LayoutError`` when built for a separator
+    or quote that is not one character, ends a line, or is the other, and for *misquoted* where nothing is quoted.
+
+    *blank_rows* is what a blank line inside the table is (one ``csv`` reads as no cells), as ``Sheet``'s is of an
+    empty row, under every finder that reads a table's rows to its end (:class:`Header`, :class:`Preamble`,
+    :class:`Titled`, :class:`Trailer`, :class:`Headerless`, and :class:`Given` or :class:`Sectioned` over one):
+    ``"refuse"``, raised, naming its line; ``"drop"``, no row; ``"keep"``, a row of no values. A :class:`Noted` table
+    ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, whatever it says.
 
     *closing* is a separator closing a line, past its last cell: ``"always"``, every line's, the header's too (a line
     without it raises ``RaggedRowError``, naming it, and so does a quoted cell spanning lines, whose first line ends
-    inside it); ``"sometimes"``, a line's that may write one (a separator just before a line ending is dropped,
-    wherever it stands, so a row whose real last cell is empty is one short and raises).
+    inside it); ``"sometimes"``, a line's that may write one (a separator just before a line ending is dropped, with
+    the empty cell after it, so a row whose real last cell is empty is one short and raises). A separator inside a
+    quoted cell is the cell's, whatever ends its line.
 
     A CSV writes each cell exactly (:attr:`exact`): a number padded with whitespace (`` 5``) is refused and a text
     cell of spaces is that text, unless a :class:`Padded` cleaner strips them. One byte order mark opens the body or
@@ -371,6 +409,7 @@ class Csv:
     final_line_ending: bool | None = None
     misquoted: bool = False
     closing: typing.Literal["always", "sometimes"] | None = None
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
     def __post_init__(self) -> None:
         for what, character in (("separator", self.separator), ("quote", self.quote)):
@@ -387,25 +426,14 @@ class Csv:
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
         """Return the file's rows of cells: each line's (a quoted cell may span lines), its raw text and line number.
 
-        The rows are ``csv.reader``'s, of the body's lines split at LF (a lone CR is a cell's text), split natively.
+        The rows are ``csv.reader``'s, of the body's lines split at LF (a lone CR is a cell's text), split natively, a
+        separator closing a line dropped as each row is split (*closing*).
         """
         del read
-        body = self._checked(self._closed(stream.read()))
-        return _split(body, self.separator, self.quote, strict=not self.misquoted)
-
-    def _closed(self, body: bytes) -> bytes:
-        """Return *body* without the separator closing its lines (*closing*), refusing a line without one (always)."""
-        if self.closing is None:
-            return body
-        sep = re.escape(self.separator.encode())
-        if self.closing == "always":
-            unclosed = re.search(rb"(?<!" + sep + rb")(?:\r\n|(?<!\r)\n)", body)
-            last = body.rsplit(b"\n", 1)[-1].removesuffix(b"\r")
-            if unclosed is not None or (last and not last.endswith(self.separator.encode())):
-                line = body.count(b"\n", 0, unclosed.start()) + 1 if unclosed is not None else body.count(b"\n") + 1
-                msg = f"line {line} does not end with its closing separator {self.separator!r}"
-                raise RaggedRowError(msg, row=line)
-        return re.sub(sep + rb"(?=\r?\n|\Z)", b"", body)
+        grid = _split(
+            self._checked(stream.read()), self.separator, self.quote, strict=not self.misquoted, closing=self.closing
+        )
+        return dataclasses.replace(grid, blank_rows=self.blank_rows)
 
     def _checked(self, body: bytes) -> bytes:
         """Return *body* less its byte order mark, or raise for a body empty, cut or opening with two marks.
@@ -1242,10 +1270,7 @@ def _header_table(
         rows = grid.slice(1)
         if read.spilled is not None:
             rows = _spilled(rows, header, read.columns[read.spilled], header_rule)
-        if (wrong := (rows.widths != width).arg_true()).len():
-            at = int(wrong[0])
-            msg = f"row {rows.numbers[at]} has {rows.widths[at]} fields, not the header's {width}"
-            raise RaggedRowError(msg, row=int(rows.numbers[at]))
+        rows = _laid(rows, width, "the header's")
         _check_header(header)
         cells = rows.cells.select(rows.cells.columns[:width])
         return Table(cells.rename(dict(zip(cells.columns, _unique(header), strict=True))), rows.numbers)
@@ -1325,12 +1350,40 @@ def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) 
     if not (at := empty.arg_true()).len():
         return table
     if blank_rows == "refuse":
-        row = int(table.numbers[int(at[0])])
-        msg = f"row {row} is empty, and a table's rows run to its end"
-        raise ReadError(msg, row=row)
+        raise _empty_row(int(table.numbers[int(at[0])]))
     return table.with_frames(
         [None if f is None else f.filter(~empty) for f in table.frames()], table.numbers.filter(~empty)
     )
+
+
+def _empty_row(row: int) -> ReadError:
+    """Return the error refusing *row*, empty inside a table: a sheet's empty row, or a text file's blank line."""
+    return ReadError(f"row {row} is empty, and a table's rows run to its end", row=row)
+
+
+def _laid(rows: Lines, width: int, whose: str) -> Lines:
+    """Return *rows*, every line *width* cells wide (*whose* width), each blank one as its grid's *blank_rows* says.
+
+    A blank line is refused, naming it, as a sheet's empty row is (:func:`_blanks`); dropped; or kept, a row of no
+    values. Any other line of another width raises ``RaggedRowError``, naming it.
+    """
+    # A blank line is a row of one empty cell and no text (Lines): a fixed-width file's, of none, is no laid-out line.
+    blank = (rows.raw == "") & (rows.widths == 1)
+    wrong = (rows.widths != width) & ~blank
+    if rows.blank_rows == "refuse":
+        wrong |= blank
+    if (at := wrong.arg_true()).len():
+        place = int(at[0])
+        row = int(rows.numbers[place])
+        if blank[place]:
+            raise _empty_row(row)
+        msg = f"row {row} has {_count(int(rows.widths[place]), 'field')}, not {whose} {width}"
+        raise RaggedRowError(msg, row=row)
+    if rows.blank_rows == "keep" or not blank.any():
+        return rows
+    kept = ~blank
+    cells, widths, raw, numbers = (part.filter(kept) for part in (rows.cells, rows.widths, rows.raw, rows.numbers))
+    return dataclasses.replace(rows, cells=cells, widths=widths, raw=raw, numbers=numbers)
 
 
 def _named(grid: Cells, kept: Sequence[str], labels: Sequence[str]) -> Table:
@@ -1374,13 +1427,13 @@ def _matched(table: Table, header: HeaderRule | None, read: ReadContext) -> Tabl
 class Header:
     """The table is the grid: its first row the header, every row below it a row.
 
-    A line's row is as wide as the header; a sheet's header runs to its last filled cell, and a row of the sheet must
-    hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s
-    *blank_rows*). The header is the struct's labels in order, unless a *header*
-    rule reads it (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first
-    (from 1) drops the rows above it unread (a title, a source): the grid's table starts there. With *strip*, each
-    header cell is read stripped of its whitespace (EIA pads some headings), whatever
-    reads it after: the struct's labels in order, a rule, or a shape's keys.
+    A line's row is as wide as the header, unless it is blank and the CSV drops or keeps a blank line (``Csv``'s
+    *blank_rows*); a sheet's header runs to its last filled cell, and a row of the sheet must hold no cell right of it
+    and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s *blank_rows*). The header is the
+    struct's labels in order, unless a *header* rule reads it (:class:`Headers`, :class:`Named`), as it does under
+    every finder. A *header_row* past the first (from 1) drops the rows above it unread (a title, a source): the grid's
+    table starts there. With *strip*, each header cell is read stripped of its whitespace (EIA pads some headings),
+    whatever reads it after: the struct's labels in order, a rule, or a shape's keys.
     """
 
     header_row: int = 1
@@ -1399,7 +1452,7 @@ class Header:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the grid's table, from its header row down."""
         if 1 < self.header_row > grid.height:
-            msg = f"the body has {grid.height} rows, and its header is row {self.header_row}"
+            msg = f"the body has {_count(grid.height, 'row')}, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
         table = _header_table(grid.slice(self.header_row - 1), read, strip=self.strip, header_rule=self.header)
         return _matched(table, self.header, read)
@@ -1448,9 +1501,10 @@ def _counted(match: re.Match[str], what: str) -> int:
 class Trailer:
     """The file's last row is a trailer (a record count, a stamp), its text fullmatching *pattern*, not a row.
 
-    A group ``count`` is the number of rows, checked; a group named for a field is that field's text on every row; an
-    unnamed group states nothing (a later stage reads the match: ``read.matches["trailer"]``). The trailer is what a cut
-    body lacks, so it vouches for a table of no rows.
+    A group ``count`` is the number of rows, checked; a group named for a field is that field's text on every row (an
+    error typing it names the trailer's line); an unnamed group states nothing (a later stage reads the match:
+    ``read.matches["trailer"]``). The trailer is what a cut body lacks, so it vouches for a table of no rows; a body
+    that is its trailer alone lacks its header, and raises ``UnknownLayoutError``.
     """
 
     pattern: re.Pattern[str]
@@ -1469,14 +1523,19 @@ class Trailer:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the grid's table above its trailer, noting the trailer's match and what it states."""
         last = grid.raw[-1] if grid.height else ""
-        if grid.height < 2 or (match := self.pattern.fullmatch(last)) is None:  # noqa: PLR2004 (a header and a trailer)
+        if not grid.height or (match := self.pattern.fullmatch(last)) is None:
             msg = f"the last line {last!r} is not the file's trailer: the body was cut"
             raise TruncatedFileError(msg)
+        row = int(grid.numbers[-1])
+        if grid.height == 1:
+            msg = f"the body is its trailer {last!r} alone: no header stands above it"
+            raise UnknownLayoutError(msg, row=row)
         read.matches["trailer"] = match
         read.stated.update({field: match[field] for field in self.stated})
+        read.stated_rows.update(dict.fromkeys(self.stated, row))
         table = _matched(_header_table(grid.slice(0, -1), read, header_rule=self.header), self.header, read)
-        if "count" in self.pattern.groupindex and _counted(match, "trailer") != table.cells.height:
-            msg = f"the trailer counts {match['count']} rows, and the body holds {table.cells.height}"
+        if "count" in self.pattern.groupindex and (counted := _counted(match, "trailer")) != table.cells.height:
+            msg = f"the trailer counts {_count(counted, 'row')}, and the body holds {table.cells.height}"
             raise ControlTotalError(msg)
         return table
 
@@ -1518,7 +1577,7 @@ class Noted:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table above the notes, refusing a cell past the first column among them."""
         if grid.height < self.header_row:
-            msg = f"the body has {grid.height} rows, and its header is row {self.header_row}"
+            msg = f"the body has {_count(grid.height, 'row')}, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
         below = grid.slice(self.header_row)
         text = below.cells if isinstance(below, Lines) else below.text
@@ -1552,11 +1611,11 @@ class Headerless:
     """A file of rows alone, no header: each row's cells are *fields*' columns, in order, every row as wide.
 
     *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states (and no
-    ``Numbered`` one, which no cell holds), in the struct's
-    order. A line of another width raises ``RaggedRowError``, naming its row; a sheet's row may hold no cell right of
-    the table's last column, and its columns are the sheet's first. An empty row is refused, dropped or kept as the
-    sheet's *blank_rows* says. The *skip* rows above the table are dropped unread (a header the reader does not
-    read); each row keeps its number in the file.
+    ``Numbered`` one, which no cell holds), in the struct's order. A line of another width raises ``RaggedRowError``,
+    naming its row; a sheet's row may hold no cell right of the table's last column, and its columns are the sheet's
+    first. An empty row, or a blank line, is refused, dropped or kept as the sheet's or the CSV's *blank_rows* says. The
+    *skip* rows above the table are dropped unread (a header the reader does not read); each row keeps its number in
+    the file.
     """
 
     fields: Sequence[str] | None = None
@@ -1589,10 +1648,7 @@ class Headerless:
         labels = [read.columns[field].label for field in fields]
         width = len(labels)
         if isinstance(grid, Lines):
-            if (wrong := (grid.widths != width).arg_true()).len():
-                at = int(wrong[0])
-                msg = f"row {grid.numbers[at]} has {grid.widths[at]} fields, not the file's {width}"
-                raise RaggedRowError(msg, row=int(grid.numbers[at]))
+            grid = _laid(grid, width, "the file's")
             cells = grid.cells.select(grid.cells.columns[:width])
             return Table(cells.rename(dict(zip(cells.columns, labels, strict=True))), grid.numbers)
         past = grid.text.columns[width:]
@@ -1805,7 +1861,7 @@ class Sectioned:
         starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.match(raw)]
         if starts[:1] != [0] or len(starts) != self.count:
             rows = grid.numbers.gather(starts).to_list()
-            msg = f"the body has {len(starts)} tables, at rows {rows}, not {self.count} from its first row"
+            msg = f"the body has {_count(len(starts), 'table')}, at rows {rows}, not {self.count} from its first row"
             raise UnknownLayoutError(msg)
         return self.table.find(grid.slice(starts[self.at], (*starts, grid.height)[self.at + 1]), read)
 
@@ -1839,19 +1895,21 @@ class Titled:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table below the grid's titles, noting what they state."""
         if grid.height <= len(self.titles):
-            msg = f"the body has {grid.height} rows, not its {len(self.titles)} titles and a header"
+            msg = f"the body has {_count(grid.height, 'row')}, not its {_count(len(self.titles), 'title')} and a header"
             raise UnknownLayoutError(msg)
         for at, title in enumerate(self.titles):
             row = grid.raw[at]
             if (match := title.fullmatch(row)) is None:
                 msg = f"row {grid.numbers[at]} {row[:200]!r} is not its title {title.pattern!r}"
                 raise UnknownLayoutError(msg, row=int(grid.numbers[at]))
-            read.stated.update({group: match[group] for group in title.groupindex if group != "count"})
+            stated = [group for group in title.groupindex if group != "count"]
+            read.stated.update({group: match[group] for group in stated})
+            read.stated_rows.update(dict.fromkeys(stated, int(grid.numbers[at])))
             read.matches[f"title {at}"] = match
         table = _matched(_header_table(grid.slice(len(self.titles)), read, header_rule=self.header), self.header, read)
         for match in read.matches.values():
-            if "count" in match.re.groupindex and _counted(match, "title") != table.cells.height:
-                msg = f"a title counts {match['count']} rows, and the body holds {table.cells.height}"
+            if "count" in match.re.groupindex and (counted := _counted(match, "title")) != table.cells.height:
+                msg = f"a title counts {_count(counted, 'row')}, and the body holds {table.cells.height}"
                 raise ControlTotalError(msg)
         return table
 
@@ -1923,7 +1981,7 @@ class Cut:
         if at is None:
             if not read.empty:
                 assert self.filled is not None  # noqa: S101 (only a header found by how filled it is goes unfound)
-                msg = f"the grid holds no table: no row of it fills {self.filled[0]} cells, as a header does"
+                msg = f"the grid holds no table: no row of it fills {_count(self.filled[0], 'cell')}, as a header does"
                 raise EmptyBodyError(msg)
             return _laid_empty(read)
         header = self._header_of(text, at)
@@ -1964,7 +2022,7 @@ class Cut:
                 if (short := ((grid.widths < widest) & (grid.raw != "")).arg_true()).len():
                     at = int(short[0])
                     row = int(grid.numbers[at])
-                    msg = f"row {row} has {grid.widths[at]} fields, not the widest row's {widest}"
+                    msg = f"row {row} has {_count(int(grid.widths[at]), 'field')}, not the widest row's {widest}"
                     raise RaggedRowError(msg, row=row)
             table = Table(grid.cells, grid.numbers)
         else:
@@ -2006,7 +2064,7 @@ class Cut:
     def _header_of(self, text: pl.DataFrame, at: int) -> list[str]:
         """Return the labels the header row *at* writes, to its last filled cell, each under the rows over it."""
         if text.height < at:
-            msg = f"the body has {text.height} rows, and its header is row {at}"
+            msg = f"the body has {_count(text.height, 'row')}, and its header is row {at}"
             raise UnknownLayoutError(msg)
         rows = [text.row(row) for row in range(at - 1 - self.above, at)]
         if not self.above:
@@ -2151,7 +2209,8 @@ class Found:
         if (short := (keep & (widths < width)).arg_true()).len():
             place = int(short[0])
             row = int(numbers[place])
-            msg = f"row {row} has {widths[place]} cells, not the header's {width}: {_written(cells, widths, place)}"
+            shown = _written(cells, widths, place)
+            msg = f"row {row} has {_count(int(widths[place]), 'cell')}, not the header's {width}: {shown}"
             raise RaggedRowError(msg, row=row)
         unnamed = [] if self.open else [cells.columns[place] for place, name in enumerate(names) if name is None]
         under = [pl.col(column) for column in unnamed]
@@ -2428,7 +2487,8 @@ class Observations:
 
     The table's columns are named by *period*, *value* and *status*. A status not one of *statuses*, a period not a day
     written *date_format* exactly, a value under *normal* not fullmatching *number*, or one under any other status not
-    one of *absent*, raises ``ReadError`` naming the observation. Each value under another status becomes no value.
+    one of *absent*, raises ``ReadError`` naming the observation, its row and its column. Each value under another
+    status becomes no value.
     """
 
     statuses: Collection[str]
@@ -2459,26 +2519,29 @@ class Observations:
         normal = status == self.normal
         period = cs.by_name(self.period).str.to_date(self.date_format, strict=False)
         checks = (
-            (~status.is_in(list(self.statuses)), "has no status of its code list"),
+            (~status.is_in(list(self.statuses)), "has no status of its code list", self.status),
             (
                 period.is_null() | (period.dt.strftime(self.date_format) != cs.by_name(self.period)),
                 f"is not a day written {self.date_format}",
+                self.period,
             ),
-            (normal & ~value.str.contains(f"^(?:{self.number})$"), "is not a number"),
-            (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker"),
+            (normal & ~value.str.contains(f"^(?:{self.number})$"), "is not a number", self.value),
+            (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker", self.value),
         )
         try:  # the four in one pass
             wrong: list[pl.Series] | None = list(
-                cells.select(condition.alias(str(at)) for at, (condition, _) in enumerate(checks)).iter_columns()
+                cells.select(condition.alias(str(at)) for at, (condition, _, _) in enumerate(checks)).iter_columns()
             )
         except pl.exceptions.PolarsError:  # a pattern or format polars refuses: a check before it still raises first
             wrong = None
-        for at, (condition, what) in enumerate(checks):
+        for at, (condition, what, label) in enumerate(checks):
             refused = cells.select(condition).to_series() if wrong is None else wrong[at]
             if refused.any():
-                row = cells.row(int(refused.arg_true()[0]), named=True)
-                msg = f"the observation {row} in {read.member} {what}"
-                raise ReadError(msg)
+                place = int(refused.arg_true()[0])
+                row = int(table.numbers[place])
+                observation = cells.row(place, named=True)
+                msg = f"the observation {observation} in {read.member or 'the body'} {what}: row {row}"
+                raise ReadError(msg, row=row, label=label)
         return Table(cells.with_columns(pl.when(normal).then(value).alias(self.value)), table.numbers)
 
 

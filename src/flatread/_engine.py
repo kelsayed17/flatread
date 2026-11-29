@@ -218,7 +218,8 @@ class Engine[RowT: msgspec.Struct]:
                     value = self._typed(column, cell, cleaners, cell.numbers)
                 else:
                     text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                    value = self._from_text(column, self._blanked(column, text, cleaners), 1)
+                    row = read.stated_rows.get(column.field, 1)  # the row stating it, where one of the file's does
+                    value = self._from_text(column, self._blanked(column, text, cleaners), row)
                 typed.append(value.new_from_index(0, table.cells.height))
         frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
@@ -293,13 +294,18 @@ class Engine[RowT: msgspec.Struct]:
         return {column.field: typed[column.field] for column in plain if column.field not in {*refused, *misworded}}
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
-        """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value."""
+        """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value.
+
+        A cleaner is handed the column and its cells under its label as written (a repeated label's own, ``%``).
+        """
         if column.field in self.as_written:
             return text
         if not (self._exact and column.scalar is str):  # a CSV's text cell of spaces is that text
             text = text.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
+        shown = column._replace(label=_shown(column.label))
+        text = text.alias(shown.label)
         for cleaner in cleaners:
-            text = cleaner.clean(text, column)
+            text = cleaner.clean(text, shown)
         return text.replace(list(dict.fromkeys(["", *self._null_values])), None)  # polars' replace takes no word twice
 
     def _from_cells(
@@ -312,9 +318,10 @@ class Engine[RowT: msgspec.Struct]:
         or the native core types it, faster cell by cell than a join finds a cell's value (a date in a format it reads).
         """
         if column.field in self.non_finite_words:  # a file that names its words writes each number exactly
-            cleaned = cells
+            shown = column._replace(label=_shown(column.label))
+            cleaned = cells.alias(shown.label)
             for cleaner in cleaners:  # a Padded() file pads its cells, so one of spaces alone is empty
-                cleaned = cleaner.clean(cleaned, column)
+                cleaned = cleaner.clean(cleaned, shown)
             _refuse(_spaced(cleaned), cells, column, "number", numbers)
         if column.field in self.carried:
             return self._from_text(column, self._blanked(column, cells, cleaners).forward_fill(), numbers)
@@ -325,7 +332,8 @@ class Engine[RowT: msgspec.Struct]:
         ):
             # Blanked and typed in one pass of the native core, as _blanked and _from_text read a date field's cells.
             nulls = None if column.field in self.as_written else self._null_values
-            return _moment(cells, dtype, column.written, numbers, nulls=nulls).alias(column.field)
+            shown = cells.alias(_shown(column.label))
+            return _moment(shown, dtype, column.written, numbers, nulls=nulls).alias(column.field)
         if cleaners:
             return self._from_text(column, self._blanked(column, cells, cleaners), numbers)
         uniques = cells.unique(maintain_order=True)
@@ -383,7 +391,7 @@ class Engine[RowT: msgspec.Struct]:
         if column.scalar is bool:
             stored = (kinds == "bool").fill_null(value=False)
             _refuse(text.is_not_null() & ~stored & ~is_text, text, column, "boolean or text cell", numbers)
-            spelled = text.zip_with(~stored, _nulls(text)).alias(column.label)
+            spelled = text.zip_with(~stored, _nulls(text)).alias(_shown(column.label))
             values = (
                 _flagged(spelled, column.flag, numbers)
                 if column.flag is not None
@@ -403,7 +411,7 @@ class Engine[RowT: msgspec.Struct]:
         written = column.written or _ISO_DATE
         dtype = _temporal(column.scalar, written)
         spelled = text.zip_with(~stored, _nulls(text))
-        parsed = _moment(spelled.alias(column.label), dtype, written, numbers)
+        parsed = _moment(spelled.alias(_shown(column.label)), dtype, written, numbers)
         native = (
             moments.dt.date()
             if column.scalar is dt.date

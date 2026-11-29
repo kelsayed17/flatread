@@ -26,42 +26,58 @@ create_exception!(
     _native,
     SplitError,
     PyValueError,
-    "A body `csv` refuses: args are the message, the row (from 1) and whether it was cut inside a quoted cell."
+    "A body `csv` refuses: args are the message, the first line of the row refused (from 1), and why: `cut` inside a \
+     quoted cell, `misquoted`, or `unclosed` by its closing separator."
 );
 
 /// Split *body*, UTF-8 text, into its rows of cells as `csv.reader` reads its lines split at LF.
 ///
 /// Returns an Arrow stream of one batch: the cell columns `0`, `1`, ... (an empty cell null, a row narrower than the
 /// widest padded with nulls), then `width` (each row's cells, a blank line's 1), `raw` (its text, less its line break)
-/// and `number` (its first line, from 1). Raises `SplitError` for a body `csv` refuses under *strict*,
-/// `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and `ValueError` for a separator or quote
-/// that is not one character.
+/// and `number` (its first line, from 1). *closing* is a separator closing the lines, past their last cell, whose
+/// empty cell is no cell: `always` (every line's, refusing a row without it or a quoted cell spanning lines),
+/// `sometimes` (a row's where its line ends with it), or `None`. Raises `SplitError` for a body `csv` refuses under
+/// *strict*, or *closing* refuses, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and
+/// `ValueError` for a separator or quote that is not one character, or another *closing*.
 #[pyfunction]
+#[pyo3(signature = (body, separator, quote, strict, closing = None))]
 fn split_csv(
     py: Python<'_>,
     body: &Bound<'_, PyBytes>,
     separator: &str,
     quote: Option<&str>,
     strict: bool,
+    closing: Option<&str>,
 ) -> PyResult<Stream> {
     if separator.chars().count() != 1 || quote.is_some_and(|q| q.chars().count() != 1) {
         return Err(PyValueError::new_err("the separator and the quote are each one character"));
     }
+    let closing = match closing {
+        None => csv::Closing::Never,
+        Some("always") => csv::Closing::Always,
+        Some("sometimes") => csv::Closing::Sometimes,
+        Some(other) => {
+            return Err(PyValueError::new_err(format!("a closing separator is always or sometimes, not {other}")));
+        }
+    };
     let Ok(text) = std::str::from_utf8(body.as_bytes()) else {
         // Python's own decoder raises the error, naming the byte as `bytes.decode` names it.
         body.call_method1("decode", ("utf-8",))?;
         return Err(PyValueError::new_err("the body is not UTF-8"));
     };
-    match py.detach(|| csv::split(text, separator, quote, strict)) {
+    match py.detach(|| csv::split(text, separator, quote, strict, closing)) {
         Ok(batch) => {
             let schema = batch.schema();
             Ok(Stream::new(vec![batch], schema))
         }
         Err(Refusal::Expected { row }) => {
             let quote = quote.unwrap_or("\"");
-            Err(SplitError::new_err((format!("'{separator}' expected after '{quote}'"), row, false)))
+            Err(SplitError::new_err((format!("'{separator}' expected after '{quote}'"), row, "misquoted")))
         }
-        Err(Refusal::Cut { row }) => Err(SplitError::new_err(("unexpected end of data", row, true))),
+        Err(Refusal::Cut { row }) => Err(SplitError::new_err(("unexpected end of data", row, "cut"))),
+        Err(Refusal::Unclosed { row }) => {
+            Err(SplitError::new_err(("does not end with its closing separator", row, "unclosed")))
+        }
     }
 }
 

@@ -22,7 +22,8 @@ from flatread.errors import (
 )
 from flatread.fields import Flag, Format, Joined, Span
 
-#: The NUL character, which no line of text holds: the separator polars splits a body's lines on.
+#: The NUL character, which no heading holds: what names a repeated heading's later columns apart (``%\x001``),
+#: and the separator polars splits the lines of a body holding none on.
 _NUL: Final = chr(0)
 #: The unit separator (U+001F), which no heading holds: what joins a stacked header's cells, top to bottom (a group
 #: over its labels), and what a long table calls a spacer column's header.
@@ -114,6 +115,11 @@ def _stacked(rows: Sequence[Sequence[str | None]]) -> list[str]:
     return [_UNIT.join(cell or "" for cell in cells) for cells in zip(*stacked, rows[-1], strict=True)]
 
 
+def _count(n: int, noun: str) -> str:
+    """Return *n* of *noun* as a message writes it: ``1 field``, ``0 fields``, ``2 fields``."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _found(mask: pl.Series, row_one: int | pl.Series = 1) -> tuple[int, int] | None:
     """Return the place (from 0) where *mask* is first true and the number an error names its row by, or ``None``.
 
@@ -168,14 +174,25 @@ class Column(typing.NamedTuple):
 
 #: A directive writing a zone in the cell (``%z``, ``%:z``, ``%Z``), not a literal ``%`` before a ``z``.
 _ZONE_DIRECTIVE: Final = re.compile(r"(?<!%)(?:%%)*%[#:]*[zZ]")
+#: Python's ``%f``, not a literal ``%`` before an ``f``: six digits of a second, chrono's ``%6f`` (its ``%f`` is nine).
+_FRACTION: Final = re.compile(r"(?<!%)((?:%%)*)%f")
+#: The day :func:`_check_written`'s samples fall on, which a format of a date reads back.
+_SAMPLE_DAY: Final = dt.date(2000, 1, 2)
+
+
+def _chrono(written_as: str) -> str:
+    """Return the format *written_as* as polars' chrono reads and writes it: ``%f`` six digits, as Python writes it."""
+    return _FRACTION.sub(r"\1%6f", written_as)
 
 
 def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as: str) -> None:
     """Refuse *written_as*, field *name*'s ``Format`` for *dtype*, where it is no format polars reads and writes it in.
 
-    Asked of polars itself, on a sample of *dtype*: a date's format writing a time (``%H:%M``), a time of day's writing
-    a year, a directive chrono lacks. A zone written in the cell (``%z``, ``%Z``) is refused too: polars reads ``%z``
-    as UTC whatever the field's zone, and ``%Z`` as no zone at all, so no such cell would be read as written.
+    Asked of polars itself, on a sample of *dtype* with a fraction of a second: a date's format writing a time
+    (``%H:%M``), a time of day's writing a year, a directive chrono lacks, and a format that does not read back the
+    sample it writes, as exactly as a cell (``%M:%S``, a time of no hour), its date too (``%d %b``, which reads the
+    year 1). A zone written in the cell (``%z``, ``%Z``) is refused too: polars reads ``%z`` as UTC whatever the
+    field's zone, and ``%Z`` as no zone at all, so no such cell would be read as written.
     """
     what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
     if _ZONE_DIRECTIVE.search(written_as):
@@ -191,20 +208,25 @@ def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as
             msg = f"the field {name!r}'s Format names the zone {dtype.time_zone!r}, which is no zone polars knows"
             raise LayoutError(msg) from e
     zone = dtype.time_zone if isinstance(dtype, pl.Datetime) else None
+    day = _SAMPLE_DAY
     sample = (
-        pl.date(2000, 1, 2)
+        pl.lit(day)
         if dtype == pl.Date
-        else pl.time(3, 4, 5)
+        else pl.time(3, 4, 5, 678_901)
         if dtype == pl.Time
-        else pl.datetime(2000, 1, 2, 3, 4, 5, time_zone=zone)
+        else pl.datetime(day.year, day.month, day.day, 3, 4, 5, 678_901, time_zone=zone)
     )
+    chrono = _chrono(written_as)
     try:
-        pl.Series([None], dtype=pl.String).str.strptime(dtype, written_as, strict=False)
-        pl.select(sample.dt.strftime(written_as))
+        written = pl.select(sample.dt.strftime(chrono)).to_series()
+        read = written.str.strptime(dtype, chrono, strict=False)
     except pl.exceptions.PolarsError as e:
         reason = str(e).partition("\n")[0]
         msg = f"the field {name!r}'s Format {written_as!r} is no {what} polars reads and writes: {reason}"
         raise LayoutError(msg) from e
+    if read[0] is None or read.dt.strftime(chrono)[0] != written[0] or (dtype != pl.Time and read.dt.date()[0] != day):
+        msg = f"the field {name!r}'s Format {written_as!r} does not read back the {what} it writes, {written[0]!r}"
+        raise LayoutError(msg)
 
 
 def _check_formats(name: str, scalar: object, written: Format) -> None:
@@ -271,14 +293,15 @@ _BOOLEANS: Final = {"true": True, "false": False}
 def _typed(column: Column, text: pl.Series, what_cell: str, row_one: int | pl.Series = 1) -> pl.Series:
     """Return *column*'s values from its cells' *text*, strictly, refusing one that is not its type, naming its row.
 
-    *row_one* numbers the rows, as :func:`_found` takes it.
+    *row_one* numbers the rows, as :func:`_found` takes it. A date's or a flag's error names *column*'s label.
     """
     if column.written is not None:
-        return _moment(text, _temporal(column.scalar, column.written), column.written, row_one).alias(column.field)
+        dtype = _temporal(column.scalar, column.written)
+        return _moment(text.alias(column.label), dtype, column.written, row_one).alias(column.field)
     if column.scalar is str:
         return text.alias(column.field)
     if column.flag is not None:
-        return _flagged(text, column.flag, row_one).alias(column.field)
+        return _flagged(text.alias(column.label), column.flag, row_one).alias(column.field)
     if column.scalar is bool:
         values = text.replace_strict(_BOOLEANS, default=None, return_dtype=pl.Boolean)
         what = "true or false"
@@ -329,16 +352,29 @@ def _decoded(body: bytes, encodings: Sequence[str], *, lossy: bool = False) -> s
 
 
 def _lines(body: bytes) -> pl.Series:
-    """Return *body*'s lines as text, line endings and a byte order mark off: split by polars, on a NUL no line holds.
+    """Return *body*'s lines as text, line endings and a byte order mark off: a NUL is a character of its line.
 
-    No copy of the body is made in Python, as ``decode`` and ``split`` would make. A blank line is an empty line.
+    A line ends at LF or CRLF, and a CR closing the body ends its last line; a blank line is an empty line. polars'
+    reader splits a body holding no NUL on one (a thread a core, the fastest), and the native splitter one that holds
+    one: they split alike. No line is made a Python string, as ``decode`` and ``split`` would make each one.
     """
+    if _NUL.encode() not in body:
+        try:
+            lines = pl.read_csv(body, has_header=False, separator=_NUL, quote_char=None, schema={"line": pl.String})
+        except pl.exceptions.PolarsError as e:
+            msg = f"the body is not UTF-8: {e}"
+            raise EncodingError(msg) from e
+        return lines["line"].fill_null("")
+    body = body.removeprefix(codecs.BOM_UTF8)
     try:
-        lines = pl.read_csv(body, has_header=False, separator=_NUL, quote_char=None, schema={"line": pl.String})
-    except pl.exceptions.PolarsError as e:
+        # LF as the separator splits no line: a line break ends the row before a separator splits it.
+        lines = pl.DataFrame(_native.split_csv(body, "\n", None, False))["raw"]  # noqa: FBT003 (no quote to be strict on)
+    except UnicodeDecodeError as e:
         msg = f"the body is not UTF-8: {e}"
         raise EncodingError(msg) from e
-    return lines["line"].fill_null("")
+    if body.endswith(b"\r"):  # a CR the splitter reads as the last line's text
+        lines = pl.concat([lines.head(-1), lines.tail(1).str.strip_suffix("\r")])
+    return lines
 
 
 def _flagged(cells: pl.Series, flag: Flag, row_one: int | pl.Series = 1) -> pl.Series:
@@ -373,7 +409,7 @@ def _strptime(cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written_
     polars' chrono reads ``69`` as 2069, the one year it reads otherwise, so that year is moved back a century.
     """
     try:
-        values = cells.str.strptime(dtype, written_as, strict=False)
+        values = cells.str.strptime(dtype, _chrono(written_as), strict=False)
         if dtype != pl.Time and _TWO_DIGIT_YEAR.search(written_as):
             # shortcut: a weekday (%a) is checked by chrono against 2069's calendar, so a 1969 cell writing one
             # is refused; read the year from the cell's text instead once a file writes both.
@@ -572,7 +608,7 @@ def _polars_moments(
         else (
             values.is_not_null()
             & (dtype == pl.Time or values.dt.year().is_between(dt.MINYEAR, dt.MAXYEAR))
-            & (values.dt.strftime(written_as) == cells)
+            & (values.dt.strftime(_chrono(written_as)) == cells)
         ).fill_null(value=False)
         for values, written_as, period in zip(parsed, formats, periods, strict=True)
     ]

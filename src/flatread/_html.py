@@ -8,6 +8,7 @@ from lxml.etree import fromstring
 from lxml.html import HtmlElement, HTMLParser
 from scrapling.parser import Selector
 
+from flatread._columns import _count
 from flatread.errors import (
     EncodingError,
     RaggedRowError,
@@ -174,9 +175,9 @@ def table_cells(table: Element, columns: list[str]) -> tuple[list[list[Element]]
         if not (found := cells(tr)) or tr.xpath("ancestor::tfoot"):
             continue
         if len(found) != len(columns):
-            values = [cell_text(c) for c in found]
-            msg = f"row {len(read) + 1} of the table under header {columns!r} has {len(values)} cells: {values!r}"
-            raise RaggedRowError(msg)
+            values, row = [cell_text(c) for c in found], len(read) + 1
+            msg = f"row {row} of the table under header {columns!r} has {_count(len(values), 'cell')}: {values!r}"
+            raise RaggedRowError(msg, row=row)
         read.append(found)
     return read, list(range(1, len(read) + 1))
 
@@ -204,7 +205,7 @@ def _one_run(cell: Element, label: str, number: int) -> str:
     """Return *cell*'s one text run, or raise ``ReadError`` naming the cell where markup splits it (see ``_value``)."""
     if len(runs := _runs(cell)) > 1:
         msg = f"row {number}: its {label!r} cell holds the text runs {runs!r}, not one"
-        raise ReadError(msg)
+        raise ReadError(msg, row=number, label=label)
     return "".join(runs)
 
 

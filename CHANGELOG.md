@@ -55,8 +55,9 @@ imports no polars, as `flatread.fields` promised. Every public signature resolve
 type a signature names from an extra (an HTML `Element`, an XML root) is an alias that loads no parser.
 `flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take.
 
-A reader declared wrong in one of these ways raises `LayoutError` when it is built, naming what is wrong, where it read
-the file wrong, raised at the first read, or let an `AttributeError` or a `TypeError` escape:
+**A reader declared wrong is refused when it is built.** One declared in one of these ways raises `LayoutError`,
+naming what is wrong, where it read the file wrong, raised at the first read, or let an `AttributeError` or a
+`TypeError` escape:
 
 - A text where a setting takes a collection (`null_values="ND"`, `Headers(unread="Filler")`, `Named(blank=...)`,
   `Long(beside="day")`, `Observations(statuses="AB")`, a `Label`'s or a `Format`'s `alternatives`), which was read as
@@ -89,6 +90,44 @@ A stage holds its own copy of each collection it is built with, so a list change
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
 values, `Xml`'s and `XmlRecords`' namespaces, `Sdmx`'s prefixes), shown as `mappingproxy({...})`. A stage whose
 settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])` and the like were not.
+
+**Reads that went wrong silently, and errors that named the wrong place, read right.** A review of 1.0 found each
+of these; a body read before to the right rows reads to the same rows:
+
+- **A CSV's blank line** is `Csv(blank_rows=...)`'s, as a sheet's empty row is `Sheet`'s: `"refuse"` (the default)
+  raises `ReadError` naming its line, `"drop"` reads it as no row, and `"keep"` as a row of no values. A one-column
+  file read it as a row of `None`, and a wider one raised `RaggedRowError`. `Cut` and `Found` still drop it, and a
+  `Noted` table still ends at it. A `Lines` grid carries the rule (`blank_rows`), as a `Cells` grid does.
+- **`Csv(closing=...)`** drops the closing separator as the native splitter reads each row, so a separator in a
+  quoted cell is the cell's (`"x,\ny"` lost its comma under `"sometimes"`), and under `"always"` a quoted cell
+  spanning lines raises `RaggedRowError`, as its docstring said. On a 4.4 MB body it reads in 8 ms, as a file of no
+  closing separator does, where it took 111 ms (`"always"`) and 29 ms (`"sometimes"`).
+- **`Text(splitlines=True)`** reads UTF-8 alone, as `Text()` does (a legacy encoding is `Transcoded`'s), a byte order
+  mark off, and ends a line at `\n`, `\r\n` and a lone `\r` alone: a form feed, U+2028 or a cp1252 ellipsis is its
+  line's character, where `str.splitlines` broke the line there and a cp1252 body read as latin-1.
+- **`Text` and `Fixed`** read a line holding a NUL, as its character (a fixed-width extract's padding), where they
+  raised `EncodingError` with polars' advice.
+- **`Format("...%f")`** reads `%f` as Python writes it, six digits (chrono's `%6f`), where polars' chrono read nine,
+  so a reader built and then refused every cell Python writes. A `Format` that does not read back the sample it
+  writes, or reads it on another day (`%M:%S` for a time of day, `%d %b` for a date, read in the year 1), raises
+  `LayoutError` when the reader is built. `Format`'s docstring says its formats are chrono's dialect, and that a
+  month's name is matched as written.
+- **A zip's folder entries** (`2026/`, as `zip -r` and `shutil.make_archive` write them) are no members of `Zip`,
+  `Zip(every=True)`, `Zip(members=n)` or `stream_zip`: `every=True` refused every such zip, and `members=` counted
+  the folder.
+- **`Zip(bare=True)`** raises `CorruptArchiveError` for a body that opens with a zip's first record but will not open
+  (a download cut short), as a plain `Zip` does, where it read the body as the bare file and raised `EncodingError`.
+- **A label two fields share** (a header writing `%` twice) is shown as written in a date's or a flag's error, in
+  `ReadError.label` and in the `Column` a cleaner is handed, where its later column's internal name (`%\x001`)
+  leaked.
+- **A message counts one in the singular**: `row 2 has 1 field`, `not 1 member`, `the body has 1 row`.
+- **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses,
+  names the trailer's or the title's row, where it named row 1. A body that is its trailer alone raises
+  `UnknownLayoutError`, its header missing, where it said the body was cut. `Observations` names the body outside a
+  zip, where it said `None`, and the observation's row and column. Each error whose message names a row or a record
+  sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
+  `HtmlRecords`' text runs, `HtmlRecords`' elements and headings, an HTML table's ragged row, and `Xml`'s and
+  `XmlRecords`' records.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

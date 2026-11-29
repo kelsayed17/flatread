@@ -337,6 +337,14 @@ async def test_the_member_is_the_one_whose_whole_name_the_pattern_matches() -> N
     assert await _read(body) == b"x\n"
 
 
+async def test_a_folder_s_entry_is_no_member() -> None:
+    """``zip -r`` writes a folder's entry (``dir/``), which a pattern of the folder's files may match too."""
+    body = zipped(("dir/", b"", _S), ("dir/x.csv", _TEXT, _D))
+    assert b"".join([text async for text in stream_zip(chunked(body, 7), member=re.compile(r"dir/.*"))]) == _TEXT
+    with pytest.raises(UnknownLayoutError, match=r"^the zip holds no member matching dir/\.\*$"):
+        await _drained(stream_zip(chunked(zipped(("dir/", b"", _S)), 7), member=re.compile(r"dir/.*")))
+
+
 async def test_the_first_member_matching_is_read() -> None:
     """The read stops at its end, so a later one is never seen; under *alone* it raises, below."""
     assert await _read(zipped(("old/x.csv", b"old\n", _D), ("new/x.csv", b"new\n", _D))) == b"old\n"
