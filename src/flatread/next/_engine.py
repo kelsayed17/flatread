@@ -275,7 +275,7 @@ class Engine[RowT: msgspec.Struct]:
             self._null_values,
             self._exact,
         )
-        typed = pl.DataFrame(stream)
+        typed = pl.DataFrame(stream).rechunk()  # typed a piece at a time: each column one chunk again, as read
         # A NaN or an infinity a NonFinite field's words do not write is refused too, for _typed to name.
         misworded = {
             column.field

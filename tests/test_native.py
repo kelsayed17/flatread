@@ -17,12 +17,14 @@ import math
 import re
 import typing
 
+import msgspec
 import polars as pl
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from flatread import _native
+from flatread import next as fr
 
 _LONE_CR = re.compile(r"\r(?!\n)")
 
@@ -291,3 +293,16 @@ def test_split_fixed_refuses_spans_out_of_order_overlapping_or_empty(spans: list
 def test_split_fixed_refuses_a_frame_of_other_than_one_column() -> None:
     with pytest.raises(ValueError, match="one column of lines"):
         _native.split_fixed(pl.DataFrame({"a": ["x"], "b": ["y"]}), [(0, 1)])
+
+
+class _Tall(msgspec.Struct, frozen=True):
+    a: int
+    b: float
+    c: str
+
+
+def test_a_tall_table_typed_piece_by_piece_reads_into_one_chunk_a_column() -> None:
+    # 20,000 rows of 3 columns: past PARALLEL's cells, typed in two pieces a column, then made one chunk again.
+    body = b"a,b,c\n" + b"".join(b"%d,%d.5,x%d\n" % (row, row, row) for row in range(20_000))
+    frame = fr.Reader(_Tall, fr.Csv()).frame(body)
+    assert (frame.n_chunks("all"), frame.row(19_999)) == ([1, 1, 1], (19_999, 19_999.5, "x19999"))
