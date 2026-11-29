@@ -2,10 +2,10 @@
 
 A reader is a row struct and the stages that read its file: ``Reader(Row, Csv(separator="|"), table=Trailer(...),
 shape=Long(...), cells=[Padded()], source=Zip(...))``. Each stage is one frozen value with one job, configured by
-keyword. A read has two outputs: ``reader.frame(body)``, a polars DataFrame of the struct's fields, and
-``reader.rows(body)``, a list of the struct. A cell that is not its field's value raises
-:class:`~flatread.errors.ReadError`, naming its row and its column; a reader declared wrong raises
-:class:`~flatread.errors.LayoutError` when it is built.
+keyword; a stage with one required setting may take it first, unnamed (``Trailer(pattern)``). A read has two
+outputs: ``reader.frame(body)``, a polars DataFrame of the struct's fields, and ``reader.rows(body)``, a list of the
+struct. A cell that is not its field's value raises :class:`~flatread.errors.ReadError`, naming its row and its
+column; a reader declared wrong raises :class:`~flatread.errors.LayoutError` when it is built.
 
 * field markers (:mod:`flatread.fields`): :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`,
   :class:`Joined`, :class:`Span`, :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`,

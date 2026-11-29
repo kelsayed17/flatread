@@ -82,7 +82,7 @@ class Report:
     its kind's match (a total line against the rows above it).
     """
 
-    line: re.Pattern[str]
+    line: re.Pattern[str] = dataclasses.field(kw_only=False)
     header_lines: Sequence[re.Pattern[str]] = ()
     framing: Sequence[re.Pattern[str]] = ()
     last_line: re.Pattern[str] | None = None

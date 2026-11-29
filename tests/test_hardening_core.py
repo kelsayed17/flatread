@@ -1381,7 +1381,7 @@ class _Text(msgspec.Struct, frozen=True, gc=False):
         (_Text, fr.HtmlRecords(record="p")),
         (_Text, fr.Sheet()),
         (_Text, fr.Pdf(_NoRecords())),
-        (_Text, fr.Derived(fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), lambda frame, _: frame)),
+        (_Text, fr.Derived(inner=fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), shape=lambda frame, _: frame)),
     ],
     ids=["Xml", "XmlRecords", "Sdmx", "Html", "HtmlRecords", "Sheet", "Pdf", "Derived"],
 )
@@ -1398,7 +1398,7 @@ def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
 
 
 def test_a_derived_format_over_a_reader_of_text_takes_a_transcoded_source() -> None:
-    derived = fr.Derived(fr.Reader(_Text, fr.Csv()), lambda frame, _: frame.rename({"name": "Name"}))
+    derived = fr.Derived(inner=fr.Reader(_Text, fr.Csv()), shape=lambda frame, _: frame.rename({"name": "Name"}))
     reader = fr.Reader(_Text, derived, source=fr.Transcoded(["cp1252"]))
     assert reader.rows("Name\nCaf\u00e9\n".encode("cp1252")) == [_Text("Caf\u00e9")]
 

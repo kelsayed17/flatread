@@ -365,7 +365,9 @@ def test_a_long_table_reads_keyed_columns_a_format_typed_each_its_own_way(
     shape: Callable[[pl.DataFrame, fx.ReadContext], pl.DataFrame], values: list[float | None]
 ) -> None:
     # A Derived format hands over typed columns, which unpivot read in their supertype, as Long still does.
-    reader = fr.Reader(_Keyed, fr.Derived(fr.Reader(_Typed, fr.Csv()), shape), shape=fr.Long(keys=re.compile("[ab]")))
+    reader = fr.Reader(
+        _Keyed, fr.Derived(inner=fr.Reader(_Typed, fr.Csv()), shape=shape), shape=fr.Long(keys=re.compile("[ab]"))
+    )
     rows = reader.rows(b"name,a,b\nx,1,2.5\ny,3,4.5\n")
     assert [(row.name, row.key, row.value) for row in rows] == [
         (name, key, value)
@@ -605,7 +607,7 @@ def test_a_derived_format_reads_another_reader_s_frame_and_its_context() -> None
     def shape(frame: pl.DataFrame, read: fx.ReadContext) -> pl.DataFrame:
         return pl.DataFrame({"rows": [str(frame.height)], "stamp": [read.matches["trailer"][0]]})
 
-    reader = fr.Reader(Count, fr.Derived(inner, shape))
+    reader = fr.Reader(Count, fr.Derived(inner=inner, shape=shape))
     assert reader.rows(b"symbol\nACME\nBETA\n20261116\n") == [Count(2, "20261116")]
 
 
@@ -1790,7 +1792,9 @@ class TestHeaderRules:
     def test_a_sheet_reads_under_either_rule(self) -> None:
         named = fr.Reader(self.Holding, fr.Sheet(sheet="S"), table=fr.Header(header=fr.Named()))
         assert named.rows(workbook({"S": [["Shares", "N", "Name"], [3, 1, "a"]]})) == [self.Holding("a", 1, 3)]
-        published = fr.Reader(self.Holding, fr.Sheet(sheet="S"), table=fr.Header(header=fr.Headers([(), ("shares",)])))
+        published = fr.Reader(
+            self.Holding, fr.Sheet(sheet="S"), table=fr.Header(header=fr.Headers(lacking=[(), ("shares",)]))
+        )
         assert published.rows(workbook({"S": [["Name", "N"], ["a", 1]]})) == [self.Holding("a", 1)]
 
     def test_every_finder_takes_a_rule(self) -> None:
@@ -4026,7 +4030,7 @@ class TestANonFiniteField:
         def derived(*cells: str) -> fr.Reader[TestANonFiniteField.Rate]:
             """Return a reader of *cells*, read in a format that trims a number (``Derived``'s, a text table's)."""
             frame = pl.DataFrame({"value": list(cells)})
-            return fr.Reader(self.Rate, fr.Derived(fr.Reader(self.Rate, fr.Csv()), lambda _, __: frame))
+            return fr.Reader(self.Rate, fr.Derived(inner=fr.Reader(self.Rate, fr.Csv()), shape=lambda _, __: frame))
 
         body = b"value\n1\n"
         assert repr(derived(" NaN ", " 1.5").rows(body)) == repr([self.Rate(math.nan), self.Rate(1.5)])
@@ -4502,8 +4506,14 @@ class TestAReaderStages:
             (lambda: fr.Given({}, table=_any(fr.Csv())), r"is no table finder: it has no find\(\)$"),
             (lambda: fr.Header(header=_any(fr.Long(keys=re.compile("x")))), r"is no header rule: it has no match\(\)$"),
             (lambda: fr.Transcoded(["cp1252"], source=_any(fr.Csv())), r"is no source: it has no open\(\)$"),
-            (lambda: fr.Derived(_any(fr.Csv()), lambda frame, _: frame), r"^Derived reads its file through another"),
-            (lambda: fr.Derived(fr.Reader(_Counted, fr.Csv()), _any(None)), r"^Derived's shape makes the inner reader"),
+            (
+                lambda: fr.Derived(inner=_any(fr.Csv()), shape=lambda frame, _: frame),
+                r"^Derived reads its file through another",
+            ),
+            (
+                lambda: fr.Derived(inner=fr.Reader(_Counted, fr.Csv()), shape=_any(None)),
+                r"^Derived's shape makes the inner reader",
+            ),
             (
                 lambda: fr.Reader(
                     msgspec.defstruct("Row", [("n", Annotated[int, msgspec.Meta(pattern="^1")])]), fr.Csv()
@@ -6112,7 +6122,7 @@ class TestASheetCellReadByACleanerOfOnesOwn:
             del read
             return frame.select(pl.col("code").alias("Code"), pl.col("since").str.replace(stamp, "${1}").alias("Since"))
 
-        reader = fr.Reader(self.Source, fr.Derived(written, dated))
+        reader = fr.Reader(self.Source, fr.Derived(inner=written, shape=dated))
         assert reader.rows(body) == [self.Source("A", "2026-01-02"), self.Source("B", "Not yet")]
 
     #: A figure written as text with thousands and a star (CFTC's FCM sheets: ``-1,249,056*``).

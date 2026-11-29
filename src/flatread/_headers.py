@@ -73,7 +73,7 @@ def _read(read: ReadContext) -> list[Column]:
     return [column for column in read.columns.values() if column.field not in read.stated]
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Headers:
     """A file published under more than one header, each the struct's labels in order, some left out.
 
@@ -123,7 +123,7 @@ class Headers:
         return _laid_out(table, names, [c.label for c in columns])
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Named:
     """A file whose header names its columns: any of the struct's labels, in any order, each once.
 

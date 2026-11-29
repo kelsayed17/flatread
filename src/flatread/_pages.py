@@ -233,7 +233,7 @@ class HtmlRecords:
     decodes: typing.ClassVar[bool] = True
     #: A ``Link`` field's element is its link's ``href``, which only a page's format reads.
     links: typing.ClassVar[bool] = True
-    record: str
+    record: str = dataclasses.field(kw_only=False)
     heading: str | None = None
     heading_pattern: re.Pattern[str] | None = None
 

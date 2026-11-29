@@ -149,7 +149,7 @@ _MOMENT_TEXT = r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$"
 # --- Sources ---
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Zip:
     """The body is a zip; the file is its one member whose whole name fullmatches *member*, read as it inflates.
 
@@ -176,7 +176,7 @@ class Zip:
     raises ``LayoutError`` when built.
     """
 
-    member: re.Pattern[str]
+    member: re.Pattern[str] = dataclasses.field(kw_only=False)
     bare: bool = False
     members: int | None = None
     every: bool = False
@@ -322,7 +322,7 @@ def _check_member(member: object, what: str) -> None:
         raise LayoutError(msg)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Transcoded:
     """A file written in a legacy encoding (EIA's Windows-1252), read as UTF-8 by the format.
 
@@ -335,7 +335,7 @@ class Transcoded:
     of one under it raises ``LayoutError`` when built.
     """
 
-    encodings: Sequence[str]
+    encodings: Sequence[str] = dataclasses.field(kw_only=False)
     eof: bytes = b""
     lossy: bool = False
     source: Source | None = None
@@ -858,7 +858,7 @@ class Layout:
     belonging to a column though it sits up to *slack* left of its edge.
     """
 
-    row_gap: float
+    row_gap: float = dataclasses.field(kw_only=False)
     slack: float = 0.0
     baseline: float = 1.0
 
@@ -911,7 +911,7 @@ class Layout:
         return runs
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Pdf:
     """A PDF's text layer, its records read out of its lines by *records*, laid out by *layout* if one is given.
 
@@ -921,7 +921,7 @@ class Pdf:
 
     #: A PDF's text is in the encodings its fonts declare: its reader takes no ``Transcoded`` source.
     decodes: typing.ClassVar[bool] = True
-    records: Records
+    records: Records = dataclasses.field(kw_only=False)
     layout: Layout | None = None
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
@@ -1188,7 +1188,7 @@ def _annotated(series: etree._Element, kinds: Sequence[str], *tags: str) -> list
     return texts
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Derived:
     """A file another reader reads first, its frame then made the row's text cells by *shape*.
 
@@ -1423,7 +1423,7 @@ def _matched(table: Table, header: HeaderRule | None, read: ReadContext) -> Tabl
     return table if header is None else header.match(table, read)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Header:
     """The table is the grid: its first row the header, every row below it a row.
 
@@ -1458,7 +1458,7 @@ class Header:
         return _matched(table, self.header, read)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Preamble:
     """A table below a preamble of any length (a title, a source, notes, blank rows): its header found, not placed.
 
@@ -1497,7 +1497,7 @@ def _counted(match: re.Match[str], what: str) -> int:
     return int(text)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Trailer:
     """The file's last row is a trailer (a record count, a stamp), its text fullmatching *pattern*, not a row.
 
@@ -1507,7 +1507,7 @@ class Trailer:
     that is its trailer alone lacks its header, and raises ``UnknownLayoutError``.
     """
 
-    pattern: re.Pattern[str]
+    pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
     vouches: typing.ClassVar[bool] = True
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
@@ -1540,7 +1540,7 @@ class Trailer:
         return table
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Noted:
     """A table with notes under it (a ``Source:`` line, a ``Notes:`` heading, disclosures), the notes dropped.
 
@@ -1606,7 +1606,7 @@ class Noted:
         return text.select(pl.all_horizontal(rest)).to_series()
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Headerless:
     """A file of rows alone, no header: each row's cells are *fields*' columns, in order, every row as wide.
 
@@ -1671,14 +1671,14 @@ class Headerless:
         return _blanks(_named(grid, [str(at) for at in range(width)], labels), grid.blank_rows)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Given:
     """Fields the reader knows for every row of the file it reads (the table a file is of), stated, never read.
 
     *values* are each field's text, typed as the field; *table* finds the table, whose header lacks them.
     """
 
-    values: Mapping[str, str | None]
+    values: Mapping[str, str | None] = dataclasses.field(kw_only=False)
     table: TableFinder = dataclasses.field(default_factory=Header)
 
     def __post_init__(self) -> None:
@@ -1724,7 +1724,7 @@ class Given:
         return self.table.find(grid, read)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Beside:
     """A sheet's table with more beside it (a second list, a note, a work column): only the table's columns are read.
 
@@ -1802,7 +1802,7 @@ class Beside:
         return self.table.find(cells, read)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Sectioned:
     """A file of several tables one after another (EIA's ``table1.csv``), each opening with its own header line.
 
@@ -1813,7 +1813,7 @@ class Sectioned:
     built for a pattern not compiled from ``str``, or an *at* that is no table of *count*.
     """
 
-    pattern: re.Pattern[str]
+    pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
     at: int = 0
     count: int = 1
     table: TableFinder = dataclasses.field(default_factory=Header)
@@ -1866,7 +1866,7 @@ class Sectioned:
         return self.table.find(grid.slice(starts[self.at], (*starts, grid.height)[self.at + 1]), read)
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class Titled:
     """The table sits below title rows, each row's raw text fullmatching its title in *titles*, in order.
 
@@ -1875,7 +1875,7 @@ class Titled:
     row is its line, a sheet's its cells joined by tabs (an empty row is ``re.compile("")``).
     """
 
-    titles: Sequence[re.Pattern[str]]
+    titles: Sequence[re.Pattern[str]] = dataclasses.field(kw_only=False)
     vouches: typing.ClassVar[bool] = False
     spills: typing.ClassVar[bool] = True
     header: HeaderRule | None = None
@@ -2092,7 +2092,7 @@ class Found:
     header cell, its cells whole numbers, as the export's own row numbers, no data. A sheet's cells keep their kinds.
     """
 
-    key: str
+    key: str = dataclasses.field(kw_only=False)
     heading: Callable[[str], str] | None = None
     open: bool = False
     section: str = ""
@@ -2274,7 +2274,7 @@ class Long:
     value, wherever it stands: each long row takes the number of the row it is read from.
     """
 
-    keys: re.Pattern[str]
+    keys: re.Pattern[str] = dataclasses.field(kw_only=False)
     key: Callable[[re.Match[str]], str | None] = lambda match: match[0]
     key_count: int = 1
     empty_cells: typing.Literal["keep", "drop"] = "keep"

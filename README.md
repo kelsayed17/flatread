@@ -13,7 +13,8 @@ digit is rounded.
 
 A reader is a [msgspec](https://jcristharif.com/msgspec/) row struct, whose fields say where each value comes from,
 and the stages that read its file: a format, then a stage for each quirk the file has. Each stage is a frozen value,
-configured by keyword:
+configured by keyword; a stage with one required setting may take it first, unnamed (`Trailer(pattern)`,
+`Zip(member)`):
 
 ```python
 import datetime as dt

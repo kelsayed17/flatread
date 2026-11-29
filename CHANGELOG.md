@@ -11,7 +11,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 `pages`, `pdf`, `reports`, `sdmx`, `sheets`). What a reader declared for 0.5.0 must change:
 
 - **On `flatread.next`:** import `flatread` where it imported `flatread.next` (`import flatread as fr`), and
-  `flatread.extend` for `flatread.next.extend`. Nothing else changes.
+  `flatread.extend` for `flatread.next.extend`, and spell each setting as *One way to say each thing*, below, does.
 - **On a 7.x reader:** build its `Reader` from the stage, option or marker each 7.x reader and switch became, in the
   table below. Each section of `docs/examples/README.md` shows one on a file that needs it. The paragraphs after the
   table say where a read differs from 7.x's; they name the API by its 0.5.0 name, `flatread.next`.
@@ -46,7 +46,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
 | `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
 | `StreamedZip`, `Transcoded` | `stream_zip(chunks, member=...)`, `source=Transcoded(encodings)` |
-| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner, shape)` |
+| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner=, shape=)` |
 | the `Shape` marker | msgspec's `Meta(pattern=...)`, which searches where `Shape` fullmatched |
 | the `_label` and `_format` hooks, `CsvFile._check`, `ZippedFiles._part`, `SheetFile._value` | dropped: a field states its label and a type alias its format; a check reads `frame()` or `rows()`; a `Cleaner` of one's own reads what `_value` did |
 
@@ -128,6 +128,17 @@ of these; a body read before to the right rows reads to the same rows:
   sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
   `HtmlRecords`' text runs, `HtmlRecords`' elements and headings, an HTML table's ragged row, and `Xml`'s and
   `XmlRecords`' records.
+
+**One way to say each thing.** A second review of 1.0 found one idea spelled several ways, and rules some stages
+kept and their peers did not. Each is one now; a reader that spelled it another way changes so:
+
+- **A stage's settings are keyword-only**, but for the one required setting of a stage that has one, which may come
+  first, unnamed: `Trailer(pattern)`, `Titled(titles)`, `Sectioned(pattern)`, `Report(line)`, `Found(key)`,
+  `Long(keys)`, `Given(values)`, `Zip(member)`, `Transcoded(encodings)`, `Pdf(records)`, `Layout(row_gap)` and
+  `HtmlRecords(record)`. `Header(3)` is `Header(header_row=3)`, `Noted(3, "undated")` is `Noted(header_row=3,
+  ends="undated")`, `Headers([...])` is `Headers(lacking=[...])`, `Zip(member, True)` is `Zip(member, bare=True)`
+  and `Derived(inner, shape)` is `Derived(inner=..., shape=...)`, where fifteen stages took every setting by place
+  and their peers none.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
