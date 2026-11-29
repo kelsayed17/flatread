@@ -219,8 +219,7 @@ class Engine[RowT: msgspec.Struct]:
                     value = self._typed(column, cell, cleaners, cell.numbers)
                 else:
                     text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                    # The row stating it, where one of the file's does; else what states it (the given values).
-                    where = read.stated_rows.get(column.field, read.stated_by.get(column.field, "the stated values"))
+                    where = read.stated_at.get(column.field, "the stated values")  # its row, or what states it
                     value = self._from_text(column, self._blanked(column, text, cleaners), where)
                 typed.append(value.new_from_index(0, table.cells.height))
         frame = self._join(pl.DataFrame(typed), numbers)

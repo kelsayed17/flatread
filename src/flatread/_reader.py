@@ -177,7 +177,7 @@ class Reader[RowT: msgspec.Struct]:
                 read = self._context(body)
                 read.member = match.string
                 read.stated.update(match.groupdict())
-                read.stated_by.update(dict.fromkeys(match.groupdict(), "the part's name"))
+                read.stated_at.update(dict.fromkeys(match.groupdict(), "the part's name"))
                 frame, rows = self._part(opened, read, format, empty=True)
                 parts.append(frame)
                 found += rows

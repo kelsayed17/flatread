@@ -106,6 +106,21 @@ def test_a_trailer_states_a_field_on_every_row_and_counts_them() -> None:
         reader.frame(b"symbol\nACME\nBETA\n")
 
 
+@dataclasses.dataclass(frozen=True)
+class _Stamping:
+    """A finder of one's own stating the stamp of every row, and where it stated it (``read.stated_at``), if *at*."""
+
+    at: int | str | None = None
+    stated: typing.ClassVar[frozenset[str]] = frozenset({"stamp"})
+    vouches: typing.ClassVar[bool] = False
+
+    def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+        read.stated["stamp"] = "20261340"
+        if self.at is not None:
+            read.stated_at["stamp"] = self.at
+        return fr.Header().find(grid, read)
+
+
 def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
     trailer = fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
     titled = fr.Titled([re.compile("Prices"), re.compile(r"as of (?P<stamp>\d+)")])
@@ -117,6 +132,7 @@ def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
             workbook({"S": [["Prices"], ["as of 20261340"], ["symbol"], ["ACME"]]}),
             2,
         ),
+        (fr.Reader(_Stamped, fr.Csv(), table=_Stamping(at=1)), b"symbol\nACME\n", 1),  # a row it records
     ):
         with pytest.raises(ReadError) as caught:
             reader.rows(body)
@@ -128,14 +144,6 @@ def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
 
 
 def test_a_stated_value_no_row_states_is_named_by_what_states_it() -> None:
-    class Stamping:  # a finder of one's own, which notes no row and nothing that states its value
-        stated: typing.ClassVar[frozenset[str]] = frozenset({"stamp"})
-        vouches: typing.ClassVar[bool] = False
-
-        def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
-            read.stated["stamp"] = "20261340"
-            return fr.Header().find(grid, read)
-
     named = re.compile(r"prices(?P<stamp>\d+)")
     for reader, body, where in (
         (fr.Reader(_Stamped, fr.Csv(), table=fr.Given({"stamp": "20261340"})), b"symbol\nACME\n", "the given values"),
@@ -149,7 +157,8 @@ def test_a_stated_value_no_row_states_is_named_by_what_states_it() -> None:
             workbook({"prices20261340": [["symbol"], ["ACME"]]}),
             "the part's name",
         ),
-        (fr.Reader(_Stamped, fr.Csv(), table=Stamping()), b"symbol\nACME\n", "the stated values"),
+        (fr.Reader(_Stamped, fr.Csv(), table=_Stamping(at="the file's name")), b"symbol\nACME\n", "the file's name"),
+        (fr.Reader(_Stamped, fr.Csv(), table=_Stamping()), b"symbol\nACME\n", "the stated values"),  # none recorded
     ):
         with pytest.raises(ReadError) as caught:
             reader.rows(body)

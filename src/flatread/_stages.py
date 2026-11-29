@@ -1642,7 +1642,7 @@ class Trailer:
             raise TruncatedFileError(msg)
         row = int(grid.numbers[at])
         read.stated.update({field: match[field] for field in self._groups})
-        read.stated_rows.update(dict.fromkeys(self._groups, row))
+        read.stated_at.update(dict.fromkeys(self._groups, row))
         above = grid.slice(0, at)
         try:
             table = self.table.find(above, read)
@@ -1850,7 +1850,7 @@ class Given:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
         read.stated.update(self.values)  # each a field of the row's: the reader refuses another when it is built
-        read.stated_by.update(dict.fromkeys(self.values, "the given values"))
+        read.stated_at.update(dict.fromkeys(self.values, "the given values"))
         return self.table.find(grid, read)
 
 
@@ -2039,7 +2039,7 @@ class Titled:
                 raise UnknownLayoutError(msg, row=int(grid.numbers[at]))
             stated = [group for group in title.groupindex if group != "count"]
             read.stated.update({group: match[group] for group in stated})
-            read.stated_rows.update(dict.fromkeys(stated, int(grid.numbers[at])))
+            read.stated_at.update(dict.fromkeys(stated, int(grid.numbers[at])))
             read.matches[f"title {at}"] = match
         rows = grid.slice(len(self.titles))
         table = _matched(_header_table(rows, read, strip=self.strip, header_rule=self.header), self.header, read)

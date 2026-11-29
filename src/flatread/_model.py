@@ -212,12 +212,12 @@ class ReadContext:
 
     A reader makes one per read, so a stage never keeps a read's state on itself and one reader serves every thread.
     *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field, and
-    *stated_rows* the row each was read from where a row of the file states it (a trailer's, a title's), which an error
-    typing it names; where no row does, *stated_by* says what does (``"the given values"``, ``"the part's name"``),
-    which the error names instead, with no row (``"the stated values"``, where a stage notes neither). *cells* holds
-    the stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind kept, typed as a
-    cell of its column would be. *matches* holds the regex matches a stage found (``matches["trailer"]``); *member* the
-    name of the zip member opened, if one was.
+    *stated_at* where each was stated, which an error of its value names: the row of the file it was read from (a
+    trailer's, a title's), or what states it where no row does (``"the given values"``, ``"the part's name"``). It is
+    the one place a stage of one's own records a value's origin; one it records none for is ``"the stated values"``.
+    *cells* holds the stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind
+    kept, typed as a cell of its column would be. *matches* holds the regex matches a stage found
+    (``matches["trailer"]``); *member* the name of the zip member opened, if one was.
     *columns* are the row struct's columns its cells hold, by field, and *row* the struct: a format with no header (a
     document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell,
     nor does one a stage states for every row as the reader was built to (a finder's groups, a given value, a part's
@@ -231,8 +231,7 @@ class ReadContext:
 
     body: bytes
     stated: dict[str, str | None] = dataclasses.field(default_factory=dict)
-    stated_rows: dict[str, int] = dataclasses.field(default_factory=dict)
-    stated_by: dict[str, str] = dataclasses.field(default_factory=dict)
+    stated_at: dict[str, int | str] = dataclasses.field(default_factory=dict)
     cells: dict[str, Table] = dataclasses.field(default_factory=dict)
     matches: dict[str, re.Match[str]] = dataclasses.field(default_factory=dict)
     member: str | None = None
