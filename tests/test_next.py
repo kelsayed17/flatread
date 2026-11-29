@@ -350,6 +350,16 @@ class _Underscored(msgspec.Struct, frozen=True):
     value: float | None
 
 
+@pytest.mark.parametrize("heading", ["*", "^a$", "^.*$", "a*", "(a)", "[b]"])
+@pytest.mark.parametrize("by_key", [False, True])
+def test_a_long_table_s_key_headings_are_its_text_not_patterns(heading: str, by_key: bool) -> None:  # noqa: FBT001
+    # Each wide column is taken by its name as written: polars would read `*` as every column and `^a$` as a regex.
+    reader = fr.Reader(_Keyed, fr.Csv(), shape=fr.Long(keys=re.compile(r".+"), by_key=by_key))
+    rows = [(row.name, row.key, row.value) for row in reader.rows(f"name,{heading},b\nx,1,2\ny,3,\n".encode())]
+    by_record = [("x", heading, 1.0), ("x", "b", 2.0), ("y", heading, 3.0), ("y", "b", None)]
+    assert rows == ([by_record[0], by_record[2], by_record[1], by_record[3]] if by_key else by_record)
+
+
 def test_a_long_table_s_headings_may_be_any_text_its_own_rows_hold_no_column() -> None:
     # Record and key headings _row and _key, which the long table's own columns were named, read as any heading.
     reader = fr.Reader(_Underscored, fr.Csv(), shape=fr.Long(keys=re.compile(r"\d{4}|_row|_key")))
