@@ -226,6 +226,12 @@ read in 7.9 (7.x's `LongFile`, its dates read in the core too, takes 6.1), a fix
 reads as every column or as a pattern, and a keyed report's field named `_number`, which its rows' numbers were
 named, read as any other, where each raised an error of polars' own or refused the report's header.
 
+`flatread.next` no longer imports a 7.x reader's module. What both build on (a field's column and its cells'
+typing, a zip's safe reading, and the safe loading of HTML, XML, SDMX, PDF and workbooks) moved to private modules
+beside them, and an import contract in `pyproject.toml` holds `flatread.next` to them. `flatread.next.extend` exports
+`Column`, what a header rule, a shaper and a cleaner are handed, and `PdfLine`, a records stage's lines, which a stage
+of one's own imported from `flatread.core` and `flatread.pdf`. Nothing reads differently.
+
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
 - A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;

@@ -14,7 +14,8 @@ from collections.abc import Collection, Sequence
 import msgspec
 import polars as pl
 
-from flatread.core import Column, TextFile, _check_switch, _decoded
+from flatread._columns import Column, _decoded
+from flatread.core import TextFile, _check_switch
 from flatread.errors import LayoutError, RaggedRowError, ReadError, UnknownLayoutError
 
 __all__ = ["FoundCsv", "FoundTable"]

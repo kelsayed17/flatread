@@ -58,23 +58,19 @@ from typing import Final, Literal
 import msgspec
 import polars as pl
 
-from flatread.core import (
+from flatread._columns import (
     _DTYPES,
     _MOMENTS,
     _NUL,
     Column,
-    File,
-    Thousands,
     _check_ending,
-    _first,
     _flagged,
     _lines,
     _moment,
-    _repeated,
-    _stated,
     _temporal,
     _typed,
 )
+from flatread.core import File, Thousands, _first, _repeated, _stated
 from flatread.errors import (
     ControlTotalError,
     EmptyBodyError,

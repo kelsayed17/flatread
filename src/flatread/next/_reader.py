@@ -10,7 +10,7 @@ from collections.abc import Set as AbstractSet
 import msgspec
 import polars as pl
 
-from flatread.core import Column, _panicked
+from flatread._columns import Column, _panicked
 from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread.next._engine import Engine
 from flatread.next._model import Cleaner, Parser, ReadContext, Shaper, Source, Stream, TableFinder, _check_stage

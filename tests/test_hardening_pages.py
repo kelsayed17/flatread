@@ -12,6 +12,7 @@ import msgspec
 import pytest
 from pdfminer import pdftypes
 
+import flatread._pdf
 import flatread.pdf
 from flatread.errors import RaggedRowError, ReadError
 from flatread.fields import Flag, Format, Label
@@ -250,7 +251,7 @@ class TestAPdfsCaps:
         assert [line.text for line in text_layer(_page(b"/X Do", b"/X Do /X Do", _TEXT))] == ["aa"]  # drawn twice
 
     def test_streams_decoded_past_the_cap_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(flatread.pdf, "_DECODED_MAX", 1 << 20)
+        monkeypatch.setattr(flatread._pdf, "_DECODED_MAX", 1 << 20)
         body = _page(_TEXT + b" " * (2 << 20), flate=True)
         assert len(body) < 4 << 10
         with pytest.raises(ReadError, match=r"^the PDF's streams decode to more than 1048576 bytes$"):
@@ -260,7 +261,7 @@ class TestAPdfsCaps:
     def test_a_stream_with_a_damaged_checksum_inflates_in_linear_time(self) -> None:
         stream = zlib.compress(_TEXT + b" " * (16 << 20), 9)
         damaged = stream[:-1] + bytes([stream[-1] ^ 1])
-        token = flatread.pdf._BUDGET.set(flatread.pdf._Budget())  # as during a read
+        token = flatread._pdf._BUDGET.set(flatread._pdf._Budget())  # as during a read
         try:
             started = time.perf_counter()
             assert pdftypes.decompress_corrupted(damaged) == _TEXT + b" " * (16 << 20)  # pdfminer's own took 6 s
@@ -268,38 +269,38 @@ class TestAPdfsCaps:
             with pytest.raises(zlib.error):
                 pdftypes.decompress_corrupted(b"\0" + stream[1:])  # an error before the last three bytes
         finally:
-            flatread.pdf._BUDGET.reset(token)
+            flatread._pdf._BUDGET.reset(token)
 
     def test_during_a_read_the_decoders_decode_as_pdfminers_own(self) -> None:
         lzw = bytes.fromhex("800b6050220c0c8501")  # the PDF reference's LZW example
-        token = flatread.pdf._BUDGET.set(flatread.pdf._Budget())
+        token = flatread._pdf._BUDGET.set(flatread._pdf._Budget())
         try:
-            assert pdftypes.lzwdecode(lzw) == flatread.pdf._PDFMINER_LZW(lzw)
+            assert pdftypes.lzwdecode(lzw) == flatread._pdf._PDFMINER_LZW(lzw)
             cut = zlib.compress(b"abc")[:-2]  # a stream cut short, no error in its last bytes
-            assert pdftypes.decompress_corrupted(cut) == flatread.pdf._PDFMINER_DAMAGED(cut) == b"abc"
+            assert pdftypes.decompress_corrupted(cut) == flatread._pdf._PDFMINER_DAMAGED(cut) == b"abc"
             with pytest.raises(zlib.error, match="incomplete or truncated stream"):
                 pdftypes.zlib.decompress(zlib.compress(b"abc")[:-2])
         finally:
-            flatread.pdf._BUDGET.reset(token)
+            flatread._pdf._BUDGET.reset(token)
 
     def test_outside_a_read_pdfminers_own_decoders_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(flatread.pdf, "_DECODED_MAX", 1)
+        monkeypatch.setattr(flatread._pdf, "_DECODED_MAX", 1)
         assert pdftypes.zlib.decompress(zlib.compress(b"abc")) == b"abc"
         with pytest.raises(zlib.error, match="incomplete or truncated stream"):
             pdftypes.zlib.decompress(zlib.compress(b"abc")[:-2])
         called: list[str] = []
-        monkeypatch.setattr(flatread.pdf, "_PDFMINER_DAMAGED", lambda data: called.append("damaged") or data)
-        monkeypatch.setattr(flatread.pdf, "_PDFMINER_LZW", lambda data: called.append("lzw") or data)
+        monkeypatch.setattr(flatread._pdf, "_PDFMINER_DAMAGED", lambda data: called.append("damaged") or data)
+        monkeypatch.setattr(flatread._pdf, "_PDFMINER_LZW", lambda data: called.append("lzw") or data)
         assert pdftypes.decompress_corrupted(b"x") == b"x"
         assert pdftypes.lzwdecode(b"y") == b"y"
         assert called == ["damaged", "lzw"]
 
     def test_characters_past_a_pages_cap_or_the_bodys_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(flatread.pdf, "_PAGE_CHARS_MAX", 10)
+        monkeypatch.setattr(flatread._pdf, "_PAGE_CHARS_MAX", 10)
         with pytest.raises(ReadError, match=r"^a page of the PDF draws more than 10 characters$"):
             text_layer(pdf(["abcdefghijk"]))
         assert len(text_layer(pdf(["abcdefghij"], ["abcdefghij"]))) == 2
-        monkeypatch.setattr(flatread.pdf, "_CHARS_MAX", 15)
+        monkeypatch.setattr(flatread._pdf, "_CHARS_MAX", 15)
         with pytest.raises(ReadError, match=r"^the PDF draws more than 15 characters$"):
             text_layer(pdf(["abcdefghij"], ["abcdefghij"]))
 

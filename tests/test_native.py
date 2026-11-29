@@ -11,9 +11,9 @@ as a plain field, the same values, or refused alike.
 ``split_fixed`` against ``_polars_cut``, the polars expressions ``Fixed``'s grid cut its lines by before it: lines
 dense in spaces and in characters of one to four bytes, cut at generated spans, each cell and width alike.
 
-``read_moments`` against ``flatread.core._polars_moments``, how ``_moment`` read dates and times in polars before it:
-generated formats of every directive the core reads (and periods, alternatives, a period's end), cells written in them
-beside cells near them, blank ones and words for no value, each value and each refusal alike.
+``read_moments`` against ``flatread._columns._polars_moments``, how ``_moment`` read dates and times in polars before
+it: generated formats of every directive the core reads (and periods, alternatives, a period's end), cells written in
+them beside cells near them, blank ones and words for no value, each value and each refusal alike.
 """
 
 import csv
@@ -27,7 +27,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from flatread import _native, core
+from flatread import _columns, _native
 from flatread import next as fr
 from flatread.fields import Format
 
@@ -352,7 +352,7 @@ def _written(written_as: str, value: dt.date | dt.datetime | dt.time) -> str:
             out.append(part)
             continue
         n = getattr(value, fields[part[-1]])
-        names = {"%b": core._MONTH_NAMES, "%B": core._FULL_MONTH_NAMES}
+        names = {"%b": _columns._MONTH_NAMES, "%B": _columns._FULL_MONTH_NAMES}
         out.append(
             f"{n:04}"
             if part == "%Y"
@@ -402,14 +402,14 @@ def _moments(draw: st.DrawFn) -> _Moments:
 def _moments_alike(
     dtype: pl.Date | pl.Datetime | pl.Time, written: Format, cells: list[str | None], nulls: list[str] | None
 ) -> None:
-    periods = [dtype == pl.Date and not core._DAY.search(f) for f in (written.strptime, *written.alternatives)]
+    periods = [dtype == pl.Date and not _columns._DAY.search(f) for f in (written.strptime, *written.alternatives)]
     series = pl.Series("c", cells, pl.String)
-    native = core._native_moments(series, dtype, written, periods, nulls)
+    native = _columns._native_moments(series, dtype, written, periods, nulls)
     if native is None:  # a leap second, which the core leaves to polars: every generated format is the core's
         assert "60" in "".join(cell or "" for cell in cells), cells
         return
-    text = series if nulls is None else core._blank(series, nulls)
-    values, wrong = core._polars_moments(text, dtype, written, periods)
+    text = series if nulls is None else _columns._blank(series, nulls)
+    values, wrong = _columns._polars_moments(text, dtype, written, periods)
     # By their physical values: a period of the year 0 reads, and no date of Python's is in that year.
     assert (native[0].dtype, native[0].to_physical().to_list(), native[1].to_list()) == (
         values.dtype,
@@ -452,8 +452,8 @@ def test_read_moments_reads_as_polars_read(moments: _Moments) -> None:
 def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
     leap = pl.Series("c", ["2026-01-01 23:59:60"], pl.String)
     periods = [False]
-    assert core._native_moments(leap, pl.Datetime("us"), Format("%Y-%m-%d %H:%M:%S"), periods) is None
+    assert _columns._native_moments(leap, pl.Datetime("us"), Format("%Y-%m-%d %H:%M:%S"), periods) is None
     zoned = Format("%Y-%m-%d %H:%M", time_zone="America/New_York")
-    assert not core._reads_natively(zoned, pl.Datetime("us", "America/New_York"))
-    assert not core._reads_natively(Format("%j/%Y"), pl.Date())
-    assert core._reads_natively(Format("%m/%d/%Y", alternatives=("%Y-%m",)), pl.Date())
+    assert not _columns._reads_natively(zoned, pl.Datetime("us", "America/New_York"))
+    assert not _columns._reads_natively(Format("%j/%Y"), pl.Date())
+    assert _columns._reads_natively(Format("%m/%d/%Y", alternatives=("%Y-%m",)), pl.Date())

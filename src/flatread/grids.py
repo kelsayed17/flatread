@@ -23,7 +23,8 @@ from collections.abc import Sequence
 import msgspec
 import polars as pl
 
-from flatread.core import TextFile, _check_above, _first, _repeated, _stacked
+from flatread._columns import _check_above, _stacked
+from flatread.core import TextFile, _first, _repeated
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
 
 __all__ = ["BesideGrid", "BlankEnded", "FilledHeader", "GridFile", "TitledGrid"]

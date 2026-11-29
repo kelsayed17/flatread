@@ -190,11 +190,14 @@ DEP002 = ["tzdata"]
 root_packages = ["flatread"]
 # The format parsers are named in the contracts below, so the graph holds the external packages too.
 include_external_packages = true
+# The contracts are about what loads: an import for type checking alone loads nothing.
+exclude_type_checking_imports = true
 
 [[tool.importlinter.contracts]]
 # A module per format family, each importing only the ones below it, and errors under them all. layout reads a stacked
 # header through File._joined_header, so it never imports sheets; sheets reads a found table's lines from a workbook,
-# so found sits below it.
+# so found sits below it. Under core, the private modules both APIs build on: one per extra's parser, then zips and the
+# columns.
 name = "The readers are layered by format family"
 type = "layers"
 containers = ["flatread"]
@@ -204,8 +207,31 @@ layers = [
     "delimited | sheets | fixed | markup",
     "layout | archives | found | grids",
     "core",
+    "_html | _pdf | _sdmx | _excel | _xml",
+    "_zip | _columns",
     "fields",
     "errors",
+]
+
+[[tool.importlinter.contracts]]
+# flatread.next stands alone: it builds on the private modules beside the 7.x readers, never on a reader's module.
+name = "flatread.next imports no 7.x reader module"
+type = "forbidden"
+source_modules = ["flatread.next"]
+forbidden_modules = [
+    "flatread.archives",
+    "flatread.core",
+    "flatread.delimited",
+    "flatread.fixed",
+    "flatread.found",
+    "flatread.grids",
+    "flatread.layout",
+    "flatread.markup",
+    "flatread.pages",
+    "flatread.pdf",
+    "flatread.reports",
+    "flatread.sdmx",
+    "flatread.sheets",
 ]
 
 [[tool.importlinter.contracts]]
@@ -214,6 +240,9 @@ layers = [
 name = "The plain-text and sheet readers load no HTML, PDF or XML parser"
 type = "forbidden"
 source_modules = [
+    "flatread._columns",
+    "flatread._excel",
+    "flatread._zip",
     "flatread.archives",
     "flatread.core",
     "flatread.delimited",
@@ -228,10 +257,16 @@ source_modules = [
 forbidden_modules = ["lxml", "pdfminer", "scrapling"]
 
 [[tool.importlinter.contracts]]
-# Only the workbook readers, flatread.sheets, load the workbook libraries (the excel extra).
+# Only the workbook readers, flatread.sheets and flatread._excel, load the workbook libraries (the excel extra).
 name = "Only the workbook readers load fastexcel and xlrd"
 type = "forbidden"
 source_modules = [
+    "flatread._columns",
+    "flatread._html",
+    "flatread._pdf",
+    "flatread._sdmx",
+    "flatread._xml",
+    "flatread._zip",
     "flatread.archives",
     "flatread.core",
     "flatread.delimited",

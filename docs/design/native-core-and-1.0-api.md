@@ -1,7 +1,7 @@
 # A native core and the 1.0 API
 
-Status, 2026-11-28: steps 1 to 3, step 4's ports and step 5's date kernel are done; deleting 7.x (step 4) and the
-SDMX grid's kernel (step 5) remain.
+Status, 2026-11-29: steps 1 to 3, step 4's ports and helpers, and step 5's date kernel are done; deleting 7.x
+(step 4) and the SDMX grid's kernel (step 5) remain.
 
 ## Intent
 
@@ -120,10 +120,12 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 ## What `next` still lacks before 7.x goes
 
 An audit of every 7.x reader class, switch and hook against `next`'s stages (2026-11-27) found more than the four
-ports above. Each has since had a `next` stage or option, or been consciously dropped (both listed below), but one:
-**the helpers**. `parse_html`, `cell_text`, `sheet_grid`, `text_layer`, `PdfLine`, the zip helpers (`StreamedZip`'s
-forward reader among them) and `Column` live in 7.x's modules, and `next` imports them from there. Deleting 7.x means
-moving them, not deleting them; `Column` is part of `next`'s protocols, so it stays public.
+ports above. Each has since had a `next` stage or option, or been consciously dropped (both listed below). The last
+was **the helpers**: `parse_html`, `cell_text`, `text_layer`, the zip helpers (`StreamedZip`'s forward reader among
+them), `Column` and `PdfLine` lived in 7.x's modules, and `next` imported them from there. They moved to private
+modules both build on (`flatread._columns`, `_zip`, `_html`, `_xml`, `_sdmx`, `_pdf` and `_excel`), and an import
+contract holds `next` to them; `Column` and `PdfLine` are part of `next`'s protocols, so `flatread.next.extend`
+exports them.
 
 Done since the audit, on `claude/flatread-next-markers`: a float field of NaN and the infinities (the `NonFinite`
 marker, for `_non_finite`), a zip's member count (`Zip(members=)`, for `ZippedFile._members`), a forward-filled field
