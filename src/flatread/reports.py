@@ -14,12 +14,13 @@ section's name carried down over its rows), and any line of no kind raises, nami
 import re
 import typing
 from collections.abc import Collection, Sequence
-from typing import Final, Literal
+from typing import Literal
 
 import msgspec
 import polars as pl
 
-from flatread.core import TextFile, _check_ending, _check_switch, _decoded, _first, _lines
+from flatread._columns import _check_ending, _decoded, _lines, _polars_regex
+from flatread.core import TextFile, _check_switch, _first
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -212,8 +213,8 @@ class KeyedReport[RowT: msgspec.Struct](ReportFile[RowT]):
         Raises ``LayoutError`` for a :attr:`_cell` or :attr:`_key_cell` polars' engine does not read as Python does.
         """
         super().__init__(row, null_values=null_values, final_line_ending=final_line_ending)
-        self._cells_found = _engine(self._cell, "_cell")
-        self._keys_found = self._cells_found if self._key_cell is None else _engine(self._key_cell, "_key_cell")
+        self._cells_found = _polars_regex(self._cell, "_cell")
+        self._keys_found = self._cells_found if self._key_cell is None else _polars_regex(self._key_cell, "_key_cell")
 
     @typing.override
     def _cells(self, body: bytes) -> pl.DataFrame:
@@ -240,23 +241,3 @@ class KeyedReport[RowT: msgspec.Struct](ReportFile[RowT]):
         found = found.explode(*split).select(self._labels)
         # The report's words for no value are cells of the run, not the run.
         return found.with_columns(pl.col(split).replace(self._null_values, None)) if self._null_values else found
-
-
-#: The flags of a Python regex that polars' engine reads too, each as its inline flag.
-_INLINE_FLAGS: Final = {re.IGNORECASE: "i", re.MULTILINE: "m", re.DOTALL: "s", re.VERBOSE: "x"}
-
-
-def _engine(pattern: re.Pattern[str], switch: str) -> str:
-    """Return *pattern* as polars' regex engine reads it, its flags inline, or raise ``LayoutError`` naming *switch*."""
-    flags = re.RegexFlag(pattern.flags & ~re.UNICODE)
-    if unread := flags & ~(re.IGNORECASE | re.MULTILINE | re.DOTALL | re.VERBOSE):
-        msg = f"the {switch} regex {pattern.pattern!r} has the flags {unread!r}, which polars' engine does not read"
-        raise LayoutError(msg)
-    inline = "".join(letter for flag, letter in _INLINE_FLAGS.items() if flags & flag)
-    written = f"(?{inline}){pattern.pattern}" if inline else pattern.pattern
-    try:
-        pl.Series([""], dtype=pl.String).str.extract_all(written)
-    except pl.exceptions.PolarsError as e:
-        msg = f"the {switch} regex {pattern.pattern!r} is none polars' engine reads: {e}"
-        raise LayoutError(msg) from e
-    return written

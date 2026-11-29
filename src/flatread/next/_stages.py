@@ -14,9 +14,8 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread import _native
-from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
-from flatread.core import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
-from flatread.delimited import _BOM
+from flatread._columns import _NUL, _THOUSANDS, _UNIT, Column, _check_above, _check_ending, _decoded, _lines, _stacked
+from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -46,8 +45,8 @@ from flatread.next._model import (
 if typing.TYPE_CHECKING:
     from lxml import etree
 
+    from flatread.next._model import PdfLine
     from flatread.next._reader import Reader
-    from flatread.pdf import PdfLine
 
 __all__ = [
     "Beside",
@@ -76,6 +75,10 @@ __all__ = [
     "Zip",
     "stream_zip",
 ]
+
+
+#: A UTF-8 byte order mark, which polars and the field count skip.
+_BOM: typing.Final = codecs.BOM_UTF8
 
 
 def _numbered(height: int) -> pl.Series:
@@ -540,7 +543,7 @@ class Sheet:
 
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
         """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
-        from flatread.sheets import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
+        from flatread._excel import _biff_book, _BoundedXlsx, _workbook  # noqa: PLC0415 (the excel extra)
 
         pattern = typing.cast("re.Pattern[str]", self.sheet)
         if _biff(body):
@@ -598,8 +601,8 @@ class Sheet:
         """
         if null_values or _biff(body):  # a word for none mixes kinds where written; xlrd's grid reads a BIFF3 or 4
             return None
-        from flatread.sheets import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
-        from flatread.sheets import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
+        from flatread._excel import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
+        from flatread._excel import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
 
         workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
         name = self._name(workbook.sheet_names)
@@ -644,7 +647,7 @@ class Sheet:
         """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
-        from flatread.sheets import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
+        from flatread._excel import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
 
         body = stream.read()
         if _biff(body):
@@ -744,7 +747,7 @@ class Sheet:
         """Return a BIFF3 or BIFF4 sheet's cells and their kinds, read by xlrd, from its first filled column."""
         import xlrd  # noqa: PLC0415 (the excel extra)
 
-        from flatread.sheets import _biff_book, _biff_text  # noqa: PLC0415
+        from flatread._excel import _biff_book, _biff_text  # noqa: PLC0415
 
         book = _biff_book(body) if (shared := self._shared(body)) is None else shared
         sheet = book.sheet_by_name(self._name(book.sheet_names()))
@@ -779,7 +782,7 @@ class Sheet:
 
 def _biff(body: bytes) -> bool:
     """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open."""
-    from flatread.sheets import _BIFF_BOFS  # noqa: PLC0415 (the excel extra's module)
+    from flatread._excel import _BIFF_BOFS  # noqa: PLC0415 (the excel extra's module)
 
     return int.from_bytes(body[:2], "little") in _BIFF_BOFS
 
@@ -822,7 +825,7 @@ class Layout:
 
     def lines(self, lines: Sequence[PdfLine]) -> list[PdfLine]:
         """Return *lines* (:func:`~flatread.pdf.text_layer`'s) as the pages lay them out."""
-        from flatread.pdf import _joined  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
+        from flatread._pdf import _joined  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
 
         drawn = sorted(
             (line for line in lines if line.text.strip()), key=lambda line: (line.page, -line.top, line.chars[0][0])
@@ -882,7 +885,7 @@ class Pdf:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the records as a grid under the struct's labels."""
-        from flatread.pdf import text_layer  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
+        from flatread._pdf import text_layer  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
 
         lines = text_layer(stream.read())
         if self.layout is not None:
@@ -947,7 +950,7 @@ class Sdmx:
             raise LayoutError(msg)
 
     def _namespaces(self) -> dict[str, str]:
-        from flatread.sdmx import _NAMESPACES  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
+        from flatread._sdmx import _NAMESPACES  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
 
         return {**_NAMESPACES["1.0"], **self.prefixes}
 
@@ -1032,8 +1035,8 @@ class Sdmx:
         """Yield each series of the data set read, every part of the message checked; each is cleared after."""
         from lxml import etree  # noqa: PLC0415
 
-        from flatread.markup import _malformed  # noqa: PLC0415
-        from flatread.sdmx import _between_sets, _blank, _drop_read, _Metered, _only_series  # noqa: PLC0415
+        from flatread._sdmx import _between_sets, _blank, _drop_read, _Metered, _only_series  # noqa: PLC0415
+        from flatread._xml import _malformed  # noqa: PLC0415
 
         namespaces = self._namespaces()
         data_set, root_tag = self._tag(self.data_set_element), self._tag(self.root)
@@ -1119,7 +1122,7 @@ def _annotated(series: etree._Element, kinds: Sequence[str], *tags: str) -> list
     *tags* are the series' annotations element's and :data:`_ANNOTATION`'s, as lxml writes them. A series of no
     annotations element holds none, as one of an empty one does.
     """
-    from flatread.sdmx import _blank  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
+    from flatread._sdmx import _blank  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
 
     notes_tag, annotation, kind_tag, text_tag = tags
     if (notes := series.find(notes_tag)) is None:

@@ -12,7 +12,7 @@ from typing import Annotated, ClassVar
 import msgspec
 import pytest
 
-from flatread import archives, sdmx
+from flatread import _sdmx, archives
 from flatread.archives import StreamedZip, ZippedFile, ZippedFiles, ZippedOrBare, zipped_member
 from flatread.delimited import CsvFile
 from flatread.errors import LayoutError, ReadError
@@ -234,7 +234,7 @@ async def test_the_stored_zip_s_crc_and_size_are_checked_once_it_is_read() -> No
 
 
 def test_a_message_holding_too_much_outside_its_series_raises_as_it_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sdmx, "_LOOSE", 1 << 16)
+    monkeypatch.setattr(_sdmx, "_LOOSE", 1 << 16)
     header = b"<message:Header>" + b"<h/>" * (1 << 16) + b"</message:Header>"
     body = _message(_GOOD).replace(b"><x:DataSet", b">" + header + b"<x:DataSet", 1)
     with pytest.raises(ReadError, match=r"^the body holds over 65536 bytes outside its series$"):

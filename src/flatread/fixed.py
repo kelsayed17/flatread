@@ -20,7 +20,8 @@ from collections.abc import Mapping, Sequence
 import msgspec
 import polars as pl
 
-from flatread.core import _MOMENTS, File, _check_ending, _check_renamed, _first, _lines, _typed
+from flatread._columns import _MOMENTS, _check_ending, _lines, _typed
+from flatread.core import File, _check_renamed, _first
 from flatread.errors import EmptyBodyError, LayoutError, RaggedRowError, UnknownLayoutError
 
 __all__ = ["FixedWidthFile"]

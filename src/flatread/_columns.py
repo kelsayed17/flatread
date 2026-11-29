@@ -1,0 +1,629 @@
+"""A row struct's fields as columns, their cells' text typed (numbers, flags, dates, periods), and a body's text.
+
+A body is decoded, split into lines and its end checked here too, and a regex made one polars' engine reads.
+"""
+
+import codecs
+import datetime as dt
+import re
+import types
+import typing
+from collections.abc import Collection, Mapping, Sequence
+from typing import Final, Literal
+
+import polars as pl
+
+from flatread import _native
+from flatread.errors import (
+    EncodingError,
+    LayoutError,
+    ReadError,
+    TruncatedFileError,
+)
+from flatread.fields import Flag, Format, Joined, Shape, Span
+
+#: The NUL character, which no line of text holds: the separator polars splits a body's lines on.
+_NUL: Final = chr(0)
+#: The unit separator (U+001F), which no heading holds: what joins a stacked header's cells, top to bottom, and a
+#: GroupedSheet's group and label, and what it calls a spacer column's header.
+_UNIT: Final = chr(0x1F)
+
+
+#: The polars type each field scalar is read as; a date or time is read as text, then parsed with its column's format.
+_DTYPES: Final[Mapping[object, type[pl.DataType]]] = {
+    str: pl.String,
+    int: pl.Int64,
+    float: pl.Float64,
+    bool: pl.Boolean,
+}
+
+
+def _bare(annotation: object) -> object:
+    """Return *annotation* without its ``Annotated`` metadata: ``float | None`` for ``Annotated[float | None, ...]``."""
+    return typing.get_args(annotation)[0] if typing.get_origin(annotation) is typing.Annotated else annotation
+
+
+def _base(annotation: object) -> object:
+    """Return a field's type without its ``Annotated`` metadata, its ``None`` and its ``NewType``.
+
+    ``float`` for ``Annotated[float | None, ...]``. A union of two types besides ``None`` raises ``LayoutError``: a
+    column holds one.
+    """
+    annotation = _bare(annotation)
+    if isinstance(annotation, types.UnionType) or typing.get_origin(annotation) is typing.Union:
+        arms = [arm for arm in typing.get_args(annotation) if arm is not types.NoneType]
+        if len(arms) != 1:
+            msg = f"the type {annotation} is a union of {arms}, and a column holds one type"
+            raise LayoutError(msg)
+        (annotation,) = arms
+    if isinstance(annotation, typing.NewType):
+        return _base(annotation.__supertype__)
+    return annotation
+
+
+def _literal(annotation: object) -> tuple[object, ...] | None:
+    """Return the values a field of type *annotation* takes where it is a ``Literal``'s, else ``None``."""
+    base = _base(annotation)
+    return typing.get_args(base) if typing.get_origin(base) is Literal else None
+
+
+def _scalar_type(annotation: object) -> object:
+    """Return a field's scalar: ``float`` for ``float | None``, a ``NewType``'s base, a ``Literal``'s values' type.
+
+    A ``Literal`` is of whole numbers alone (``Literal[1, 2]``, an ``int``) or of text alone (``Literal["A", "B"]``, a
+    ``str``); one of booleans, of both or of any other value raises ``LayoutError``.
+    """
+    base = _base(annotation)
+    if (values := _literal(base)) is None:
+        return base
+    for scalar in (int, str):
+        if all(type(value) is scalar for value in values):
+            return scalar
+    msg = f"the Literal {list(values)} is not of whole numbers alone nor of text alone, which a column reads"
+    raise LayoutError(msg)
+
+
+def _address(address: str) -> tuple[int, int]:
+    """Return the sheet row (1-based) and column (``A`` is 0) of the cell Excel names *address* (``"I1"``)."""
+    if (match := re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]*)", address)) is None:
+        msg = f"{address!r} is no cell, as Excel names one (``I1``)"
+        raise LayoutError(msg)
+    column = 0
+    for letter in match[1]:
+        column = column * 26 + ord(letter) - ord("A") + 1
+    return int(match[2]), column - 1
+
+
+def _check_above(above: int, header_row: int) -> None:
+    """Refuse *above* rows heading a table's columns that do not fit over its header in row *header_row*."""
+    if above and not 0 < above < header_row:
+        msg = f"the {above} rows over the header do not fit above its row {header_row}"
+        raise LayoutError(msg)
+
+
+def _stacked(rows: Sequence[Sequence[str | None]]) -> list[str]:
+    """Return each column's header from *rows*, those over the header then its own, U+001F between a column's cells.
+
+    A cell over the header heads its own column and every column to its right with no cell of its own; an empty cell
+    is ``None``.
+    """
+    stacked = []
+    for row in rows[:-1]:
+        filled = None
+        stacked.append([filled := cell if cell is not None else filled for cell in row])
+    return [_UNIT.join(cell or "" for cell in cells) for cells in zip(*stacked, rows[-1], strict=True)]
+
+
+def _found(mask: pl.Series, row_one: int | pl.Series = 1) -> tuple[int, int] | None:
+    """Return the place (from 0) where *mask* is first true and the number an error names its row by, or ``None``.
+
+    *row_one* numbers the rows: the first row's number, the rest after it, or each row's own (a grid's, whose blank
+    rows are skipped), as :meth:`File._rows_of` gives them.
+    """
+    at = mask.arg_true()
+    if not at.len():
+        return None
+    place = int(at[0])
+    return place, place + row_one if isinstance(row_one, int) else int(row_one[place])
+
+
+def _fullmatching(shape: Shape) -> str:
+    """Return the regex polars fullmatches a ``Shape``'s cell with: its pattern, anchored at both ends of the text."""
+    return f"^(?:{shape.pattern})$"
+
+
+#: The scalars a column reads: a field of any other type has no column.
+_SCALARS: Final = frozenset({str, int, float, bool, dt.date, dt.datetime, dt.time})
+
+
+#: The scalars read by a ``Format`` (or a sheet's date or time cells): a date, a date and time, a time of day.
+_MOMENTS: Final = frozenset({dt.date, dt.datetime, dt.time})
+
+
+def _marker[T](metadata: Sequence[object], kind: type[T]) -> T | None:
+    """Return a field's first *kind* marker among its ``Annotated`` *metadata*, or ``None``."""
+    return next((meta for meta in metadata if isinstance(meta, kind)), None)
+
+
+class Column(typing.NamedTuple):
+    """A field's column as a reader lays it out, what a format's hooks are handed (``_clean``, ``_value``, ``_layout``).
+
+    *field* is the struct field's name and *label* the header text that names its column; *scalar* the type a cell is
+    read as (``str``, ``int``, ``float``, ``bool``, a date or time); *written* its ``Format``, *flag* its ``Flag``,
+    *span* its ``Span``. *aliases* are its label's alternatives, the other words a header read by name writes it in;
+    *joined* the second column of a field written across two (:class:`~flatread.fields.Joined`). A hook reads it and
+    may return a copy (``column._replace(label=...)``); a reader never needs one built by hand.
+    """
+
+    field: str
+    label: str
+    scalar: object
+    written: Format | None
+    flag: Flag | None
+    span: Span | None
+    aliases: tuple[str, ...] = ()
+    joined: Joined | None = None
+    #: A :class:`~flatread.fields.Cell` field's cell: its sheet row (1-based) and column (``A`` is 0).
+    cell: tuple[int, int] | None = None
+    shape: Shape | None = None
+    #: A ``Literal`` field's values, the only ones its cells hold.
+    literal: tuple[object, ...] | None = None
+    #: An :class:`~flatread.fields.Annotation` field's annotation type: ``flatread.next`` reads an SDMX series' text.
+    annotation: str | None = None
+
+
+#: A directive writing a zone in the cell (``%z``, ``%:z``, ``%Z``), not a literal ``%`` before a ``z``.
+_ZONE_DIRECTIVE: Final = re.compile(r"(?<!%)(?:%%)*%[#:]*[zZ]")
+
+
+def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as: str) -> None:
+    """Refuse *written_as*, field *name*'s ``Format`` for *dtype*, where it is no format polars reads and writes it in.
+
+    Asked of polars itself, on a sample of *dtype*: a date's format writing a time (``%H:%M``), a time of day's writing
+    a year, a directive chrono lacks. A zone written in the cell (``%z``, ``%Z``) is refused too: polars reads ``%z``
+    as UTC whatever the field's zone, and ``%Z`` as no zone at all, so no such cell would be read as written.
+    """
+    what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
+    if _ZONE_DIRECTIVE.search(written_as):
+        msg = (
+            f"the field {name!r}'s Format {written_as!r} writes a zone in its cells, which no {what} is read in"
+            " exactly: a file that writes its times in one zone names it in the Format's time_zone"
+        )
+        raise LayoutError(msg)
+    if isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:
+        try:
+            pl.Series([None], dtype=dtype)
+        except pl.exceptions.PolarsError as e:
+            msg = f"the field {name!r}'s Format names the zone {dtype.time_zone!r}, which is no zone polars knows"
+            raise LayoutError(msg) from e
+    zone = dtype.time_zone if isinstance(dtype, pl.Datetime) else None
+    sample = (
+        pl.date(2000, 1, 2)
+        if dtype == pl.Date
+        else pl.time(3, 4, 5)
+        if dtype == pl.Time
+        else pl.datetime(2000, 1, 2, 3, 4, 5, time_zone=zone)
+    )
+    try:
+        pl.Series([None], dtype=pl.String).str.strptime(dtype, written_as, strict=False)
+        pl.select(sample.dt.strftime(written_as))
+    except pl.exceptions.PolarsError as e:
+        reason = str(e).partition("\n")[0]
+        msg = f"the field {name!r}'s Format {written_as!r} is no {what} polars reads and writes: {reason}"
+        raise LayoutError(msg) from e
+
+
+def _check_formats(name: str, scalar: object, written: Format) -> None:
+    """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in (see :class:`File`)."""
+    for written_as in (written.strptime, *written.alternatives):
+        if scalar is dt.date and not _DAY.search(written_as):
+            _period(written_as)  # refuses a directive a period is not written with
+        elif written.end:
+            msg = f"the field {name!r} is no period, so its Format {written_as!r} has no end"
+            raise LayoutError(msg)
+        elif "%q" in written_as:
+            msg = f"the field {name!r} is no date, so its Format {written_as!r} writes no quarter"
+            raise LayoutError(msg)
+        else:
+            _check_written(name, _temporal(scalar, written), written_as)
+
+
+def _check_markers(column: Column) -> None:
+    """Refuse a *column* whose type no column reads, or whose markers do not fit its type (a ``Flag`` on text)."""
+    name, scalar, written = column.field, column.scalar, column.written
+    if scalar not in _SCALARS:
+        msg = f"the field {name!r} is a {getattr(scalar, '__name__', scalar)}, which no column reads"
+        raise LayoutError(msg)
+    if written is not None and scalar not in _MOMENTS:
+        msg = f"the field {name!r} is no date or time, so it takes no Format"
+        raise LayoutError(msg)
+    if written is not None and written.time_zone is not None and scalar is not dt.datetime:
+        msg = (
+            f"the date field {name!r} has no time, so its Format takes no zone"
+            if scalar is dt.date
+            else f"the time-of-day field {name!r} has no date, so its Format takes no zone"
+        )
+        raise LayoutError(msg)
+    if written is not None:
+        _check_formats(name, scalar, written)
+    if column.flag is not None and scalar is not bool:
+        msg = f"the field {name!r} is no boolean, so it takes no Flag"
+        raise LayoutError(msg)
+    if column.flag is not None and column.flag.true == column.flag.false:
+        msg = f"the field {name!r}'s Flag writes true and false both as {column.flag.true!r}, which tells neither apart"
+        raise LayoutError(msg)
+    if column.joined is not None and (written is None or column.span is not None):
+        msg = f"the field {name!r} is Joined, so it is a date or time read by its Format, and has no Span"
+        raise LayoutError(msg)
+    if column.shape is not None and scalar is not str:
+        msg = f"the field {name!r} is no text, so it takes no Shape"
+        raise LayoutError(msg)
+    if column.shape is not None:
+        try:  # polars' regex engine, which checks it, has no look-around and no \Z
+            pl.Series([""]).str.contains(_fullmatching(column.shape))
+        except pl.exceptions.PolarsError as e:
+            reason = str(e).partition("\nThis error occurred")[0]
+            msg = f"the field {name!r}'s Shape {column.shape.pattern!r} is no regex polars compiles: {reason}"
+            raise LayoutError(msg) from e
+
+
+def _panicked(e: BaseException) -> bool:
+    """Return whether *e* is a panic of a Rust extension's code: pyo3's ``PanicException``, of polars or fastexcel.
+
+    Each extension built on pyo3 has its own ``PanicException`` class, a ``BaseException`` (``except Exception`` misses
+    it), and fastexcel exports its not, so a panic is known by its class's name, whichever extension raised it.
+    """
+    return type(e).__name__ == "PanicException"
+
+
+#: A number written with thousands separators: a group of one to three digits, then groups of three.
+_THOUSANDS: Final = r"^[+-]?[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]+)?$"
+
+
+#: A boolean as XML Schema writes it, and a fixed-width file without a ``Flag``.
+_BOOLEANS: Final = {"true": True, "false": False}
+
+
+def _typed(column: Column, text: pl.Series, what_cell: str, row_one: int | pl.Series = 1) -> pl.Series:
+    """Return *column*'s values from its cells' *text*, strictly, refusing one that is not its type, naming its row.
+
+    *row_one* numbers the rows, as :func:`_found` takes it.
+    """
+    if column.written is not None:
+        return _moment(text, _temporal(column.scalar, column.written), column.written, row_one).alias(column.field)
+    if column.scalar is str:
+        return text.alias(column.field)
+    if column.flag is not None:
+        return _flagged(text, column.flag, row_one).alias(column.field)
+    if column.scalar is bool:
+        values = text.replace_strict(_BOOLEANS, default=None, return_dtype=pl.Boolean)
+        what = "true or false"
+    else:
+        values = text.str.strip_chars().cast(_DTYPES[column.scalar], strict=False)
+        what = "whole number" if column.scalar is int else "number"
+    if (found := _found(text.is_not_null() & values.is_null(), row_one)) is not None:
+        place, row = found
+        msg = f"the {what_cell} {text[place]!r} is not a {what}: row {row}"
+        raise ReadError(msg, row=row, label=column.label)
+    return values.alias(column.field)
+
+
+def _second(field: str) -> str:
+    """Return the name a reader gives the second column of *field*, a field written across two (``Joined``)."""
+    return f"{field}+"
+
+
+def _parts(column: Column) -> list[Column]:
+    """Return the columns *column*'s field is read from: itself, or a ``Joined`` field's two, each read as text."""
+    if column.joined is None:
+        return [column]
+    first = column._replace(scalar=str, written=None, joined=None)
+    return [first, Column(_second(column.field), column.joined.label, str, None, None, None)]
+
+
+def _decoded(body: bytes, encodings: Sequence[str], *, lossy: bool = False) -> str:
+    """Return *body* as text in the first of *encodings* that decodes it, or raise ``ReadError``.
+
+    ``utf-16`` decodes only a body opening with its byte-order mark. With *lossy*, a byte the last encoding does not
+    decode is U+FFFD.
+    """
+    tried = [
+        encoding
+        for encoding in encodings
+        if encoding != "utf-16" or body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    ]
+    error = None
+    for encoding in tried:
+        try:
+            return body.decode(encoding)
+        except UnicodeDecodeError as e:
+            error = e
+    if lossy and tried:
+        return body.decode(tried[-1], errors="replace")
+    msg = f"the body is not {' or '.join(encodings)}: {error}"
+    raise EncodingError(msg)
+
+
+def _lines(body: bytes) -> pl.Series:
+    """Return *body*'s lines as text, line endings and a byte order mark off: split by polars, on a NUL no line holds.
+
+    No copy of the body is made in Python, as ``decode`` and ``split`` would make. A blank line is an empty line.
+    """
+    try:
+        lines = pl.read_csv(body, has_header=False, separator=_NUL, quote_char=None, schema={"line": pl.String})
+    except pl.exceptions.PolarsError as e:
+        msg = f"the body is not UTF-8: {e}"
+        raise EncodingError(msg) from e
+    return lines["line"].fill_null("")
+
+
+def _flagged(cells: pl.Series, flag: Flag, row_one: int | pl.Series = 1) -> pl.Series:
+    """Read *cells* as booleans by *flag*'s words, refusing a cell that is neither, its row numbered by *row_one*."""
+    values = cells.replace_strict({flag.true: True, flag.false: False}, default=None, return_dtype=pl.Boolean)
+    if (found := _found(cells.is_not_null() & values.is_null(), row_one)) is not None:
+        place, row = found
+        msg = f"the {cells.name!r} cell {cells[place]!r} is not {flag.true!r} or {flag.false!r}: row {row}"
+        raise ReadError(msg, row=row, label=cells.name)
+    return values
+
+
+def _temporal(scalar: object, written: Format | None) -> pl.Date | pl.Datetime | pl.Time:
+    """Return the polars type a date or time field reads as: a date, a time of day, or a time, aware in its zone."""
+    if scalar is dt.date:
+        return pl.Date()
+    if scalar is dt.time:
+        return pl.Time()
+    return pl.Datetime("us", written.time_zone if written is not None else None)
+
+
+#: The one year polars' chrono reads a two-digit year as otherwise than ``strptime``: ``69``, 2069 for 1969.
+_CHRONO_MISREAD: Final = 2069
+#: A two-digit year's directive, not a literal ``%`` before a ``y``.
+_TWO_DIGIT_YEAR: Final = re.compile(r"(?<!%)(?:%%)*%y")
+
+
+def _strptime(cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written_as: str) -> pl.Series:
+    """Parse *cells* as *dtype* written *written_as*, a cell written otherwise null.
+
+    A two-digit year (``%y``) is read as ``strptime`` reads it, ``69`` to ``99`` the 1900s and the rest the 2000s:
+    polars' chrono reads ``69`` as 2069, the one year it reads otherwise, so that year is moved back a century.
+    """
+    try:
+        values = cells.str.strptime(dtype, written_as, strict=False)
+        if dtype != pl.Time and _TWO_DIGIT_YEAR.search(written_as):
+            # shortcut: a weekday (%a) is checked by chrono against 2069's calendar, so a 1969 cell writing one
+            # is refused; read the year from the cell's text instead once a file writes both.
+            misread = pl.first().dt.year() == _CHRONO_MISREAD
+            century = pl.when(misread).then(pl.lit("-100y")).otherwise(pl.lit("0y"))
+            values = values.to_frame().select(pl.first().dt.offset_by(century)).to_series()
+    except pl.exceptions.PolarsError as e:  # a local time a zone's clock change skips or repeats
+        msg = f"the {cells.name!r} column holds a time that is no one moment in its zone: {e}"
+        raise ReadError(msg) from e
+    return values
+
+
+#: A directive writing a day: a date format without one writes a period (a year, a month, a quarter).
+_DAY: Final = re.compile(r"%-?[dej]")
+
+
+#: strptime's two-digit years: from this one to 99 the 1900s, below it the 2000s.
+_TWO_DIGIT_PIVOT: Final = 69
+
+
+_MONTH_NAMES: Final = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+_FULL_MONTH_NAMES: Final = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)  # fmt: skip
+
+
+#: Each month's number, by its name or its abbreviation.
+_MONTHS: Final = {
+    **{name: n for n, name in enumerate(_MONTH_NAMES, 1)},
+    **{name: n for n, name in enumerate(_FULL_MONTH_NAMES, 1)},
+}
+
+
+#: The directives a period is written with, each a group of the pattern it reads by.
+_PERIOD_PARTS: Final = {
+    "%Y": "(?<year>[0-9]{4})",
+    "%y": "(?<yy>[0-9]{2})",
+    "%m": "(?<month>0[1-9]|1[0-2])",
+    "%-m": "(?<month>1[0-2]|[1-9])",
+    "%b": f"(?<name>{'|'.join(_MONTH_NAMES)})",
+    "%B": f"(?<name>{'|'.join(_FULL_MONTH_NAMES)})",
+    "%q": "(?<quarter>[1-4])",
+}
+
+
+def _period(written_as: str) -> str:
+    """Return the pattern a period written *written_as* fullmatches, or raise LayoutError for a format it is not.
+
+    polars reads no month written without its day unless padded, and no quarter: a period is read by its pattern.
+    """
+    parts = re.split(r"(%-?.)", written_as)
+    directives = parts[1::2]
+    years = [directive for directive in directives if directive in {"%Y", "%y"}]
+    months = [directive for directive in directives if directive not in {"%Y", "%y"}]
+    if not ({*directives} <= _PERIOD_PARTS.keys() and len(years) == 1 and len(months) <= 1):
+        msg = (
+            f"the date format {written_as!r} writes no day, so it writes a period: %Y (or %y) and at most one of"
+            " %m, %-m, %b, %B or %q, besides literal text"
+        )
+        raise LayoutError(msg)
+    return "".join(_PERIOD_PARTS[part] if n % 2 else re.escape(part) for n, part in enumerate(parts))
+
+
+def _read_period(cells: pl.Series, written_as: str, *, end: bool = False) -> pl.Series:
+    """Parse *cells* as periods written *written_as*: each one's first day, or its last at its *end*; else null."""
+    pattern = _period(written_as)
+    parts = cells.to_frame().select(pl.first().str.extract_groups(f"^{pattern}$").struct.unnest())
+    months = 1
+    if "month" in parts.columns:
+        month = pl.col("month").cast(pl.Int8)
+    elif "name" in parts.columns:
+        month = pl.col("name").replace_strict(_MONTHS, return_dtype=pl.Int8)
+    elif "quarter" in parts.columns:
+        month, months = (pl.col("quarter").cast(pl.Int8) - 1) * 3 + 1, 3
+    else:
+        month, months = pl.lit(1, pl.Int8), 12
+    if "year" in parts.columns:
+        year = pl.col("year").cast(pl.Int32)
+    else:
+        short = pl.col("yy").cast(pl.Int32)
+        year = pl.when(short >= _TWO_DIGIT_PIVOT).then(short + 1900).otherwise(short + 2000)
+    first = pl.date(year, month, 1)
+    return parts.select(first.dt.offset_by(f"{months - 1}mo").dt.month_end() if end else first).to_series()
+
+
+def _moment(
+    cells: pl.Series,
+    dtype: pl.Date | pl.Datetime | pl.Time,
+    written: Format,
+    row_one: int | pl.Series = 1,
+    *,
+    nulls: Collection[str] | None = None,
+) -> pl.Series:
+    """Parse *cells* as *dtype* by *written*, refusing a cell that is not its value written in one of its formats.
+
+    A cell must be what a format writes for its value: polars' ``%Y`` takes one to four digits (``01/08/71`` is the
+    year 71) and ``%m`` one or two, and a day that does not exist (``02/30/2026``), or a year no date of Python's is in
+    (0, or one past 9999, which polars reads with its sign: ``+10000``), is no date. A date's format with no
+    day writes a period, read as its first day by the pattern :func:`_period` gives it (``%YQ%q`` is ``2026Q1``,
+    ``%Ym%-m`` ``2011m9``). A two-digit year, ``%y``, is read as ``strptime`` reads it (``69`` to ``99`` the 1900s,
+    the rest the 2000s), a period's as a date's. A cell takes the first of the formats it is written in. A time in a
+    zone is read as an aware time in it, and written back in it. A row is numbered by *row_one* (:func:`_found`).
+
+    *nulls*, where given, are a text table's words for no value, *cells* its cells as written: one blank, or one of
+    them, holds none, as the engine blanks a date field's cells. The native core reads the formats it can
+    (:func:`_native_moments`), polars the rest, each cell alike.
+    """
+    formats = (written.strptime, *written.alternatives)
+    periods = [dtype == pl.Date and not _DAY.search(written_as) for written_as in formats]
+    read = _native_moments(cells, dtype, written, periods, nulls)
+    if read is None:
+        read = _polars_moments(cells if nulls is None else _blank(cells, nulls), dtype, written, periods)
+    values, wrong = read
+    if (found := _found(wrong, row_one)) is not None:
+        place, row = found
+        what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
+        msg = f"the {cells.name!r} cell {cells[place]!r} is not a {what} written {' or '.join(formats)}: row {row}"
+        raise ReadError(msg, row=row, label=cells.name)
+    return values.alias(cells.name)
+
+
+def _native_parts(written: Format, periods: Sequence[bool]) -> list[tuple[list[str], bool]] | None:
+    """Return *written*'s formats as the native core takes them, or ``None`` for a time in a zone, polars' to read.
+
+    Each is its literal text and directives in turn, and whether it writes a period. A format no period is written in
+    raises ``LayoutError`` (:func:`_period`), as polars' read of it does.
+    """
+    if written.time_zone is not None:
+        return None
+    formats = (written.strptime, *written.alternatives)
+    for written_as, period in zip(formats, periods, strict=True):
+        if period:
+            _period(written_as)
+    return [(re.split(r"(%-?.)", written_as), period) for written_as, period in zip(formats, periods, strict=True)]
+
+
+def _moment_kind(dtype: pl.DataType) -> str:
+    return "date" if dtype == pl.Date else "time" if dtype == pl.Time else "datetime"
+
+
+def _reads_natively(written: Format, dtype: pl.DataType) -> bool:
+    """Whether the native core reads a column of *dtype* by *written* (``rust/moments.rs``), whatever its cells."""
+    periods = [
+        dtype == pl.Date and not _DAY.search(written_as) for written_as in (written.strptime, *written.alternatives)
+    ]
+    parts = _native_parts(written, periods)
+    return parts is not None and _native.reads_moments(parts, _moment_kind(dtype))
+
+
+def _blank(cells: pl.Series, nulls: Collection[str]) -> pl.Series:
+    """Return a text table's *cells* with each one blank, or one of *nulls*, no value (the engine's ``_blanked``)."""
+    blanked = cells.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
+    return blanked.replace(list(dict.fromkeys(["", *nulls])), None)  # polars' replace takes no word twice
+
+
+def _native_moments(
+    cells: pl.Series,
+    dtype: pl.DataType,
+    written: Format,
+    periods: Sequence[bool],
+    nulls: Collection[str] | None = None,
+) -> tuple[pl.Series, pl.Series] | None:
+    """Return *cells* read as :func:`_polars_moments` reads them, by the native core, a thread a core past 50,000 cells.
+
+    ``None`` where polars must read them: a time in a zone, a directive the core does not read (``%j``, ``%e``,
+    ``%I``, ...), or a leap second, which the core leaves to polars.
+    """
+    if (parts := _native_parts(written, periods)) is None:
+        return None
+    # By place: Arrow's C schema names a column by a C string, which a repeated heading's NUL would end.
+    frame, kind = cells.alias("0").to_frame(), _moment_kind(dtype)
+    stream = _native.read_moments(frame, parts, kind, written.end, None if nulls is None else list(nulls))
+    if stream is None:
+        return None
+    read = pl.DataFrame(stream).rechunk()
+    return read["value"], read["wrong"]
+
+
+def _polars_moments(
+    cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written: Format, periods: Sequence[bool]
+) -> tuple[pl.Series, pl.Series]:
+    """Return *cells* read as :func:`_moment` reads them, in polars: the values, and whether each is one none reads."""
+    formats = (written.strptime, *written.alternatives)
+    parsed = [
+        _read_period(cells, written_as, end=written.end) if period else _strptime(cells, dtype, written_as)
+        for written_as, period in zip(formats, periods, strict=True)
+    ]
+    # A period's pattern matches only its exact text; any other cell must be what strftime writes for its value, and
+    # polars reads the year 0 and years past 9999 (+10000), which no date of Python's is in.
+    exact = [
+        values.is_not_null()
+        if period
+        else (
+            values.is_not_null()
+            & (dtype == pl.Time or values.dt.year().is_between(dt.MINYEAR, dt.MAXYEAR))
+            & (values.dt.strftime(written_as) == cells)
+        ).fill_null(value=False)
+        for values, written_as, period in zip(parsed, formats, periods, strict=True)
+    ]
+    wrong = cells.is_not_null() & ~pl.select(pl.any_horizontal(exact)).to_series()
+    taken = (pl.when(ok).then(values) for values, ok in zip(parsed, exact, strict=True))
+    return pl.select(pl.coalesce(taken)).to_series(), wrong
+
+
+def _check_ending(body: bytes, *, final_line_ending: bool) -> None:
+    """Refuse a body whose end is not the file's: one cut at a row boundary reads whole otherwise."""
+    if body.endswith((b"\n", b"\r")) != final_line_ending:
+        written = "always ends its last line" if final_line_ending else "never ends its last line"
+        msg = f"the body's end is not the file's, which {written} with a line ending: it was cut"
+        raise TruncatedFileError(msg)
+    # A body of CRLF lines that ends in a CR alone was cut between the two (a CR-ended body is one line ending each).
+    if body.endswith(b"\r") and b"\r\n" in body:
+        msg = "the body ends inside its last CRLF line ending, between the CR and the LF: it was cut"
+        raise TruncatedFileError(msg)
+
+
+#: The flags of a Python regex that polars' engine reads too, each as its inline flag.
+_INLINE_FLAGS: Final = {re.IGNORECASE: "i", re.MULTILINE: "m", re.DOTALL: "s", re.VERBOSE: "x"}
+
+
+def _polars_regex(pattern: re.Pattern[str], switch: str) -> str:
+    """Return *pattern* as polars' regex engine reads it, its flags inline, or raise ``LayoutError`` naming *switch*."""
+    flags = re.RegexFlag(pattern.flags & ~re.UNICODE)
+    if unread := flags & ~(re.IGNORECASE | re.MULTILINE | re.DOTALL | re.VERBOSE):
+        msg = f"the {switch} regex {pattern.pattern!r} has the flags {unread!r}, which polars' engine does not read"
+        raise LayoutError(msg)
+    inline = "".join(letter for flag, letter in _INLINE_FLAGS.items() if flags & flag)
+    written = f"(?{inline}){pattern.pattern}" if inline else pattern.pattern
+    try:
+        pl.Series([""], dtype=pl.String).str.extract_all(written)
+    except pl.exceptions.PolarsError as e:
+        msg = f"the {switch} regex {pattern.pattern!r} is none polars' engine reads: {e}"
+        raise LayoutError(msg) from e
+    return written

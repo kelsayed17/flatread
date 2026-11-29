@@ -24,7 +24,8 @@ from typing import Literal
 import msgspec
 import polars as pl
 
-from flatread.core import _DTYPES, _NUL, _UNIT, Column, File, _check_switch, _first, _none_dtype, _typed
+from flatread._columns import _DTYPES, _NUL, _UNIT, Column, _typed
+from flatread.core import File, _check_switch, _first, _none_dtype
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, UnknownLayoutError
 
 __all__ = ["LongFile"]

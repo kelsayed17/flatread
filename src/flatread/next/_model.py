@@ -21,12 +21,11 @@ from collections.abc import Collection, Mapping, Sequence
 
 import polars as pl
 
-from flatread.core import Column
+from flatread._columns import Column
 from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
     from flatread.next._stages import Layout
-    from flatread.pdf import PdfLine
 
 __all__ = [
     "Cells",
@@ -36,6 +35,7 @@ __all__ = [
     "Kind",
     "Lines",
     "Parser",
+    "PdfLine",
     "ReadContext",
     "Records",
     "Shaper",
@@ -44,6 +44,29 @@ __all__ = [
     "Table",
     "TableFinder",
 ]
+
+
+class PdfLine(typing.NamedTuple):
+    """One line of a page's text layer: its page, its top, and each of its characters with the x it starts at."""
+
+    #: The page's number, from 0.
+    page: int
+    #: The top of the line's tallest glyph, in points up from the page's foot.
+    top: float
+    #: Each character and the x its glyph starts at; a space the grouper inserts between words sits at the x of the
+    #: character before it.
+    chars: tuple[tuple[float, str], ...]
+
+    @property
+    def text(self) -> str:
+        """The line's characters, as the page draws them."""
+        return "".join(c for _, c in self.chars)
+
+    @property
+    def words(self) -> str:
+        """The line's words, each run of whitespace one space."""
+        return " ".join(self.text.split())
+
 
 #: A cell's kind in a :class:`Cells` grid: what its format stored, not what its text looks like.
 type Kind = typing.Literal["text", "number", "bool", "moment"]

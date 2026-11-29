@@ -15,7 +15,7 @@ from collections.abc import Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread.core import _NUL, Column, _check_ending, _decoded, _lines
+from flatread._columns import _NUL, Column, _check_ending, _decoded, _lines, _polars_regex
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -25,7 +25,6 @@ from flatread.errors import (
     UnknownLayoutError,
 )
 from flatread.next._model import Grid, Lines, ReadContext, Stream, Table
-from flatread.reports import _engine
 
 __all__ = ["Keyed", "Report", "Text"]
 
@@ -222,9 +221,9 @@ class Keyed:
     key_field: str | None = None
 
     def __post_init__(self) -> None:
-        _engine(self.cell, "cell")
+        _polars_regex(self.cell, "cell")
         if self.key_cell is not None:
-            _engine(self.key_cell, "key_cell")
+            _polars_regex(self.key_cell, "key_cell")
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* read long, a row per key, under the struct's labels."""
@@ -241,8 +240,8 @@ class Keyed:
         if table.kinds is not None:
             msg = "a keyed report reads text lines, not a sheet's cells"
             raise LayoutError(msg)
-        cells_found = _engine(self.cell, "cell")
-        keys_found = cells_found if self.key_cell is None else _engine(self.key_cell, "key_cell")
+        cells_found = _polars_regex(self.cell, "cell")
+        keys_found = cells_found if self.key_cell is None else _polars_regex(self.key_cell, "key_cell")
         # Each column by its label as written (cs.by_name): polars reads `*` and `^a$` as patterns.
         key_cells, first_cells = cs.by_name(key.label), cs.by_name(first.label)
         found = table.cells.with_columns(

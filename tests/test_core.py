@@ -4,7 +4,7 @@ from typing import Literal, NewType
 
 import pytest
 
-from flatread.core import _check_ending, _scalar_type
+from flatread._columns import _check_ending, _scalar_type
 from flatread.errors import ReadError
 
 _Code = NewType("_Code", str)

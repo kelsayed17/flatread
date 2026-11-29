@@ -22,7 +22,7 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread import _native
-from flatread.core import (
+from flatread._columns import (
     _BOOLEANS,
     _DTYPES,
     _MOMENTS,

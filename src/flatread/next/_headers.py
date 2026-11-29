@@ -14,7 +14,7 @@ from collections.abc import Callable, Collection, Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread.core import _NUL, Column, _second
+from flatread._columns import _NUL, Column, _second
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 from flatread.next._model import ReadContext, Table
 

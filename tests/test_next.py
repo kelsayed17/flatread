@@ -4343,21 +4343,21 @@ class TestAWorkbookOfParts:
         assert self._outcomes(body) == (expected, expected)
 
     def test_the_workbook_opens_once_keeping_one_sheet_s_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from flatread import sheets  # noqa: PLC0415 (the workbook's opener, which next's Sheet loads with)
+        from flatread import _excel  # noqa: PLC0415 (the workbook's opener, which next's Sheet loads with)
 
         opened, kept = [], []
-        opener, forget = sheets._workbook, sheets._BoundedXlsx.forget
+        opener, forget = _excel._workbook, _excel._BoundedXlsx.forget
 
         def counted(body: bytes) -> object:
             opened.append(book := opener(body))
             return book
 
-        def forgotten(book: sheets._BoundedXlsx) -> None:
+        def forgotten(book: _excel._BoundedXlsx) -> None:
             kept.append(sorted(book._kept))
             forget(book)
 
-        monkeypatch.setattr(sheets, "_workbook", counted)
-        monkeypatch.setattr(sheets._BoundedXlsx, "forget", forgotten)
+        monkeypatch.setattr(_excel, "_workbook", counted)
+        monkeypatch.setattr(_excel._BoundedXlsx, "forget", forgotten)
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2024, 2025, 2026)})
         assert [row.count for row in self._READER.rows(body)] == [2024, 2025, 2026]
         assert len(opened) == 1

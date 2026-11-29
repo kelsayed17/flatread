@@ -12,7 +12,8 @@ import msgspec
 import polars as pl  # noqa: TC002 (the hooks' annotations, read at runtime)
 import pytest
 
-from flatread.archives import StreamedZip, Transcoded, ZippedFile, _zip64_sizes, zip_names, zipped_member
+from flatread._zip import _zip64_sizes
+from flatread.archives import StreamedZip, Transcoded, ZippedFile, zip_names, zipped_member
 from flatread.core import Carried, Reshaped
 from flatread.delimited import CsvFile, CsvText, HeadersCsv, NamedCsv, SectionedCsv
 from flatread.errors import LayoutError, RaggedRowError, ReadError

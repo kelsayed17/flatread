@@ -15,7 +15,7 @@ import polars as pl
 import pytest
 from xlrd import compdoc
 
-from flatread import sheets
+from flatread import _excel
 from flatread.archives import ZippedFile, ZippedOrBare
 from flatread.core import Column  # noqa: TC001 (a hook's annotations, read at runtime)
 from flatread.errors import ReadError
@@ -611,9 +611,9 @@ def test_only_a_sheet_loaded_is_bounded(far: str, monkeypatch: pytest.MonkeyPatc
     body = _beside_a_far_sheet(far)
     assert sheet_grid(body, "S")["0"][0] == "x"
     spans: list[str] = []
-    span = sheets._xlsx_span
+    span = _excel._xlsx_span
     monkeypatch.setattr(
-        sheets, "_xlsx_span", lambda archive, name, text: spans.append(name) or span(archive, name, text)
+        _excel, "_xlsx_span", lambda archive, name, text: spans.append(name) or span(archive, name, text)
     )
     with pytest.raises(ReadError, match="spans 1000000 rows by 10 columns"):
         sheet_grid(body, far)
@@ -623,17 +623,17 @@ def test_only_a_sheet_loaded_is_bounded(far: str, monkeypatch: pytest.MonkeyPatc
 def test_a_sheet_loaded_by_its_index_bounds_every_sheet(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _loads(monkeypatch)
     with pytest.raises(ReadError, match="spans 1000000 rows by 10 columns"):
-        sheets._workbook(_beside_a_far_sheet("Far")).load_sheet(0)
+        _excel._workbook(_beside_a_far_sheet("Far")).load_sheet(0)
     assert calls == []
 
 
 def test_a_sheet_loaded_again_is_bounded_once(monkeypatch: pytest.MonkeyPatch) -> None:
     spans: list[str] = []
-    span = sheets._xlsx_span
+    span = _excel._xlsx_span
     monkeypatch.setattr(
-        sheets, "_xlsx_span", lambda archive, name, text: spans.append(name) or span(archive, name, text)
+        _excel, "_xlsx_span", lambda archive, name, text: spans.append(name) or span(archive, name, text)
     )
-    reader = sheets._workbook(_beside_a_far_sheet("Far"))
+    reader = _excel._workbook(_beside_a_far_sheet("Far"))
     for _ in range(2):
         reader.load_sheet("S", header_row=None)
     assert spans == ["xl/worksheets/sheet1.xml"]
@@ -733,7 +733,7 @@ def test_the_one_load_names_a_word_for_none_in_a_number_field(row: type[msgspec.
 def test_a_sheet_part_is_scanned_in_chunks_no_tag_spans(
     sheet: str, span: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sheets, "_CHUNK", 16)
+    monkeypatch.setattr(_excel, "_CHUNK", 16)
     if span is None:
         assert sheet_grid(_parts(sheet))["0"][0] == "x"
         return

@@ -3122,7 +3122,7 @@ class TestAZippedFile:
             _Paired(_Record, root="Table", record="Row").frame(body)
 
     def test_a_member_past_the_inflate_cap_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("flatread.archives._INFLATED_MAX", len(_CSV) - 1)
+        monkeypatch.setattr("flatread._zip._INFLATED_MAX", len(_CSV) - 1)
         with pytest.raises(ReadError, match=r"^the zip's 'table\.csv' inflates to \d+ bytes, over \d+$"):
             _ZippedCsv(_Row).rows(_zip(**{"table.csv": _CSV}))
 

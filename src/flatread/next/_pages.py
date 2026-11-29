@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 import msgspec
 import polars as pl
 
-from flatread.core import Column
+from flatread._columns import Column
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import Link
 from flatread.next._headers import _label
@@ -59,7 +59,7 @@ def _links(row: type | None) -> frozenset[str]:
 
 def _value(cell: Element, column: Column, read: ReadContext) -> str:
     """Return the text *column* reads from *cell*: its link's ``href``, its text, or its one text run."""
-    from flatread.pages import _runs, cell_text, href  # noqa: PLC0415 (the html extra loads only when a page is read)
+    from flatread._html import _runs, cell_text, href  # noqa: PLC0415 (the html extra loads only when a page is read)
 
     if column.field in _links(read.row):
         return href(cell)
@@ -120,7 +120,7 @@ class Html:
 
     def rows(self, table: Element) -> HtmlRows:
         """Return *table* as its header's cells and its rows' cells: its first row the header, the rest its rows."""
-        from flatread.pages import table_cells, table_header  # noqa: PLC0415 (the html extra)
+        from flatread._html import table_cells, table_header  # noqa: PLC0415 (the html extra)
 
         if (header := table_header(table)) is None:
             msg = "the table has no row"
@@ -133,7 +133,7 @@ class Html:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the table's cells, each read by its field, under its header's cells."""
-        from flatread.pages import _unclosed, parse_html  # noqa: PLC0415 (the html extra)
+        from flatread._html import _unclosed, parse_html  # noqa: PLC0415 (the html extra)
 
         body = stream.read()
         if (doc := parse_html(body)) is None:
@@ -161,7 +161,7 @@ class Html:
         self, header: Sequence[str], found: Sequence[Sequence[Element]], numbers: Sequence[int], read: ReadContext
     ) -> tuple[list[str], list[list[str]]]:
         """Return each column's header cell and its cells' text, each read by the field its header cell names."""
-        from flatread.pages import _one_run, cell_text  # noqa: PLC0415 (the html extra)
+        from flatread._html import _one_run, cell_text  # noqa: PLC0415 (the html extra)
 
         fields: dict[str, list[Column]] = {}
         for column in read.columns.values():
@@ -239,7 +239,7 @@ class HtmlRecords:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return each record's fields' text, under the struct's labels, every row a record."""
-        from flatread.pages import parse_html  # noqa: PLC0415 (the html extra)
+        from flatread._html import parse_html  # noqa: PLC0415 (the html extra)
 
         if (doc := parse_html(stream.read())) is None:
             msg = "the body is empty"
@@ -282,7 +282,7 @@ class HtmlRecords:
         """
         from lxml.etree import iterwalk  # noqa: PLC0415 (the html extra)
 
-        from flatread.pages import _check_heads, cell_text  # noqa: PLC0415
+        from flatread._html import _check_heads, cell_text  # noqa: PLC0415
 
         if self.heading is None:
             return [{} for _ in found]

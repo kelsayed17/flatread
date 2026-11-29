@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 import polars as pl
 
-from flatread.core import Column
+from flatread._columns import Column
 from flatread.errors import ReadError
 from flatread.next._model import Cells, ReadContext, Stream, TableFinder
 from flatread.next._stages import records_of
@@ -24,7 +24,7 @@ __all__ = ["Xml", "XmlRecords"]
 
 def _grid(cells: list[list[str | None]], read: ReadContext, root: str, record: str) -> Cells:
     """Return the records' *cells* under the struct's labels, or raise ``ReadError`` for none unless *read* takes it."""
-    from flatread.markup import _no_records  # noqa: PLC0415 (the xml extra loads only when XML is read)
+    from flatread._xml import _no_records  # noqa: PLC0415 (the xml extra loads only when XML is read)
 
     if not cells and not read.empty:
         raise ReadError(_no_records(root, record))
@@ -51,13 +51,13 @@ class Xml:
         self._tags()
 
     def _tags(self) -> tuple[str, str]:
-        from flatread.markup import _qualified  # noqa: PLC0415 (the xml extra)
+        from flatread._xml import _qualified  # noqa: PLC0415 (the xml extra)
 
         return _qualified(self.root, self.namespaces), _qualified(self.record, self.namespaces)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return each record's leaves' text, under the struct's labels, every row a record."""
-        from flatread.markup import _document, _leaf_records  # noqa: PLC0415 (the xml extra)
+        from flatread._xml import _document, _leaf_records  # noqa: PLC0415 (the xml extra)
 
         root, record = self._tags()
         labels = [column.label for column in read.columns.values()]
@@ -93,20 +93,20 @@ class XmlRecords:
 
     def _root(self) -> str:
         """Return the root's tag: its name qualified by a mapping *namespaces*, or by none for a callable."""
-        from flatread.markup import _qualified  # noqa: PLC0415 (the xml extra)
+        from flatread._xml import _qualified  # noqa: PLC0415 (the xml extra)
 
         return _qualified(self.root, self.namespaces if isinstance(self.namespaces, Mapping) else {})
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
         """Raise ``LayoutError`` unless the record path and each of *columns*' labels is an XPath."""
-        from flatread.markup import _paths  # noqa: PLC0415 (the xml extra)
+        from flatread._xml import _paths  # noqa: PLC0415 (the xml extra)
 
         del table
         _paths(self.record, [column.label for column in columns], {})  # a prefix binds as each body is read
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return each record's fields' text, under the struct's labels, every row a record."""
-        from flatread.markup import _document, _nested_records, _paths  # noqa: PLC0415 (the xml extra)
+        from flatread._xml import _document, _nested_records, _paths  # noqa: PLC0415 (the xml extra)
 
         tag = self._root()
         root = _document(stream.read(), tag)
