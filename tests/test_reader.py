@@ -2914,12 +2914,10 @@ class TestHtml:
 
             @typing.override
             def rows(self, table: Element) -> fx.HtmlRows:
-                from flatread._html import cell_text, table_cells  # noqa: PLC0415 (the helpers a format reads with)
-
                 (caption,) = table.css("caption")
                 header = ["Asset Name", "Rate"]
-                found, numbers = table_cells(table, header)
-                return fx.HtmlRows(header, found, numbers, stated={"day": cell_text(caption)})
+                found, numbers = fx.table_cells(table, header)
+                return fx.HtmlRows(header, found, numbers, stated={"day": fx.cell_text(caption)})
 
             @typing.override
             def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
@@ -3052,13 +3050,11 @@ class TestHtmlRecords:
         assert reader.rows(body) == [Month("July", None), Month("May", "/m.PDF")]
 
     def test_a_format_leaves_records_out_and_reads_its_own_way(self) -> None:
-        from flatread._html import cell_text  # noqa: PLC0415 (the helper a format reads with)
-
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class NoMay(fr.HtmlRecords):
             @typing.override
             def is_record(self, element: Element) -> bool:
-                return cell_text(element) != "May"
+                return fx.cell_text(element) != "May"
 
             @typing.override
             def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
@@ -4450,6 +4446,35 @@ class TestAWrappedFinder:
             Filer, fr.Sheet(), table=fr.Given({"table": "T"}, table=fr.Beside(table=fr.Found(key="cik")))
         )
         assert beside.rows(workbook({"S": [["Title"], ["Cik", "N"], ["1", 2]]})) == [Filer("T", "1", 2)]
+
+    def test_a_finder_of_one_s_own_over_a_header_read_by_name_declares_its_rule_and_reads(self) -> None:
+        class Counted(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name", ("Title",))]  # an alternative only a header read by name takes
+            count: Annotated[int, Label("Count")]
+
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class Commented:
+            """A finder of one's own: the table below a file's ``#`` lines, its header read by name."""
+
+            inner: fr.Header = dataclasses.field(default_factory=lambda: fr.Header(header=fr.Named()))
+            stated: typing.ClassVar[frozenset[str]] = frozenset()
+            vouches: typing.ClassVar[bool] = False
+
+            def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+                comments = next((at for at, raw in enumerate(grid.raw) if not raw.startswith("#")), grid.height)
+                return self.inner.find(grid.slice(comments), read)
+
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class Declared(Commented):
+            @property
+            def header(self) -> fx.HeaderRule | None:
+                """The rule its header is read by: the reader checks it, and reads its ``by_name``."""
+                return self.inner.header
+
+        body = b"# a note\nCount,Title\n1,a\n"
+        assert fr.Reader(Counted, fr.Csv(), table=Declared()).rows(body) == [Counted("a", 1)]
+        with pytest.raises(LayoutError, match=r"^the fields \['name'\] name Label alternatives, which only a header"):
+            fr.Reader(Counted, fr.Csv(), table=Commented())  # it reads by name, but does not say so
 
     def test_its_finder_s_rule_takes_no_shape(self) -> None:
         for finder in self._wrapped(fr.Header(header=fr.Headers())):

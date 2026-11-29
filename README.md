@@ -174,9 +174,11 @@ A stage the built-in ones lack is a class implementing one protocol of `flatread
 a stream), `Parser` (a format: reads it into a grid of `Lines` or `Cells`), `TableFinder` (finds its `Table`),
 `HeaderRule` (names its columns), `Shaper` (reshapes it), `Cleaner` (cleans a column's text) or `Records` (a PDF's
 records out of its lines, each a `PdfLine`). Each but a cleaner is handed the read's `ReadContext`, where it notes what
-the stages after it need; a header rule, a shaper and a cleaner are handed the struct's fields as `Column` values. A
-stage built on another reader reads it through `frame_and_context(reader, body)`, the frame beside the read's context.
-A cleaner is the smallest:
+the stages after it need; a header rule, a shaper and a cleaner are handed the struct's fields as `Column` values.
+Each protocol's docstring names the members beside its methods that the reader reads off a stage of it (a finder's
+`header` rule, a format's `exact`). A stage built on another reader reads it through `frame_and_context(reader, body)`,
+the frame beside the read's context, and an `Html` subclass lays a table out by `table_header`, `table_cells` and
+`cell_text`, which load the HTML parser on their first use. A cleaner is the smallest:
 
 ```python
 import polars as pl

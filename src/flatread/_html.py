@@ -168,7 +168,8 @@ def table_cells(table: Element, columns: list[str]) -> tuple[list[list[Element]]
 
     * a row with more or fewer cells than *columns* raises :class:`~flatread.errors.RaggedRowError`, naming the row:
       the extra cells have no column to land under, and a short row's cells cannot be placed;
-    * a table that holds another table raises :class:`~flatread.errors.ReadError` (:func:`rows`).
+    * a table that holds another table raises :class:`~flatread.errors.UnknownLayoutError`, naming its header: the
+      inner table's rows would read as the outer one's.
     """
     read: list[list[Element]] = []
     for tr in rows(table)[1:]:

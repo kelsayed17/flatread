@@ -170,6 +170,14 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Preamble`, `Trailer`, `Noted`, `Titled`, `Cut` and `Found` take `strip`**, as `Header` does: each header cell is
   read stripped of its whitespace, where only `Header` took it (`Preamble(strip=True)` was a `TypeError`).
   `Preamble` matches its label against the stripped first cell, and `Found` strips a cell before `heading` folds it.
+- **The extension surface is declared.** Each protocol's docstring names the members beside its methods that the
+  reader reads off a stage: a `TableFinder`'s `header`, `by_name`, `spills` and `check`; a `Parser`'s `exact`,
+  `moments`, `text_numbers`, `decodes`, `links` and `check`, and `every`, `stated` and `each`, as a `Source`'s; a
+  `HeaderRule`'s `by_name` and `heading`; a `Shaper`'s `check`. A finder of one's own over `Header(header=Named())`
+  that declares its `header` reads a `Label`'s alternatives, as the docstring says. `flatread.extend` exports
+  `table_header`, `table_cells` and `cell_text`, the helpers an `Html` subclass lays a table out by, each loading the
+  HTML parser on its first use, and `Root`, the root an `XmlRecords`' namespaces callable is handed, where each was
+  private to `flatread._html` or `flatread._markup`.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

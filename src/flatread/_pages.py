@@ -4,8 +4,8 @@ Both formats know their fields, as an HTML cell is read its field's way: as its 
 :class:`~flatread.fields.Link` field, and as one text run for a field that is no text (a number, a date or time, a
 boolean), so that markup splitting a cell (``5.3<sup>1</sup>``, ``1<br>25``) raises rather than reading ``5.31``.
 Several fields may read one cell, each its own way (a link's text and its ``href``). A format reads a page its own way
-by subclassing: :meth:`Html.tables`, :meth:`Html.rows` and either format's ``value``. The page is parsed as
-:mod:`flatread._html` parses it, with its helpers (``parse_html``, ``table_header``, ``table_cells``, ``cell_text``).
+by subclassing: :meth:`Html.tables`, :meth:`Html.rows` and either format's ``value``, with the helpers that
+:mod:`flatread.extend` exports (``table_header``, ``table_cells``, ``cell_text``), as :meth:`Html.rows` reads a table.
 """
 
 import dataclasses
@@ -112,6 +112,8 @@ class Html:
     A format reads a page its own way by subclassing: :meth:`tables` picks the page's tables, :meth:`rows` lays out a
     table of another shape (a title row above its header, a spanning cell carried down), and :meth:`value` reads a
     field's cell (a suffix dropped); a ``ValueError`` it raises is a ``ReadError`` naming the cell and its row.
+    :mod:`flatread.extend` exports the helpers :meth:`rows` lays a table out by: ``table_header``, ``table_cells`` and
+    ``cell_text``.
     """
 
     #: A page is read in the charset it declares: its reader takes no ``Transcoded`` source.
