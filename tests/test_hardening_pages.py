@@ -550,7 +550,7 @@ class TestATablesRows:
             b"<tr><td>1</td><td><table><tr><td>2</td><td>3</td></tr></table></td></tr></table>"
         )
         with pytest.raises(ReadError, match=r"^the table under header \['A', 'B'\] holds another table$"):
-            fr.Reader(self.Pair, fr.Html(table="table.outer")).rows(body)
+            fr.Reader(self.Pair, fr.Html(selector="table.outer")).rows(body)
 
 
 class _Holding(msgspec.Struct, frozen=True, gc=False):

@@ -241,7 +241,7 @@ _ANY: dict[str, Callable[[bytes], object]] = {
         _Keyed,
         fr.Text(splitlines=True),
         table=fr.Report(line=re.compile(r"(?P<name>\S+) +(?P<count>.*)"), framing=[re.compile(r"NAME +(?P<year>.*)")]),
-        shape=fr.Keyed(key_field="year"),
+        shape=fr.Keyed(key="year"),
     ).rows,
     "Xml": fr.Reader(_Record, fr.Xml(root="t", record="r")).rows,
     "Html": fr.Reader(_Record, fr.Html()).rows,

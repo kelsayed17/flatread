@@ -5,6 +5,7 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import io
+import operator
 import re
 import types
 import typing
@@ -958,10 +959,12 @@ class Sdmx:
     its annotations in the struct's order (a struct of none, no annotation), and its key is unique within its data set.
     A field's attribute is its label as *names* writes it (upper-cased by default: ``series_name`` is
     ``SERIES_NAME``). *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element
-    names, *prefixes* the format's own beside SDMX-ML 1.0's. The message is read a series at a time, each cleared once
-    read, so a zip's member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each
-    data set after the last, a series holding only its annotations and observations, nothing else between them, and
-    the data set read holding a series. A prefix none binds, *rows* of neither kind, or a key read from an annotation
+    names, and *namespaces* binds the format's own prefixes beside SDMX-ML 1.0's. The data set read is the
+    *data_set_element* whose *id_attribute* (``id``) is *data_set*, and a series is each element in it of the local
+    name *series* (``Series``), in whatever namespace. The message is read a series at a time, each cleared once read,
+    so a zip's member streams through (``source=Zip(...)``). Every part of the message is checked: its root, each data
+    set after the last, a series holding only its annotations and observations, nothing else between them, and the
+    data set read holding a series. A prefix none binds, *rows* of neither kind, or a key read from an annotation
     raises ``LayoutError`` when built.
     """
 
@@ -972,10 +975,10 @@ class Sdmx:
     data_set_element: str
     observation: str
     annotations: str
-    prefixes: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    namespaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
     names: Callable[[str], str] = str.upper
     series: str = "Series"
-    data_set_id: str = "id"
+    id_attribute: str = "id"
     rows: typing.Literal["observations", "series"] = "observations"
 
     def __post_init__(self) -> None:
@@ -996,7 +999,7 @@ class Sdmx:
     def _namespaces(self) -> dict[str, str]:
         from flatread._sdmx import _NAMESPACES  # noqa: PLC0415 (the xml extra loads only when SDMX is read)
 
-        return {**_NAMESPACES["1.0"], **self.prefixes}
+        return {**_NAMESPACES["1.0"], **self.namespaces}
 
     def _tag(self, name: str) -> str:
         prefix, _, local = name.partition(":")
@@ -1111,7 +1114,7 @@ class Sdmx:
                 if element.tag == data_set:
                     if event == "start":
                         _between_sets(element, data_set, name, first=not sets)
-                        sets.append(element.get(self.data_set_id, ""))
+                        sets.append(element.get(self.id_attribute, ""))
                     else:
                         _only_series(element, self.series, sets[-1], name)
                         if last is not None and (parent := last.getparent()) is not None:
@@ -2275,7 +2278,7 @@ class Long:
     """
 
     keys: re.Pattern[str] = dataclasses.field(kw_only=False)
-    key: Callable[[re.Match[str]], str | None] = lambda match: match[0]
+    key: Callable[[re.Match[str]], str | None] = operator.itemgetter(0)
     key_count: int = 1
     empty_cells: typing.Literal["keep", "drop"] = "keep"
     spacers: bool = False

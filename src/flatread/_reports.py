@@ -216,7 +216,7 @@ def _run_at(kinds: Sequence[re.Pattern[str]], lines: Sequence[str]) -> int | Non
 class Keyed:
     """A report read long, a row per key: a row's last cells, a run per key, the keys its header line names.
 
-    The struct's leading fields are the record's, then the key (*key_field*, by default the second to last field),
+    The struct's leading fields are the record's, then the key (*key*, by default the second to last field),
     then the values; a ``Numbered`` field, which no cell holds, is none of them. A framing line states the keys in a
     group named for the key field, for the rows below; a row's group named for the first value field holds every
     value, a run of one cell per value field for each key. *cell*
@@ -224,12 +224,12 @@ class Keyed:
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
     header's order. polars' regex engine finds the cells, so each pattern is one it reads (no look-around), its flags
     among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``; another raises ``LayoutError`` when built, as does
-    a *key_field* that is no field the cells hold, or the last of them, when the reader is built.
+    a *key* that is no field the cells hold, or the last of them, when the reader is built.
     """
 
     cell: re.Pattern[str] = re.compile(r"\S+")
     key_cell: re.Pattern[str] | None = None
-    key_field: str | None = None
+    key: str | None = None
 
     def __post_init__(self) -> None:
         _check_settings(self)  # its patterns, before polars reads them
@@ -241,10 +241,10 @@ class Keyed:
         """Raise ``LayoutError`` for a key field that is none of *columns*, or one with no value field after it."""
         del table
         fields = [column.field for column in columns]
-        if self.key_field is not None and self.key_field not in fields:
-            msg = f"the key field {self.key_field!r} is no field of the row read from its cells"
+        if self.key is not None and self.key not in fields:
+            msg = f"the key field {self.key!r} is no field of the row read from its cells"
             raise LayoutError(msg)
-        at = fields.index(self.key_field) if self.key_field is not None else len(fields) - 2
+        at = fields.index(self.key) if self.key is not None else len(fields) - 2
         if at < 0 or at > len(fields) - 2:
             msg = "a keyed report's row has a key field and a value field after it"
             raise LayoutError(msg)
@@ -253,7 +253,7 @@ class Keyed:
         """Return *table* read long, a row per key, under the struct's labels."""
         del read
         fields = [column.field for column in columns]
-        at = fields.index(self.key_field) if self.key_field is not None else len(fields) - 2
+        at = fields.index(self.key) if self.key is not None else len(fields) - 2
         key, first, *rest = columns[at:]
         if table.kinds is not None:
             msg = "a keyed report reads text lines, not a sheet's cells"

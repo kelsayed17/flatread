@@ -39,7 +39,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option, `Long(repeats=True)` |
 | `FixedWidthFile` | `Fixed()` and `Span` fields; a file laid out for print, `Text()` under `Report(...)` |
 | `TextFile`, `ReportFile`, `KeyedReport` | `Text()`, `Text()` under `Report(...)`, `shape=Keyed(...)` |
-| `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(table=...)`; `HtmlRecords(record=...)` |
+| `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
@@ -76,7 +76,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   `multiple_of`, `min_length`, `max_length` and `pattern`, a pattern in polars' (Rust) regex dialect, not Python's. A
   key that documents a field (`title`, `description`, `examples`, `extra_json_schema`, `extra`) is taken.
 - A stage its struct or its format cannot read, which was refused at the first read: `Long(beside=...)` naming no
-  record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key_field=...)` naming no field or the
+  record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key=...)` naming no field or the
   last, `Found(key=...)` or `Found(section_field=...)` naming no field, `Headerless(fields=...)` naming one, a `Report`
   group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
   of one's own checks so by defining `check_layout(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
@@ -88,7 +88,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 
 A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
-values, `Xml`'s and `XmlRecords`' namespaces, `Sdmx`'s prefixes), shown as `mappingproxy({...})`. A stage whose
+values, `Xml`'s, `XmlRecords`' and `Sdmx`'s namespaces), shown as `mappingproxy({...})`. A stage whose
 settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])` and the like were not.
 
 **Reads that went wrong silently, and errors that named the wrong place, read right.** A review of 1.0 found each
@@ -139,6 +139,13 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   ends="undated")`, `Headers([...])` is `Headers(lacking=[...])`, `Zip(member, True)` is `Zip(member, bare=True)`
   and `Derived(inner, shape)` is `Derived(inner=..., shape=...)`, where fifteen stages took every setting by place
   and their peers none.
+- **`Html(table=...)` is `Html(selector=...)`**: `table` is a table finder everywhere else.
+- **`Sdmx(prefixes=...)` is `Sdmx(namespaces=...)`**, as `Xml`'s and `XmlRecords`' are, and `Sdmx(data_set_id=...)`
+  is `Sdmx(id_attribute=...)`, the data set element's attribute that holds its id. `Sdmx`'s docstring says what it
+  and `series` are.
+- **`Keyed(key_field=...)` is `Keyed(key=...)`**, as `Found(key=...)` names its field.
+- **`Long(key=...)`'s default is `operator.itemgetter(0)`**, the match's whole text, as before: a `Long`'s `repr()`
+  and `help(fr.Long)` show it, where they showed a lambda's address.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

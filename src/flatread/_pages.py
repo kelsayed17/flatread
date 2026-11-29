@@ -99,7 +99,7 @@ def _read_cell(  # noqa: PLR0913 (the cell, and where it stands)
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Html:
-    """A page's one table, the one *table* (a CSS selector) finds: its first row the header, a row a record.
+    """A page's one table, the one the CSS *selector* finds: its first row the header, a row a record.
 
     The grid is the table's header over its rows, each cell read by the field its header cell names (by its label or
     one of its alternatives): a label the header writes as often as fields read it is theirs by place, and one it
@@ -118,7 +118,7 @@ class Html:
     decodes: typing.ClassVar[bool] = True
     #: A ``Link`` field's cell is its link's ``href``, which only a page's format reads.
     links: typing.ClassVar[bool] = True
-    table: str = "table"
+    selector: str = "table"
     unread_cells: typing.Literal["text", "value"] = "text"
 
     def __post_init__(self) -> None:
@@ -127,8 +127,8 @@ class Html:
             raise LayoutError(msg)
 
     def tables(self, doc: Element) -> list[Element]:
-        """Return the page's tables for this file: every one *table* finds."""
-        return list(doc.css(self.table))
+        """Return the page's tables for this file: every one *selector* finds."""
+        return list(doc.css(self.selector))
 
     def rows(self, table: Element) -> HtmlRows:
         """Return *table* as its header's cells and its rows' cells: its first row the header, the rest its rows."""

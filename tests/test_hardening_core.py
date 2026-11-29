@@ -114,7 +114,7 @@ _SDMX = fr.Sdmx(
     data_set_element="x:DataSet",
     observation="x:Obs",
     annotations="x:Annotations",
-    prefixes={"x": "urn:x"},
+    namespaces={"x": "urn:x"},
 )
 
 
@@ -188,7 +188,7 @@ def test_a_reader_declared_wrong_raises_as_one_from_a_zip_s_member_and_its_parts
     """A LayoutError raised reading a part passes the handlers that name a member: it is no fault of the body."""
     body = _zip(("x.xlsx", workbook({"S": [["name", "year", "count"], ["a", "2026", 1]]})))
     for source in (fr.Zip(re.compile(r"x\.xlsx")), fr.Zip(re.compile(r"x\.xlsx"), every=True)):
-        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key_field="year"), source=source)
+        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key="year"), source=source)
         with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
             reader.rows(body)
 
@@ -1198,7 +1198,7 @@ _KEYED = fr.Reader(
     _KeyedCount,
     fr.Text(splitlines=True),
     table=fr.Report(line=re.compile(r"(?P<name>[a-z]+) +(?P<count>.*)"), framing=[re.compile(r"YEARS *(?P<year>.*)")]),
-    shape=fr.Keyed(key_field="year"),
+    shape=fr.Keyed(key="year"),
 )
 
 
@@ -1444,11 +1444,11 @@ _REPORTED = fr.Report(line=re.compile(r"(?P<name>\S+) (?P<value>.*)"), framing=[
             "the key fields ['day', 'key'] are named by no group of '[A-Z]', and no heading repeats",
         ),
         (
-            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key_field="nope")),
+            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key="nope")),
             "the key field 'nope' is no field of the row read from its cells",
         ),
         (
-            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key_field="value")),
+            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key="value")),
             "a keyed report's row has a key field and a value field after it",
         ),
         (
@@ -1602,9 +1602,9 @@ def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
         (fr.Given, "values"),
         (lambda given: fr.Xml(root="x:r", record="e", namespaces=given), "namespaces"),
         (lambda given: fr.XmlRecords(root="x:r", record="e", namespaces=given), "namespaces"),
-        (lambda given: dataclasses.replace(_SDMX, prefixes=given), "prefixes"),
+        (lambda given: dataclasses.replace(_SDMX, namespaces=given), "namespaces"),
     ],
-    ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's prefixes"],
+    ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's namespaces"],
 )
 def test_a_stage_holds_a_read_only_copy_of_a_mapping_it_is_built_with(
     build: Callable[[dict[str, str]], object], setting: str

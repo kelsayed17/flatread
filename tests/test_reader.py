@@ -488,7 +488,7 @@ _SDMX_FORMAT = fr.Sdmx(
     data_set_element="x:DataSet",
     observation="x:Obs",
     annotations="x:Annotations",
-    prefixes={"x": "urn:x"},
+    namespaces={"x": "urn:x"},
 )
 _OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
 _SDMX = fr.Reader(_Observation, _SDMX_FORMAT, shape=_OBSERVATIONS)
@@ -2553,7 +2553,7 @@ class TestReport:
                 line=re.compile(r"(?P<holder>[A-Z][a-z]+) +(?P<value>[-0-9. ]+?) *"),
                 framing=[re.compile(r"HOLDER +(?P<month>\S.*?) *")],
             ),
-            shape=fr.Keyed(key_field="month"),
+            shape=fr.Keyed(key="month"),
             null_values=["-"],
         )
         assert reader.rows(_HELD) == [
@@ -2600,13 +2600,13 @@ class TestReport:
 
         report = fr.Report(line=re.compile(r"(?P<name>[a-z]+)\s+(?P<value>.*)"))
         for keyed, words in [
-            (fr.Keyed(key_field="nope"), "no field of the row"),
-            (fr.Keyed(key_field="value"), "a value field after it"),
+            (fr.Keyed(key="nope"), "no field of the row"),
+            (fr.Keyed(key="value"), "a value field after it"),
         ]:
             with pytest.raises(LayoutError, match=words):  # when the reader is built
                 fr.Reader(Row, fr.Text(), table=report, shape=keyed)
         with pytest.raises(LayoutError, match="reads text lines, not a sheet's cells"):  # as it reads the sheet
-            fr.Reader(Row, fr.Sheet(sheet="S"), shape=fr.Keyed(key_field="name")).rows(
+            fr.Reader(Row, fr.Sheet(sheet="S"), shape=fr.Keyed(key="name")).rows(
                 workbook({"S": [["name", "value"], ["a", "1"]]})
             )
 
@@ -2794,7 +2794,7 @@ class TestHtml:
 
     def test_a_format_narrows_its_selector(self) -> None:
         body = html.page(html.ROW, tables=2).replace(b"<table>", b'<table class="etf">', 1)
-        assert len(fr.Reader(html.Holding, fr.Html(table="table.etf")).rows(body)) == 1
+        assert len(fr.Reader(html.Holding, fr.Html(selector="table.etf")).rows(body)) == 1
 
     def test_a_reader_that_takes_no_rows_reads_no_table_as_none(self) -> None:
         reader = fr.Reader(html.Holding, fr.Html(), empty=True)
@@ -5904,7 +5904,7 @@ class TestAnSdmxDataSetsSeries:
             data_set_element="frb:DataSet",
             observation="frb:Obs",
             annotations="frb:Annotations",
-            prefixes={"frb": self._FRB},
+            namespaces={"frb": self._FRB},
             rows="series",
         )
         reader = fr.Reader(self.Release, format, source=fr.Zip(re.compile(r"[^/]*_data\.xml")))

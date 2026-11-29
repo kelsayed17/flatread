@@ -445,11 +445,11 @@ A clean `File / Format / Size` table: header row, one row (page lines 1079-1098)
   </table>
 ```
 
-### `Html(table=...)`
+### `Html(selector=...)`
 
-[`html_file-table.html`](html_file-table.html), an excerpt of a file Farside Investors publishes. Read by `Reader(Row, fr.Html(table="table.etf"))` ([`Html`](../../src/flatread/_pages.py)).
+[`html_file-table.html`](html_file-table.html), an excerpt of a file Farside Investors publishes. Read by `Reader(Row, fr.Html(selector="table.etf"))` ([`Html`](../../src/flatread/_pages.py)).
 
-The page's `table.etf` (three header rows, a day's row) among other tables (`table.tfooter`): `table` is the CSS selector of the one table read, and a page holding another count of them raises. `Html` takes the table's first row for its header, so the ticker and fee rows under it read as rows: a format of one's own lays out such a table, subclassing `Html` and its `rows`.
+The page's `table.etf` (three header rows, a day's row) among other tables (`table.tfooter`): `selector` is the CSS selector of the one table read, and a page holding another count of them raises. `Html` takes the table's first row for its header, so the ticker and fee rows under it read as rows: a format of one's own lays out such a table, subclassing `Html` and its `rows`.
 
 ```
 <table class="etf">
@@ -1452,7 +1452,7 @@ cntry_code,cntry_name,market_value_residence_2003,market_value_nationality_2003,
 
 ### `Keyed`
 
-[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key_field="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
+[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
 
 TIC table 5: titles, a `Country` header naming 13 months (the keys), each row a country then a run of 13 TAB-separated values, read a row per month; notes below. The header line is framing whose group, named for the key field, states the keys, and a row's group named for the value field holds its run of values.
 
