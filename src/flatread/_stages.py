@@ -26,6 +26,7 @@ from flatread._columns import (
     _count,
     _decoded,
     _lines,
+    _polars_regex,
     _stacked,
 )
 from flatread._headers import _LACKED, _laid_out
@@ -42,11 +43,22 @@ from flatread._model import (
     Stream,
     Table,
     TableFinder,
+    _check_settings,
     _check_stage,
     _freeze,
 )
 from flatread._reader import Reader
-from flatread._zip import _INFLATED_MAX, _LOCAL_SIGNATURE, _UNZIP_ERRORS, _files, _Inflating, _Streamed, _unzipped
+from flatread._zip import (
+    _INFLATED_MAX,
+    _LOCAL_SIGNATURE,
+    _UNZIP_ERRORS,
+    _files,
+    _Inflating,
+    _is,
+    _shown,
+    _Streamed,
+    _unzipped,
+)
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -152,7 +164,10 @@ _MOMENT_TEXT = r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$"
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Zip:
-    """The body is a zip; the file is its one member whose whole name fullmatches *member*, read as it inflates.
+    r"""The body is a zip; the file is its one member *member* names, read as it inflates.
+
+    *member* is the member's whole name, folders and all, as a ``str`` (``"data/x.csv"``), as ``Sheet``'s *sheet* names
+    a sheet, or a compiled pattern its whole name fullmatches (``re.compile(r".*\.csv")``).
 
     A zip read safely refuses (a name listed twice, a member that will not inflate or that inflates past its cap)
     raises ``ReadError`` naming the member; a zip holding no such member, or several, ``UnknownLayoutError``,
@@ -165,19 +180,19 @@ class Zip:
     or a body opening with a zip's first record that it cannot open (a download cut short), raises
     ``CorruptArchiveError``.
 
-    With *every*, a table published in parts (a file a day, a file a month): every member's whole name fullmatches
-    *member*, and each is read in name order as a file of its own, by the reader's format, table finder, shape and
-    cells, the typed parts concatenated. A group of *member* named for a field
-    states that field on its member's rows (the day a file's name writes), typed as the field, as a trailer's groups
-    do; an unnamed group states nothing. A zip holding no member, or one of another name, raises
-    ``UnknownLayoutError``, and one whose members inflate past the cap in all, ``ReadError``. A table of no rows is
-    refused or taken by the reader's rule, as a whole: a part of no rows is an answer. A source of one's own reads a
-    body part by part as this does: ``every`` true, ``stated`` the fields it states, and ``each(body)`` yielding each
-    part's match (its name the matched string) and a context manager opening its stream, in order. *every* with *bare*
-    raises ``LayoutError`` when built.
+    With *every*, a table published in parts (a file a day, a file a month): every member's whole name fullmatches the
+    pattern *member*, and each is read in name order as a file of its own, by the reader's format, table finder, shape
+    and cells, the typed parts concatenated. A group of *member* named for a field states that field on its member's
+    rows (the day a file's name writes), typed as the field, as a trailer's groups do; an unnamed group states nothing.
+    A zip holding no member, or one of another name, raises ``UnknownLayoutError``, and one whose members inflate past
+    the cap in all, ``ReadError``. A table of no rows is refused or taken by the reader's rule, as a whole: a part of
+    no rows is an answer. A source of one's own reads a body part by part as this does: ``every`` true, ``stated`` the
+    fields it states, and ``each(body)`` yielding each part's match (its name the matched string) and a context manager
+    opening its stream, in order. *every* with *bare*, or with a *member* that is no pattern, raises ``LayoutError``
+    when built.
     """
 
-    member: re.Pattern[str] = dataclasses.field(kw_only=False)
+    member: str | re.Pattern[str] = dataclasses.field(kw_only=False)
     bare: bool = False
     members: int | None = None
     every: bool = False
@@ -190,11 +205,14 @@ class Zip:
         if self.every and self.bare:
             msg = "a zip read member by member is a zip: every takes no bare"
             raise LayoutError(msg)
+        if self.every and not isinstance(self.member, re.Pattern):
+            msg = f"a zip read member by member names its members by a pattern, not {self.member!r}"
+            raise LayoutError(msg)
 
     @property
     def stated(self) -> frozenset[str]:
         """The fields *member*'s named groups state, read member by member; none, read as one member."""
-        return frozenset(self.member.groupindex) if self.every else frozenset()
+        return frozenset(typing.cast("re.Pattern[str]", self.member).groupindex) if self.every else frozenset()
 
     @contextlib.contextmanager
     def open(self, body: bytes, read: ReadContext) -> Generator[Stream]:
@@ -204,9 +222,9 @@ class Zip:
             return
         with _unzipped(body, self.members) as archive:
             names = _files(archive)
-            found = [name for name in names if self.member.fullmatch(name)]
+            found = [name for name in names if _is(self.member, name)]
             if len(found) != 1:
-                msg = f"the zip holds {len(found)} members matching {self.member.pattern}, not one: {names[:5]!r}"
+                msg = f"the zip holds {len(found)} members {_shown(self.member)}, not one: {names[:5]!r}"
                 raise UnknownLayoutError(msg)
             if (size := archive.getinfo(found[0]).file_size) > _INFLATED_MAX:
                 msg = f"the zip's {found[0]!r} inflates to {size} bytes, over {_INFLATED_MAX}"
@@ -219,9 +237,10 @@ class Zip:
         """Yield each member's match, in name order, and its stream's opener: one member inflating at a time."""
         with _unzipped(body, self.members) as archive:
             names = _files(archive)
-            matched = sorted(filter(None, map(self.member.fullmatch, names)), key=lambda match: match.string)
+            pattern = typing.cast("re.Pattern[str]", self.member)  # a pattern, as the stage checks when it is built
+            matched = sorted(filter(None, map(pattern.fullmatch, names)), key=lambda match: match.string)
             if not names or len(matched) != len(names):
-                msg = f"the zip holds {names[:5]!r}, not one or more members, each matching {self.member.pattern}"
+                msg = f"the zip holds {names[:5]!r}, not one or more members, each matching {pattern.pattern}"
                 raise UnknownLayoutError(msg)
             if (size := sum(archive.getinfo(name).file_size for name in names)) > _INFLATED_MAX:
                 msg = f"the zip's members inflate to {size} bytes in all, over {_INFLATED_MAX}"
@@ -230,13 +249,13 @@ class Zip:
                 yield match, _inflating(archive, match.string)
 
     def _zipped(self, body: bytes) -> bool:
-        """Return whether *body* is a zip holding a member *member* matches.
+        """Return whether *body* is a zip holding the member *member* names.
 
         A body opening with a zip's first record that zipfile cannot open was cut or damaged: it raises, as a zip.
         """
         try:
             with zipfile.ZipFile(io.BytesIO(body)) as archive:
-                return any(self.member.fullmatch(name) for name in _files(archive))
+                return any(_is(self.member, name) for name in _files(archive))
         except zipfile.BadZipFile as e:
             if not body.startswith(_LOCAL_SIGNATURE):
                 return False
@@ -260,7 +279,7 @@ def _inflating(archive: zipfile.ZipFile, name: str) -> Generator[Stream]:
 
 
 def stream_zip(
-    chunks: AsyncIterable[bytes], *, member: re.Pattern[str], alone: bool = False, nested: bool = False
+    chunks: AsyncIterable[bytes], *, member: str | re.Pattern[str], alone: bool = False, nested: bool = False
 ) -> AsyncIterator[bytes]:
     r"""Yield one member of a zip arriving as *chunks* (an async download), its bytes as they inflate, then check it.
 
@@ -269,18 +288,18 @@ def stream_zip(
     and the member's bytes are yielded as they arrive, a MiB at most a step however much a chunk holds or inflates to,
     neither the zip nor the member held: a caller joins them for a reader of the member alone
     (``reader.frame(b"".join([b async for b in stream_zip(...)]))``) or cuts them into blocks of whole lines and reads
-    each. The member is the first whose whole name, folders and all, fullmatches *member* (``(?:.*/)?x\.csv``), stored
-    or deflated, zip64 or not; a folder's own entry (``dir/``) is none. Its name and sizes are read as :mod:`zipfile`
-    reads them: the name by Info-ZIP's Unicode Path record, and to a NUL; a zip64 record's size only where its header's
-    is ``0xFFFFFFFF``; a deflated member of no data as empty; and one whose header states its sizes beside a
-    descriptor's flag, by them, where no descriptor follows. Each member before it is passed as it arrives, by the size
-    its header states, or, one whose data
-    descriptor alone states it, inflated to its end and dropped, its data's size alone checked: damage within data no
-    one reads does not matter. The read stops at the member's end, once the signature of the record after it has
-    arrived, so the rest of the zip is never fetched, nor a later member matching seen (``Zip``, which reads the zip's
-    directory, refuses two). The member's CRC-32 and size are checked once it ends, so a damaged member may raise after
-    its bytes (one inflating past the size its header states raises at once): what was yielded is the file only once
-    the loop ends without raising.
+    each. The member is the first whose whole name, folders and all, is *member*, a ``str`` (``"data/x.csv"``), or
+    fullmatches it, a compiled pattern (``(?:.*/)?x\.csv``), stored or deflated, zip64 or not; a folder's own entry
+    (``dir/``) is none. Its name and sizes are read as :mod:`zipfile` reads them: the name by Info-ZIP's Unicode Path
+    record, and to a NUL; a zip64 record's size only where its header's is ``0xFFFFFFFF``; a deflated member of no data
+    as empty; and one whose header states its sizes beside a descriptor's flag, by them, where no descriptor follows.
+    Each member before it is passed as it arrives, by the size its header states, or, one whose data descriptor alone
+    states it, inflated to its end and dropped, its data's size alone checked: damage within data no one reads does not
+    matter. The read stops at the member's end, once the signature of the record after it has arrived, so the rest of
+    the zip is never fetched, nor a later member matching seen (``Zip``, which reads the zip's directory, refuses two).
+    The member's CRC-32 and size are checked once it ends, so a damaged member may raise after its bytes (one inflating
+    past the size its header states raises at once): what was yielded is the file only once the loop ends without
+    raising.
 
     A member is followed by the next member's local header or the central directory: the read takes a member's header
     at its word where one of those follows the member. Damage that leaves a header consistent goes unseen, as where a
@@ -309,17 +328,17 @@ def stream_zip(
     not the UTF-8 its flag states, or whose Unicode Path record is no UTF-8, raises ``EncodingError``. Each names the
     member, as ``ReadError.member``, where it is one member's. A member whose descriptor alone states its size is read
     as long as its download goes on, so a download that never ends is to be bounded where it is fetched (a timeout, a
-    size). A *member* that is no compiled pattern of ``str`` raises ``LayoutError`` at the call, before a chunk is
-    read.
+    size). A *member* that is neither a ``str`` nor a compiled pattern of ``str`` raises ``LayoutError`` at the call,
+    before a chunk is read.
     """
     _check_member(member, "stream_zip")
     return _Streamed(member, alone=alone, nested=nested).inflated(chunks)
 
 
 def _check_member(member: object, what: str) -> None:
-    """Refuse a *member* that is no compiled pattern of ``str``, the only thing a zip member's name is matched by."""
-    if not isinstance(member, re.Pattern) or not isinstance(member.pattern, str):
-        msg = f"{what} reads the member whose whole name fullmatches a compiled pattern of str, not {member!r}"
+    """Refuse a *member* that is neither a name (a ``str``) nor a compiled pattern of ``str``: what names a member."""
+    if not isinstance(member, str) and not (isinstance(member, re.Pattern) and isinstance(member.pattern, str)):
+        msg = f"{what} reads the member a str names, or one a compiled pattern of str fullmatches, not {member!r}"
         raise LayoutError(msg)
 
 
@@ -2491,20 +2510,24 @@ class Observations:
     The table's columns are named by *period*, *value* and *status*. A status not one of *statuses*, a period not a day
     written *date_format* exactly, a value under *normal* not fullmatching *number*, or one under any other status not
     one of *absent*, raises ``ReadError`` naming the observation, its row and its column. Each value under another
-    status becomes no value.
+    status becomes no value. polars' regex engine fullmatches *number*, so it is one that engine reads (no look-around),
+    its flags among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``, as :class:`Keyed`'s are; another raises
+    ``LayoutError`` when built.
     """
 
     statuses: Collection[str]
     absent: Collection[str]
     date_format: str
     normal: str = "A"
-    number: str = r"-?[0-9]+(?:\.[0-9]+)?"
+    number: re.Pattern[str] = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
     period: str = "time_period"
     value: str = "obs_value"
     status: str = "obs_status"
 
     def __post_init__(self) -> None:
         _freeze(self)
+        _check_settings(self)  # its pattern, before polars reads it
+        _polars_regex(self.number, "number")
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
         """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""
@@ -2528,7 +2551,11 @@ class Observations:
                 f"is not a day written {self.date_format}",
                 self.period,
             ),
-            (normal & ~value.str.contains(f"^(?:{self.number})$"), "is not a number", self.value),
+            (
+                normal & ~value.str.contains(f"^(?:{_polars_regex(self.number, 'number')})$"),
+                "is not a number",
+                self.value,
+            ),
             (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker", self.value),
         )
         try:  # the four in one pass

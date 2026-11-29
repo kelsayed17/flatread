@@ -924,6 +924,19 @@ def test_a_zip_source_streams_its_member_to_the_format_and_notes_its_name() -> N
         reader.frame(b"not a zip")
 
 
+def test_a_zip_s_member_named_by_a_str_is_the_member_of_that_whole_name() -> None:
+    body = _zipped({"prices.csv.bak": b"x", "prices.csv": b"symbol,close,day\nACME,1.5,2026-11-16\n"})
+    assert fr.Reader(_Price, fr.Csv(), source=fr.Zip("prices.csv")).rows(body) == [
+        _Price("ACME", 1.5, dt.date(2026, 11, 16))
+    ]
+    with pytest.raises(UnknownLayoutError, match=r"^the zip holds 0 members named 'prices\.cs\.', not one: "):
+        fr.Reader(_Price, fr.Csv(), source=fr.Zip("prices.cs.")).frame(body)  # a name's dot is no pattern's
+    bare = fr.Reader(_Price, fr.Csv(), source=fr.Zip("prices.csv", bare=True))
+    assert bare.rows(b"symbol,close,day\nACME,1.5,2026-11-16\n") == bare.rows(body)
+    with pytest.raises(LayoutError, match=r"^a zip read member by member names its members by a pattern, not 'x'$"):
+        fr.Zip("x", every=True)
+
+
 def test_an_sdmx_message_streams_from_a_zip_and_its_faults_are_named() -> None:
     reader = fr.Reader(
         _Observation,
@@ -988,16 +1001,34 @@ def test_an_sdmx_message_out_of_its_layout_raises(body: bytes, error: type[ReadE
         _SDMX.frame(body)
 
 
-@pytest.mark.parametrize(
-    ("number", "date_format"),
-    [(r"(?=1)[0-9.]+", "%Y-%m"), ("[", "%Y-%m"), (r"-?[0-9]+(?:\.[0-9]+)?", "%Y-%m-%Q")],
-)
-def test_an_observation_s_status_is_refused_before_a_rule_polars_cannot_check(number: str, date_format: str) -> None:
-    # The four rules are checked in one pass; one polars cannot read (a look-around, a bad pattern, a format with no
-    # directive of its) is checked in turn, so the rule before it still names the observation first.
-    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format=date_format, number=number)
+def test_an_observation_s_status_is_refused_before_a_format_polars_cannot_check() -> None:
+    # The four rules are checked in one pass; a format polars cannot read (one with no directive of its) is checked in
+    # turn, so the rule before it still names the observation first.
+    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m-%Q")
     with pytest.raises(ReadError, match="has no status of its code list"):
         fr.Reader(_Observation, _SDMX_FORMAT, shape=shape).frame(_message(_obs(status=b"Z")))
+
+
+def test_an_observation_s_number_is_a_pattern_polars_fullmatches() -> None:
+    shape = fr.Observations(statuses=("A",), absent=("",), date_format="%Y-%m", number=re.compile(r"[0-9]+"))
+    reader = fr.Reader(_Observation, _SDMX_FORMAT, shape=shape)
+    assert reader.rows(_message(_obs(value=b"15"))) == [_Observation("S1", dt.date(2026, 1, 1), 15.0, "A")]
+    with pytest.raises(ReadError, match=r"is not a number: row 1$"):
+        reader.frame(_message(_obs(value=b"1.5")))
+
+
+@pytest.mark.parametrize(
+    ("number", "words"),
+    [
+        (re.compile(r"(?=1)[0-9.]+"), r"^the number regex '\(\?=1\)\[0-9\.\]\+' is none polars' engine reads: "),
+        (re.compile(r"[0-9]+", re.ASCII), r"^the number regex '\[0-9\]\+' has the flags re\.ASCII, "),
+        (r"[0-9]+", r"^the Observations' number is '\[0-9\]\+', not a compiled pattern of str$"),
+    ],
+    ids=["look-around", "flag", "text"],
+)
+def test_an_observation_s_number_polars_cannot_read_is_refused_when_built(number: object, words: str) -> None:
+    with pytest.raises(LayoutError, match=words):
+        fr.Observations(statuses=("A",), absent=("",), date_format="%Y-%m", number=typing.cast("typing.Any", number))
 
 
 def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_built() -> None:

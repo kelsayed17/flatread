@@ -394,7 +394,7 @@ SEC's filings feed: records nested at `channel/item/edgar:xbrlFiling`, the `edga
 
 ### `XmlRecords`, an SDMX structure message
 
-[`sdmx_structure.txt`](sdmx_structure.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.XmlRecords(root="message:Structure", record="message:CodeLists/structure:CodeList/structure:Code", namespaces=...), source=fr.Zip(re.compile(r"DSR_struct\.xml")))` ([`XmlRecords`](../../src/flatread/_markup.py)).
+[`sdmx_structure.txt`](sdmx_structure.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.XmlRecords(root="message:Structure", record="message:CodeLists/structure:CodeList/structure:Code", namespaces=...), source=fr.Zip("DSR_struct.xml"))` ([`XmlRecords`](../../src/flatread/_markup.py)).
 
 The zip's `DSR_struct.xml`, an SDMX-ML 1.0 structure message, cut to one code list (`CL_OBS_STATUS`, two codes), closing tags kept. Its codes are records: `namespaces` binds SDMX-ML 1.0's `message`, `structure` and `common` prefixes, and a code's fields are its `@value`, its `structure:Description` and its list's `../@id`.
 
@@ -618,7 +618,7 @@ p1 top 466.0: SP@64.95 Broadcom@103.95 Inc.@147.11 -@164.62 Common@170.15 Stock@
 
 ### `Sdmx(rows="series")`
 
-[`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip(re.compile(r"DSR_data\.xml")))` ([`Sdmx`](../../src/flatread/_stages.py)).
+[`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip("DSR_data.xml"))` ([`Sdmx`](../../src/flatread/_stages.py)).
 
 The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
 
@@ -1425,7 +1425,7 @@ The record's `Explanation` column stands after the region keys: with `scattered=
 
 ### `Long(key_count=...)`
 
-[`long_file-keycount.txt`](long_file-keycount.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), source=fr.Zip(re.compile(r"gov_bonds_data_table\.csv")), shape=fr.Long(keys=re.compile(r"(?P<measure>\w+?)_(?P<year>\d{4})"), key_count=2))` ([`Long`](../../src/flatread/_stages.py)).
+[`long_file-keycount.txt`](long_file-keycount.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), source=fr.Zip("gov_bonds_data_table.csv"), shape=fr.Long(keys=re.compile(r"(?P<measure>\w+?)_(?P<year>\d{4})"), key_count=2))` ([`Long`](../../src/flatread/_stages.py)).
 
 One header cell names two keys, measure and year (`market_value_residence_2003`): the `key_count` fields before the value each take the text of the group named for it. The excerpt elides the years between as `...`, which the file does not write.
 
@@ -1477,7 +1477,7 @@ The data in this table are collected primarily from U.S.-based custodians and br
 
 ### `Observations`
 
-[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip(re.compile(r"G20_data\.xml")), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"], date_format="%Y-%m-%d"))` ([`Observations`](../../src/flatread/_stages.py)).
+[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip("G20_data.xml"), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"], date_format="%Y-%m-%d"))` ([`Observations`](../../src/flatread/_stages.py)).
 
 The zip's `G20_data.xml` cut to one TERMS series: five `frb:Obs`, three `ND` with the `-9999` sentinel, closing tags kept. `Sdmx` reads a row per observation, its series' key first, and `Observations` checks each: a number under the normal status `A`, one of `absent` under another, read as no value, and a period written `date_format` exactly.
 
@@ -1575,7 +1575,7 @@ File_No,CIK,Registrant_Name,Address_1,Address_2,City,State,Zip_Code,Filing Date,
 
 [`zipped_file.txt`](zipped_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="GiftTravel", record="Travel"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Zip`](../../src/flatread/_stages.py)).
 
-A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`.
+A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`. A `str` names a member by its whole name exactly (`fr.Zip("2018Travel.xml")`), as `Sheet(sheet=...)` names a sheet.
 
 Its twins: [`Zip(every=True)`](#zipeverytrue) reads every member the pattern matches, in name order, as one table; [`Zip(bare=True)`](#zipbaretrue) reads a body with no matching member whole.
 

@@ -150,6 +150,12 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   as a format's, a shape's and a header rule's is `check`: every `check` a stage defines runs when the reader is
   built. `Report`'s check of a read's lines is `check_lines(read)`, where it was `check(read)`: a report of one's own
   overrides `check_lines`.
+- **`Observations(number=...)` takes a compiled pattern**, `re.compile(r"-?[0-9]+(?:\.[0-9]+)?")` by default, as
+  every other regex setting does, where it took a `str`. It is fullmatched as before, and one polars' regex engine
+  does not read (a look-around) raises `LayoutError` when built, where a read let polars' own error escape.
+- **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`
+  takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where a `str` raised
+  `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by a pattern.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
@@ -505,9 +511,10 @@ arrives, as 7.x's `StreamedZip` does, its switches `_alone` and `_nested` as `al
 of the member's bytes as they inflate, a MiB at most a step, the member's CRC-32 and size checked once it ends, the rest
 of the zip never fetched. It is a function beside the reader, not a source, as a reader's finders need the whole table:
 a caller joins the bytes for a reader of the member alone, or cuts them into blocks of whole lines and reads each. A
-*member* that is no compiled pattern of `str` raises `LayoutError` at the call, and `Zip`'s when the stage is built: a
-`str` raised `AttributeError`, and a bytes pattern `TypeError`, reading a zip, and a `bare` one read a body that is no
-zip, so such a reader that read only bare bodies is now refused when built.
+*member* is a `str`, the member's whole name, or a compiled pattern of `str`, where a `str` raised `AttributeError`
+reading a zip; any other raises `LayoutError` at the call, and `Zip`'s when the stage is built: a bytes pattern raised
+`TypeError` reading a zip, and a `bare` one read a body that is no zip, so such a reader that read only bare bodies is
+now refused when built.
 
 The forward read that `stream_zip` and 7.x's `StreamedZip` share changed in four ways:
 
