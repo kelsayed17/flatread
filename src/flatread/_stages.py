@@ -198,7 +198,8 @@ class Zip:
     member's name noted on the read is then its path through the zips holding it (``inner.zip/data.csv``), and an error
     about a zip held in another names it so (``the zip's 'inner.zip' holds 0 members named 'data.csv'``). A source read
     part by part (``every``), or *every* with a *source*, raises ``LayoutError`` when built: the zip opened is one, and
-    its parts are the body's own members.
+    its parts are the body's own members. So does a :class:`Transcoded` under it, at any depth, which decodes a zip's
+    bytes as text: ``Transcoded(encodings, source=Zip(...))`` decodes the member.
     """
 
     member: str | re.Pattern[str] = dataclasses.field(kw_only=False)
@@ -213,6 +214,12 @@ class Zip:
             _check_stage(self.source, "open", "source", Source)
         if getattr(self.source, "every", False):
             msg = "a Zip opens one zip, and a source read part by part opens several"
+            raise LayoutError(msg)
+        if any(isinstance(source, Transcoded) for source in _sources(self.source)):
+            msg = (
+                "a Zip reads a zip's bytes, which are no text, and a Transcoded source under it decodes them as text:"
+                " Transcoded(encodings, source=Zip(...)) decodes the member"
+            )
             raise LayoutError(msg)
         if self.every and self.source is not None:
             msg = "a zip read member by member is the body: every takes no source"
@@ -363,6 +370,13 @@ def stream_zip(
     return _Streamed(member, alone=alone, nested=nested).inflated(chunks)
 
 
+def _sources(source: Source | None) -> Iterator[Source]:
+    """Yield *source* and each source it opens the body through, outermost first (a ``Zip``'s own *source*)."""
+    while source is not None:
+        yield source
+        source = source.source if isinstance(source, (Zip, Transcoded)) else None
+
+
 def _check_member(member: object, what: str) -> None:
     """Refuse a *member* that is neither a name (a ``str``) nor a compiled pattern of ``str``: what names a member."""
     if not isinstance(member, str) and not (isinstance(member, re.Pattern) and isinstance(member.pattern, str)):
@@ -380,7 +394,7 @@ class Transcoded:
     byte the last does not decode is U+FFFD. Raises ``LayoutError``, when built, for no encodings or one Python lacks.
     A format that decodes its own bytes (``Xml``, ``XmlRecords``, ``Sdmx``, ``Html``, ``HtmlRecords``, ``Sheet``,
     ``Pdf``, a ``Derived`` over one) reads them in the encoding its file declares, not the UTF-8 this hands it: a reader
-    of one under it raises ``LayoutError`` when built.
+    of one with this anywhere in its source chain raises ``LayoutError`` when built, as does a :class:`Zip` over it.
     """
 
     encodings: Sequence[str] = dataclasses.field(kw_only=False)
@@ -522,7 +536,7 @@ class Fixed:
     *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one not
     UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order, or a
     :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay the
-    cells out.
+    cells out (one a ``Given``, ``Sectioned`` or ``Trailer`` hands the grid to, too).
 
     It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
     of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
@@ -548,8 +562,10 @@ class Fixed:
             msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
             raise LayoutError(msg)
         spanned = [column.field for column in columns if column.span is not None]
-        if isinstance(table, Headerless) and table.fields is not None and list(table.fields) != spanned:
-            msg = f"the Headerless fields {list(table.fields)} are not the spanned fields {spanned}, as the spans lie"
+        headerless = next((finder for finder in _finders(table) if isinstance(finder, Headerless)), None)
+        fields = None if headerless is None or headerless.fields is None else list(headerless.fields)
+        if fields is not None and fields != spanned:
+            msg = f"the Headerless fields {fields} are not the spanned fields {spanned}, as the spans lie"
             raise LayoutError(msg)
 
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
@@ -1595,8 +1611,9 @@ class Trailer:
     that is its trailer alone holds no header above it, and raises ``UnknownLayoutError``, unless *table* finds a table
     of no rows there (a :class:`Headerless` one). A blank line after the trailer is as its format's ``blank_rows``
     says: ``"refuse"`` raises ``ReadError``, naming it; ``"drop"`` and ``"keep"`` read no row from it. A field both the
-    trailer's groups and *table* state, or a ``Trailer`` as *table* (a file has one last line: a :class:`Report` reads
-    several of framing), raises ``LayoutError`` when the reader is built.
+    trailer's groups and *table* state, or a ``Trailer`` as *table* or under a finder *table* hands the grid on to (a
+    file has one last line: a :class:`Report` reads several of framing), raises ``LayoutError`` when the reader is
+    built.
     """
 
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
@@ -1633,8 +1650,11 @@ class Trailer:
 
     def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for a Trailer as its table or a field both state, then hand its finder the check."""
-        if isinstance(self.table, Trailer):
-            msg = "a file has one trailer, its last line: a Trailer's table is no Trailer, and a Report reads framing"
+        if any(isinstance(finder, Trailer) for finder in _finders(self.table)):
+            msg = (
+                "a file has one trailer, its last line: a Trailer's table is no Trailer, nor a finder over one, and a"
+                " Report reads framing"
+            )
             raise LayoutError(msg)
         if twice := sorted(self._groups & self.table.stated):
             msg = f"the fields {twice} are stated by the trailer's groups and its table finder both"
@@ -1813,7 +1833,9 @@ class Headerless:
 class Given:
     """Fields the reader knows for every row of the file it reads (the table a file is of), stated, never read.
 
-    *values* are each field's text, typed as the field; *table* finds the table, whose header lacks them.
+    *values* are each field's text, typed as the field; *table* finds the table, whose header lacks them. A value its
+    field refuses, which every read would, or a field *table* states too, raises ``LayoutError`` when the reader is
+    built.
     """
 
     values: Mapping[str, str | None] = dataclasses.field(kw_only=False)
@@ -1853,7 +1875,13 @@ class Given:
         return bool(getattr(self.table, "spills", False))
 
     def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
-        """Hand the reader's check to the table's own finder, the given fields none of *columns*."""
+        """Raise ``LayoutError`` for a field given and stated by the table's own finder too, then hand it the check.
+
+        The given fields are none of *columns*.
+        """
+        if twice := sorted(self.values.keys() & self.table.stated):
+            msg = f"the fields {twice} are given and stated by its table finder both, whose value would be read"
+            raise LayoutError(msg)
         _check_finder(self.table, columns, format)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:

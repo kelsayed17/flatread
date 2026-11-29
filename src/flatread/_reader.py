@@ -373,9 +373,9 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
     ``Noted`` table of dated rows); a header rule takes no shape; a carried field takes no long table out of the wide
     table's order; a ``Label``'s alternatives need a header read by name.
     """
-    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder  # noqa: PLC0415 (built on this)
+    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder, _sources  # noqa: PLC0415
 
-    if isinstance(source, Transcoded) and getattr(format, "decodes", False):
+    if getattr(format, "decodes", False) and any(isinstance(stage, Transcoded) for stage in _sources(source)):
         msg = (
             f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
             " source, which hands it UTF-8"

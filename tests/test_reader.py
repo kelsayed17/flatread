@@ -270,6 +270,24 @@ def test_a_given_value_its_field_refuses_is_refused_when_the_reader_is_built(
         assert str(caught.value) == words
 
 
+@pytest.mark.parametrize(
+    "table",
+    [
+        fr.Trailer(re.compile(r"(?P<stamp>\d{8})")),
+        fr.Titled([re.compile(r"as of (?P<stamp>\d{8})")]),
+        fr.Sectioned(re.compile("symbol"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})"))),
+    ],
+    ids=["a Trailer", "a Titled", "a Sectioned over a Trailer"],
+)
+def test_a_field_given_and_stated_by_the_given_s_own_finder_is_refused_when_built(table: fx.TableFinder) -> None:
+    # The finder's value would be read, which it notes after the Given's.
+    with pytest.raises(
+        LayoutError,
+        match=r"^the fields \['stamp'\] are given and stated by its table finder both, whose value would be",
+    ):
+        fr.Reader(_Stamped, fr.Csv(), table=fr.Given({"stamp": "20261116"}, table=table))
+
+
 def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:
     reader = fr.Reader(
         _Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
@@ -385,8 +403,14 @@ class TestATrailerOverATable:
         [
             (
                 fr.Trailer(_ROWS, table=fr.Trailer(re.compile("END"))),
-                r"^a file has one trailer, its last line: a Trailer's table is no Trailer, and a Report reads framing$",
+                (
+                    r"^a file has one trailer, its last line: a Trailer's table is no Trailer, nor a finder over one,"
+                    r" and a Report reads framing$"
+                ),
             ),
+            (fr.Trailer(_ROWS, table=fr.Given({"on": "x"}, table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
+            (fr.Trailer(_ROWS, table=fr.Sectioned(re.compile("Name"), table=fr.Trailer(_ROWS))), r"^a file has one"),
+            (fr.Trailer(_ROWS, table=fr.Beside(table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
             (
                 fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Titled([re.compile(r"(?P<on>\S+)")])),
                 r"^the fields \['on'\] are stated by the trailer's groups and its table finder both$",
@@ -394,7 +418,15 @@ class TestATrailerOverATable:
             (fr.Trailer(_ROWS, table=fr.Found(key="nope")), r"^the key 'nope' is no field read from a column$"),
             (fr.Given({"on": "x"}, table=fr.Trailer(_ROWS, table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
         ],
-        ids=["a trailer", "a field stated twice", "its finder's own check", "under a finder that hands it on"],
+        ids=[
+            "a trailer",
+            "a trailer under a Given",
+            "a trailer under a Sectioned",
+            "a trailer under a Beside",
+            "a field stated twice",
+            "its finder's own check",
+            "under a finder that hands it on",
+        ],
     )
     def test_a_finder_it_cannot_sit_over_is_refused_when_the_reader_is_built(
         self, table: fx.TableFinder, words: str
@@ -1344,8 +1376,30 @@ class TestAZipInAZip:
                 lambda: fr.Zip("data.csv", source=fr.Csv()),  # ty: ignore[invalid-argument-type] (no source, refused)
                 r"^Csv\(.*\) is no source: it has no open\(\)$",
             ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Transcoded(["cp1252"])),
+                (
+                    r"^a Zip reads a zip's bytes, which are no text, and a Transcoded source under it decodes them as"
+                    r" text: Transcoded\(encodings, source=Zip\(\.\.\.\)\) decodes the member$"
+                ),
+            ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Zip("inner.zip", source=fr.Transcoded(["cp1252"]))),
+                r"^a Zip reads a zip's bytes, which are no text",
+            ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Transcoded(["cp1252"], source=fr.Zip("inner.zip"))),
+                r"^a Zip reads a zip's bytes, which are no text",
+            ),
         ],
-        ids=["a source read in parts", "every", "no source"],
+        ids=[
+            "a source read in parts",
+            "every",
+            "no source",
+            "a Transcoded",
+            "a Transcoded under the zip it is in",
+            "a Transcoded of a member",
+        ],
     )
     def test_a_source_no_one_zip_is_opened_from_is_refused_when_built(
         self, build: typing.Callable[[], object], words: str
@@ -4036,8 +4090,14 @@ def test_a_one_span_header_of_another_length_raises(header: bytes, rows: bytes) 
 
 def test_a_fixed_width_file_s_headerless_fields_are_the_spanned_ones_in_order() -> None:
     fields = ["count", "symbol", "rate", "day", "open"]
-    with pytest.raises(LayoutError, match=r"the Headerless fields .* are not the spanned fields"):
-        fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=fields))
+    for table in (
+        fr.Headerless(fields=fields),
+        fr.Given({}, table=fr.Headerless(fields=fields)),  # and under each finder that hands one on
+        fr.Sectioned(re.compile("ABC"), table=fr.Headerless(fields=fields)),
+        fr.Trailer(re.compile("END"), table=fr.Headerless(fields=fields)),
+    ):
+        with pytest.raises(LayoutError, match=r"the Headerless fields .* are not the spanned fields"):
+            fr.Reader(_Spanned, fr.Fixed(), table=table)
     reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=["symbol", "count", "rate", "day", "open"]))
     assert reader.rows(_SPANNED_ROWS)[0].count == 12
 
