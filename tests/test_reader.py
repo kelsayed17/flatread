@@ -2066,7 +2066,7 @@ def test_a_misquoted_csv_reads_a_stray_quote_as_text() -> None:
 
 
 class TestLong:
-    """LongFile's switches as Long's: several keys, spacers, scattered and beside columns, repeats, needs_rows."""
+    """LongFile's switches as Long's: several keys, spacers, scattered and beside columns, repeats."""
 
     class One(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -2199,13 +2199,6 @@ class TestLong:
                 "has 2 'Note' columns",
             ),
             (
-                One,
-                fr.Long(keys=_YEAR, needs_rows=True),
-                b"Name,2001\n",
-                EmptyBodyError,
-                r"^the body is a header and no",
-            ),
-            (
                 Two,
                 fr.Long(keys=re.compile(r"(?P<measure>[a-z]*)_(?P<year>\d{4})"), key_count=2),
                 b"Name,_2001\na,1\n",
@@ -2219,7 +2212,6 @@ class TestLong:
             "a spacer holding a cell",
             "scattered twice",
             "beside twice",
-            "no rows",
             "no text",
         ],
     )
@@ -2229,12 +2221,18 @@ class TestLong:
         with pytest.raises(error, match=words):
             fr.Reader(row, fr.Csv(), shape=long, empty=True).rows(body)
 
-    def test_a_table_of_no_rows_is_one_where_needs_rows_is_unset(self) -> None:
+    def test_a_header_and_no_rows_is_refused_unless_the_reader_takes_a_table_of_none(self) -> None:
+        with pytest.raises(EmptyBodyError, match=r"^the body is a header and no rows$"):
+            fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR)).rows(b"Name,2001\n")
         assert fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR), empty=True).rows(b"Name,2001\n") == []
 
-    def test_a_header_of_no_keys_is_a_table_of_no_rows(self) -> None:
-        reader = fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR), empty=True)
-        assert reader.rows(b"Name\na\n") == []
+    def test_rows_whose_every_value_is_dropped_are_an_answer_of_no_rows(self) -> None:
+        # The reader's empty judges the wide table the finder found: it has rows, though none of them a value.
+        long = fr.Long(keys=self._YEAR, empty_cells="drop")
+        assert fr.Reader(self.One, fr.Csv(), shape=long, null_values=["-"]).rows(b"Name,2001,2002\na,,-\n") == []
+
+    def test_a_header_of_no_keys_over_rows_is_an_answer_of_no_rows(self) -> None:
+        assert fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR)).rows(b"Name\na\n") == []
 
     def test_a_sheet_s_key_is_its_header_text_typed_as_the_key_field(self) -> None:
         body = workbook({"S": [["Name", "2001", "2002"], ["a", 1, 2.5]]})
@@ -2278,7 +2276,7 @@ class TestFound:
         [
             (b"Report\n\nName,CIK,N\na,1,2\n---,---,---\nb,3,\n", [Filer("1", "a", 2), Filer("3", "b", None)]),
             (b"Title\nCik,N\n1,2\n", [Filer("1", None, 2)]),
-            (b"CIK,N\n", []),
+            (b"CIK,N\n", (EmptyBodyError, "the body is a header and no rows")),
             (b"Name,N\na,1\n", (UnknownLayoutError, "the file has no header naming cik: it is not a Filer file")),
             (b"CIK,Bogus\n1,2\n", (UnknownLayoutError, "the header names columns the row does not declare: ['Bogus']")),
             (b"CIK,CIK\n1,2\n", (UnknownLayoutError, "the header names one field twice: ['CIK', 'CIK']")),
@@ -2294,6 +2292,10 @@ class TestFound:
         except ReadError as e:
             got = (type(e), str(e))
         assert got == outcome
+
+    def test_a_header_and_no_rows_is_an_answer_where_the_reader_takes_one(self) -> None:
+        assert fr.Found(key="cik").vouches is False
+        assert fr.Reader(self.Filer, fr.Csv(), table=fr.Found(key="cik"), empty=True).rows(b"Title\nCIK,N\n") == []
 
     def test_an_error_names_the_row_and_its_cells(self) -> None:
         reader = fr.Reader(self.Filer, fr.Csv(), table=fr.Found(key="cik"))
@@ -4798,6 +4800,25 @@ class TestAZipOfParts:
         assert reader.rows(one) == [self.Daily(dt.date(2026, 1, 2), "b")]
         _reads_as(reader.rows, self._zip(**{"NASDAQsh20260101.txt": b"Name\n"}), expected)
 
+    def test_the_reader_s_empty_judges_the_parts_found_tables_summed_before_a_shape(self) -> None:
+        class Valued(msgspec.Struct, frozen=True, gc=False):
+            day: Annotated[dt.date, Format("%Y%m%d")]
+            name: Annotated[str, Label("Name")]
+            year: int
+            value: float
+
+        long = fr.Long(keys=re.compile(r"\d{4}"), empty_cells="drop")
+        reader = fr.Reader(Valued, fr.Csv(separator="|"), source=fr.Zip(self._DAYS, every=True), shape=long)
+        # One part a header alone, the other a row whose one value is dropped: a table of a row, no long row of it.
+        assert (
+            reader.rows(
+                self._zip(**{"NASDAQsh20260101.txt": b"Name|2001\n", "NASDAQsh20260102.txt": b"Name|2001\na|\n"})
+            )
+            == []
+        )
+        with pytest.raises(EmptyBodyError, match=r"^the body is a header and no rows$"):
+            reader.rows(self._zip(**{"NASDAQsh20260101.txt": b"Name|2001\n", "NASDAQsh20260102.txt": b"Name|2001\n"}))
+
     def test_workbooks_are_read_in_turn_in_name_order(self) -> None:
         class Reported(msgspec.Struct, frozen=True, gc=False):
             report: int
@@ -5416,7 +5437,6 @@ class TestASectionedFile:
             key_count=2,
             repeats=True,
             empty_cells="drop",
-            needs_rows=True,
         )
         return fr.Reader(
             _Stub,
@@ -5426,7 +5446,6 @@ class TestASectionedFile:
             shape=long,
             cells=[fr.Padded(), fr.Thousands()],
             null_values=[_DASH, f"{_DASH} {_DASH}"],
-            empty=True,
         )
 
     @pytest.mark.parametrize(

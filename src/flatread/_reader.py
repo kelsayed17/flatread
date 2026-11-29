@@ -40,11 +40,13 @@ class Reader[RowT: msgspec.Struct]:
     cleans each column's text (``Padded()``, or a sequence of cleaners, in order). The engine then types every cell by
     its field, strictly: *null_values* are the file's words for no value, and a ``Numbered`` field, which no cell
     holds, is each row's number. *empty* is whether a table of no rows is an answer; ``None`` leaves it to the table
-    stage (a trailer vouches for one, a header does not). A source or a format read part by part (``Zip(member=...,
+    stage (a trailer vouches for one, a header does not). It judges the table the finder found, before a shape
+    reshapes it: a header and no rows is a table of none, and a table of rows whose every value ``Long(...,
+    empty_cells="drop")`` drops is an answer of no rows. A source or a format read part by part (``Zip(member=...,
     every=True)``, ``Sheet(sheet=re.compile(...), every=True)``) has each part read so, as a file of its own, and the
-    typed parts concatenated: *empty* is then the whole table's rule. A reader reads in parts by one of the two, not
-    both. A stage that is none of its kind (a format with no ``grid()``, a cleaner with no ``clean()``) raises
-    ``LayoutError`` when the reader is built.
+    typed parts concatenated: *empty* is then the whole table's rule, the parts' rows summed. A reader reads in parts
+    by one of the two, not both. A stage that is none of its kind (a format with no ``grid()``, a cleaner with no
+    ``clean()``) raises ``LayoutError`` when the reader is built.
 
     A read has two outputs: :meth:`frame`, a DataFrame of the struct's fields, and :meth:`rows`, a list of the struct.
     A reader is immutable and holds no read's state: one serves every body and every thread.
@@ -162,18 +164,24 @@ class Reader[RowT: msgspec.Struct]:
         if self._parted is not None:
             return self._parts(body)
         read = self._context(body)
-        return self._part(self._opened(body, read), read, self._format, empty=self._empty), read
+        return self._part(self._opened(body, read), read, self._format, empty=self._empty)[0], read
 
     def _parts(self, body: bytes) -> tuple[pl.DataFrame, ReadContext]:
-        """Read each of the body's parts as a file of its own, its name stating fields, and concatenate them."""
-        parts, read = [], self._context(body)
+        """Read each of the body's parts as a file of its own, its name stating fields, and concatenate them.
+
+        A part of no rows is an answer: the reader's *empty* judges the parts' found tables as one.
+        """
+        parts, found, read = [], 0, self._context(body)
         with contextlib.closing(self._each(body, read)) as each:
             for match, opened, format in each:  # noqa: A001 (the part's format)
                 read = self._context(body)
                 read.member = match.string
                 read.stated.update(match.groupdict())
-                parts.append(self._part(opened, read, format, empty=True))
-        return _rows(pl.concat(parts), empty=self._empty), read
+                frame, rows = self._part(opened, read, format, empty=True)
+                parts.append(frame)
+                found += rows
+        _check_empty(found, empty=self._empty)
+        return pl.concat(parts), read
 
     def _each(
         self, body: bytes, read: ReadContext
@@ -210,10 +218,14 @@ class Reader[RowT: msgspec.Struct]:
         format: Parser,  # noqa: A002 (the part's format)
         *,
         empty: bool,
-    ) -> pl.DataFrame:
-        """Read the file *opened* opens by *format* into the typed frame, a table of no rows refused unless *empty*."""
+    ) -> tuple[pl.DataFrame, int]:
+        """Read the file *opened* opens by *format* into the typed frame and its found table's count of rows.
+
+        A found table of no rows is refused unless *empty*.
+        """
         try:
-            return _rows(self._typed_frame(opened, read, format), empty=empty)
+            frame, found = self._typed_frame(opened, read, format)
+            _check_empty(found, empty=empty)
         except ReadError as e:
             e.member = e.member or read.member  # where in the zip, or in the workbook, it went wrong
             raise
@@ -222,24 +234,26 @@ class Reader[RowT: msgspec.Struct]:
                 raise
             msg = f"the body made the reader's Rust code panic, as no file of the format does: {e}"
             raise ReadError(msg, member=read.member) from e
+        return frame, found
 
     def _typed_frame(
         self,
         opened: contextlib.AbstractContextManager[Stream],
         read: ReadContext,
         format: Parser,  # noqa: A002 (the part's format)
-    ) -> pl.DataFrame:
+    ) -> tuple[pl.DataFrame, int]:
+        """Return the typed frame, and the count of rows of the table the finder found, before any shape."""
         with opened as stream:
             if self._typed is None:
                 grid = format.grid(stream, read)
             else:
                 data = stream.read()
                 if (typed := self._direct(data, read, format)) is not None:
-                    return typed
+                    return typed, typed.height  # a header and its rows, unshaped
                 grid = format.grid(io.BytesIO(data), read)
         found = self._table.find(grid, read)
         table = found if self._shape is None else self._shape.shape(found, self._engine.held, read)
-        return self._engine.frame(table, read, self._cells, found.numbers)
+        return self._engine.frame(table, read, self._cells, found.numbers), found.cells.height
 
     def _direct(self, data: bytes, read: ReadContext, format: Parser) -> pl.DataFrame | None:  # noqa: A002
         """Return *data* read by *format*'s typed read, where it reads it and the engine takes its table."""
@@ -464,12 +478,11 @@ def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any
 type _Parts[T] = Generator[tuple[re.Match[str], T]]
 
 
-def _rows(frame: pl.DataFrame, *, empty: bool) -> pl.DataFrame:
-    """Return *frame*, or raise ``EmptyBodyError`` for a table of no rows, unless *empty* takes one."""
-    if not empty and frame.is_empty():
+def _check_empty(found: int, *, empty: bool) -> None:
+    """Raise ``EmptyBodyError`` for a found table of no rows (*found* its count), unless *empty* takes one."""
+    if not empty and not found:
         msg = "the body is a header and no rows"
         raise EmptyBodyError(msg)
-    return frame
 
 
 #: The dtype a sheet's typed read reads a plain field of each scalar as; a text's is text.

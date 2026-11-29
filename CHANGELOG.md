@@ -36,7 +36,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(above=n)` |
 | `NotedSheet`, `DatedSheet`, `BesideSheet` | `Noted()`, `Noted(ends="undated")`, `Beside(at=...)` |
 | `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
-| `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option, `Long(repeats=True)` |
+| `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option but `_header_needs_rows`, the reader's `empty`, `Long(repeats=True)` |
 | `FixedWidthFile` | `Fixed()` and `Span` fields; a file laid out for print, `Text()` under `Report(...)` |
 | `TextFile`, `ReportFile`, `KeyedReport` | `Text()`, `Text()` under `Report(...)`, `shape=Keyed(...)` |
 | `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
@@ -156,6 +156,13 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`
   takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where a `str` raised
   `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by a pattern.
+- **`Found` vouches for no table of no rows**: a header alone raises `EmptyBodyError`, as under every other finder
+  that reads a header, unless the reader takes a table of none (`Reader(empty=True)`), where `Found` alone took it.
+- **`Long(needs_rows=...)` is gone**: the reader's `empty` judges the table its finder found, before a shape reshapes
+  it, summed over a read's parts (`Zip(every=True)`, `Sheet(every=True)`), so `EmptyBodyError`'s "a header and no
+  rows" is true wherever it is raised. A header and no rows under `Long` is refused unless the reader takes a table
+  of none, as `needs_rows=True` refused it; a wide table of rows whose every value `Long(empty_cells="drop")` drops is
+  an answer of no rows, where a reader that takes none refused it as a header and no rows.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

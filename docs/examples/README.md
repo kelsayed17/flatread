@@ -1822,4 +1822,3 @@ Only the synthetic bodies in the tests reach these, so they have no excerpt:
 - `AsWritten()` on a text file's field (SEC files): every recorded index, log and roster reads the same without it.
 - `Report(blank_lines="read")` (SEC files): no recorded index has a blank line below its rule.
 - `Text(splitlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
-- `Long(needs_rows=True)` (EIA files): it refuses a cut file, which no recording is.

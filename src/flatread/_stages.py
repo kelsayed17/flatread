@@ -2112,6 +2112,8 @@ class Found:
     and what is under it is not the file's. A row whose first cell opens with *section* and holds nothing past it
     states *section_field* for the rows below, the text after the prefix; *numbered_rows* reads a first column with no
     header cell, its cells whole numbers, as the export's own row numbers, no data. A sheet's cells keep their kinds.
+    A header and no rows is a table of none, which the reader refuses, as under every finder that reads a header,
+    unless it takes one (``Reader(empty=True)``).
     """
 
     key: str = dataclasses.field(kw_only=False)
@@ -2121,7 +2123,7 @@ class Found:
     section_field: str = ""
     numbered_rows: bool = False
     stated: typing.ClassVar[frozenset[str]] = frozenset()
-    vouches: typing.ClassVar[bool] = True
+    vouches: typing.ClassVar[bool] = False
     #: A header read by name: a field's Label may name alternatives.
     by_name: typing.ClassVar[bool] = True
 
@@ -2290,9 +2292,9 @@ class Long:
     none is written twice, unless *repeats*: then a key field no group names is its heading's place among the keys,
     from 1. An empty value cell, blank or one of the reader's words for no value, is a row whose value is ``None``
     (*empty_cells* ``"keep"``), or no row (``"drop"``). Rows come record by record, a record's keys in header order,
-    or key by key (*by_key*: a series' rows together, in the table's order); a table of a header and no rows is
-    refused where *needs_rows* is set, though the reader takes a table of none (one of rows with no value is still an
-    answer). A sheet's cells keep their kinds. A ``Numbered`` field, which no cell holds, is no record field, key or
+    or key by key (*by_key*: a series' rows together, in the table's order). The reader's ``empty`` judges the wide
+    table: a header and no rows is a table of none, and rows whose every value is dropped are an answer of no rows. A
+    sheet's cells keep their kinds. A ``Numbered`` field, which no cell holds, is no record field, key or
     value, wherever it stands: each long row takes the number of the row it is read from.
     """
 
@@ -2304,7 +2306,6 @@ class Long:
     scattered: bool = False
     beside: Collection[str] = ()
     repeats: bool = False
-    needs_rows: bool = False
     by_key: bool = False
 
     def __post_init__(self) -> None:
@@ -2370,9 +2371,6 @@ class Long:
             row = int(table.numbers[int(held.arg_true()[0])])
             msg = f"a column with no heading holds a cell: row {row}"
             raise ReadError(msg, row=row)
-        if self.needs_rows and not table.cells.height:
-            msg = "the body is a header and no rows"
-            raise EmptyBodyError(msg)
         return self._long(
             table,
             record=[(names[at], column.label) for at, column in places.items()],
