@@ -816,7 +816,7 @@ def test_a_csv_header_opening_with_a_space_is_refused() -> None:
     [
         (lambda: fr.Headerless(fields=[]), "distinct fields"),
         (lambda: fr.Reader(_Described, fr.Csv(), table=fr.Headerless(fields=["nope"])).frame(b"a\n"), "no fields"),
-        (lambda: fr.Reader(_Described, fr.Csv(), table=fr.Given({"nope": "x"})).frame(b"a\n"), "given fields"),
+        (lambda: fr.Reader(_Described, fr.Csv(), table=fr.Given({"nope": "x"})), r"states \['nope'\], which are no"),
     ],
 )
 def test_a_headerless_given_or_numbered_field_is_the_row_s(build: typing.Callable[[], object], message: str) -> None:
@@ -1024,8 +1024,14 @@ def test_a_rust_panic_is_a_read_error_and_any_other_base_exception_passes() -> N
         fr.Reader(_Price, Raising(KeyboardInterrupt())).frame(b"")
 
 
-@pytest.mark.parametrize("kind", ["float", "datetime"])
-def test_a_sheet_s_loads_that_disagree_on_its_shape_raise(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+@pytest.mark.parametrize(
+    ("kind", "since"),
+    [("float", dt.date(2026, 1, 2)), ("datetime", dt.date(2026, 1, 2)), ("duration", dt.date(1900, 2, 28))],
+    ids=["float", "datetime", "duration"],  # a date on Excel's day 59 or 60 is loaded as durations too
+)
+def test_a_sheet_s_loads_that_disagree_on_its_shape_raise(
+    monkeypatch: pytest.MonkeyPatch, kind: str, since: dt.date
+) -> None:
     import fastexcel  # noqa: PLC0415 (the excel extra)
 
     load = fastexcel.ExcelReader.load_sheet
@@ -1047,7 +1053,7 @@ def test_a_sheet_s_loads_that_disagree_on_its_shape_raise(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(fastexcel.ExcelReader, "load_sheet", short)
     with pytest.raises(ReadError, match=f"{kind} load"):
-        _SECURITIES.frame(workbook({"S": [["cusip", "shares", "held", "since"], ["a", 7, True, dt.date(2026, 1, 2)]]}))
+        _SECURITIES.frame(workbook({"S": [["cusip", "shares", "held", "since"], ["a", 7, True, since]]}))
 
 
 def test_titled_states_its_titles_groups_and_a_long_sheet_s_keys_are_text() -> None:
@@ -3665,7 +3671,6 @@ class TestANonFiniteField:
             ({"nan": "NA"}, r"writes NaN as 'NA', which polars reads as no number$"),
             ({"nan": " NaN"}, r"writes NaN as ' NaN', which polars reads as no number$"),
             ({"nan": ""}, r"writes NaN as '', which polars reads as no number$"),
-            ({"inf": 1}, r"writes positive infinity as 1, which polars reads as no number$"),
         ],
     )
     def test_a_word_that_is_none_of_its_value_s_is_refused_when_built(
@@ -3898,9 +3903,9 @@ class TestANumberedField:
             (Annotated[int | None, fr.Numbered(of="file")], "so it is an int, each row's number"),
             (Annotated[int, fr.Numbered(of="file"), Label("Row")], "no cell holds it and it takes no Label"),
             (Annotated[int, fr.Numbered(of="file", start=0)], "which numbers its rows itself, from no 0"),
-            (Annotated[int, fr.Numbered(of="sheet")], "by the file or the table, not 'sheet'"),  # ty: ignore[invalid-argument-type]
+            (Annotated[int, fr.Numbered(of="sheet")], r"Numbered's of is 'sheet', not one of \['file', 'table'\]$"),  # ty: ignore[invalid-argument-type]
             (Annotated[int, fr.Numbered(of="file"), fr.Numbered(of="table")], "Numbered 2 times"),
-            (Annotated[int, fr.Numbered(of="table", start=1.5)], r"from a whole number, not 1\.5"),  # ty: ignore[invalid-argument-type]
+            (Annotated[int, fr.Numbered(of="table", start=1.5)], r"Numbered's start is 1\.5, not an int$"),  # ty: ignore[invalid-argument-type]
             (Annotated[int, fr.Numbered(of="file"), fr.Spilled()], "no cell holds it and it takes no Spilled"),
         ],
         ids=["a str", "an optional int", "a label", "a start", "neither", "twice", "a start of no int", "spilled"],

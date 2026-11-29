@@ -62,7 +62,7 @@ from flatread.fields import (
     Span,
     Spilled,
 )
-from flatread.next._model import Cleaner, ReadContext, Table
+from flatread.next._model import Cleaner, ReadContext, Table, _check_settings
 
 __all__ = ["Engine"]
 
@@ -511,6 +511,8 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     no int or takes another marker, or a ``Spilled`` one that is no text or a ``Cell``'s.
     """
     metadata = _metadata(field.type)
+    for marker in metadata:  # a marker's settings, before any reads one
+        _check_settings(marker, f"the field {field.name!r}'s")
     cell = _marker(metadata, Cell)
     joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
@@ -665,16 +667,10 @@ def _check_numbered(field: msgspec.structs.FieldInfo, scalar: object, metadata: 
         msg = f"the field {field.name!r} is Numbered {len(markers)} times, and a row has one number"
         raise LayoutError(msg)
     numbered = markers[0]
-    if numbered.of not in ("file", "table"):
-        msg = f"the field {field.name!r} is numbered by the file or the table, not {numbered.of!r}"
-        raise LayoutError(msg)
     if numbered.of == "file" and numbered.start != 1:
         msg = (
             f"the field {field.name!r} is numbered by the file, which numbers its rows itself, from no {numbered.start}"
         )
-        raise LayoutError(msg)
-    if type(numbered.start) is not int:
-        msg = f"the field {field.name!r} is numbered from a whole number, not {numbered.start!r}"
         raise LayoutError(msg)
     if scalar is not int or types.NoneType in typing.get_args(_bare(field.type)):
         msg = f"the field {field.name!r} is Numbered, so it is an int, each row's number, not {_bare(field.type)!r}"

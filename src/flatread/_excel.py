@@ -1,13 +1,14 @@
 """A workbook opened safely, each sheet's span bounded before it loads; BIFF3 and BIFF4 read through xlrd."""
 
 import contextlib
+import datetime as dt
 import html
 import io
 import re
 import struct
 import typing
 import zipfile
-from collections.abc import Collection, Generator, Iterable, Iterator
+from collections.abc import Collection, Generator, Iterable, Iterator, Mapping
 from typing import Final
 
 import fastexcel
@@ -160,6 +161,47 @@ def _column_letters(at: int) -> str:
         number, rest = divmod(number - 1, 26)
         letters = chr(ord("A") + rest) + letters
     return letters
+
+
+#: The day fastexcel reads Excel's serial 60 as, serial 59's: Excel's 1900 date system counts a 1900-02-29 there, a day
+#: no calendar has.
+_DAY_59: Final = dt.date(1900, 2, 28)
+
+
+def _refuse_day_60(
+    workbook: typing.Any,  # noqa: ANN401 (fastexcel's workbook, which fastexcel types loosely)
+    name: str,
+    places: Mapping[str, int],
+    *,
+    kinds: pl.DataFrame,
+    moments: pl.DataFrame,
+) -> None:
+    """Refuse a date cell of sheet *name* on Excel's serial 60, 1900-02-29, as xlrd's reading of a BIFF one is refused.
+
+    fastexcel reads it as serial 59's day, 1900-02-28, so a column whose moment cells hold that day is loaded once more,
+    as durations, its cells' serials; any other costs nothing. *places* is each grid column's place in the sheet (``A``
+    is 0), and *kinds* and *moments* are the grid's. A 1904 workbook's serial 60 is 1904-03-01, which loads nothing.
+    """
+    near = [c for c in places if ((kinds[c] == "moment") & (moments[c].dt.date() == _DAY_59)).any()]
+    if not near:
+        return
+    with _loading(f"the workbook's {name!r} sheet will not load its dates"):
+        serials = workbook.load_sheet(
+            name,
+            header_row=None,
+            skip_rows=0,
+            use_columns=[places[c] for c in near],
+            dtypes={places[c]: "duration" for c in near},
+        ).to_polars()
+    if serials.shape != (kinds.height, len(near)):
+        msg = f"the {name!r} sheet's duration load is {serials.shape}, not {(kinds.height, len(near))}"
+        raise ReadError(msg)
+    for c, serial in zip(near, serials.iter_columns(), strict=True):
+        # A date cell alone: fastexcel loads a number cell as no duration, and the datetime load as a moment.
+        if (day_60 := (kinds[c] == "moment") & (serial.dt.total_days() == 60)).any():  # noqa: PLR2004 (the day itself)
+            cell = f"{_column_letters(places[c])}{day_60.arg_true()[0] + 1}"  # its sheet row, from 1
+            msg = f"the cell {cell} is Excel's day 60, 1900-02-29, which no calendar has"
+            raise ReadError(msg)
 
 
 def _column_number(letters: bytes) -> int:

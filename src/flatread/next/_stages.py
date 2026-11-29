@@ -647,7 +647,7 @@ class Sheet:
         """
         import fastexcel  # noqa: PLC0415 (the excel extra)
 
-        from flatread._excel import _BoundedXlsx, _loading, _workbook  # noqa: PLC0415
+        from flatread._excel import _BoundedXlsx, _loading, _refuse_day_60, _workbook  # noqa: PLC0415
 
         body = stream.read()
         if _biff(body):
@@ -731,6 +731,7 @@ class Sheet:
                 .alias(c)
                 for c in timed
             )
+            _refuse_day_60(workbook, name, {c: places[int(c)] for c in timed}, kinds=kinds, moments=moments)
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
         cells = Cells(
             text=text,
@@ -1409,6 +1410,14 @@ class Preamble:
         return _matched(_header_table(grid.slice(int(found[0])), read, header_rule=self.header), self.header, read)
 
 
+def _counted(match: re.Match[str], what: str) -> int:
+    """Return the number of rows a *what*'s ``count`` group states (a trailer's, a title's), or raise ``ReadError``."""
+    if (text := match["count"]) is None or not (text.isascii() and text.isdigit()):
+        msg = f"the {what}'s count {text!r} is not a number of rows"
+        raise ReadError(msg)
+    return int(text)
+
+
 @dataclasses.dataclass(frozen=True)
 class Trailer:
     """The file's last row is a trailer (a record count, a stamp), its text fullmatching *pattern*, not a row.
@@ -1440,7 +1449,7 @@ class Trailer:
         read.matches["trailer"] = match
         read.stated.update({field: match[field] for field in self.stated})
         table = _matched(_header_table(grid.slice(0, -1), read, header_rule=self.header), self.header, read)
-        if "count" in self.pattern.groupindex and int(match["count"]) != table.cells.height:
+        if "count" in self.pattern.groupindex and _counted(match, "trailer") != table.cells.height:
             msg = f"the trailer counts {match['count']} rows, and the body holds {table.cells.height}"
             raise ControlTotalError(msg)
         return table
@@ -1584,6 +1593,10 @@ class Given:
     def __post_init__(self) -> None:
         _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
         object.__setattr__(self, "values", dict(self.values))
+        for field, value in self.values.items():
+            if value is not None and not isinstance(value, str):
+                msg = f"the given value {value!r} of {field!r} is no text, its field's cells' kind"
+                raise LayoutError(msg)
 
     @property
     def stated(self) -> frozenset[str]:
@@ -1612,10 +1625,7 @@ class Given:
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
-        if stray := self.values.keys() - set(getattr(read.row, "__struct_fields__", read.columns)):
-            msg = f"the given fields {sorted(stray)} are no fields of the row"
-            raise LayoutError(msg)
-        read.stated.update(self.values)
+        read.stated.update(self.values)  # each a field of the row's: the reader refuses another when it is built
         return self.table.find(grid, read)
 
 
@@ -1791,7 +1801,7 @@ class Titled:
             read.matches[f"title {at}"] = match
         table = _matched(_header_table(grid.slice(len(self.titles)), read, header_rule=self.header), self.header, read)
         for match in read.matches.values():
-            if "count" in match.re.groupindex and int(match["count"]) != table.cells.height:
+            if "count" in match.re.groupindex and _counted(match, "title") != table.cells.height:
                 msg = f"a title counts {match['count']} rows, and the body holds {table.cells.height}"
                 raise ControlTotalError(msg)
         return table
