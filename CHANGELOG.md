@@ -306,7 +306,10 @@ observations in 285 ms where it took 1.2 s. Where a read differs:
   subset: its entities in attribute values and its attributes' declared types (an `NMTOKEN`'s spaces dropped) changed
   what the message read as, and SDMX-ML declares none.
 - **A message declaring an encoding other than UTF-8** is refused (`EncodingError`), where lxml decoded it: SDMX-ML is
-  UTF-8, and a UTF-16 message is refused as bytes that are not.
+  UTF-8, and a UTF-16 message is refused as bytes that are not. A `Transcoded` source under `Sdmx` is refused as
+  before, its `LayoutError` saying what `Sdmx` reads: a message's own bytes, as UTF-8.
+- **A message of nothing but whitespace** raises `EmptyBodyError`, as every other format's empty body does, where
+  lxml raised a plain `ReadError` for an empty one and `TruncatedFileError` for a blank one.
 - **A message that is not well-formed XML** is refused in the core's own words (`the body is not well-formed XML: it
   ends inside a tag, line 1, column 570`), where it gave libxml2's. A message cut short is `TruncatedFileError`
   wherever it is cut, where libxml2 placed some cuts before the end (a plain `ReadError`) and read one inside a

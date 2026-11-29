@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "flatread's native core: the delimited-text tokenizer and the sheet reader, as a CPython extension."
+description = "flatread's native core: the CSV and fixed-width splitters, the typers, the date kernel, the sheet reader and the SDMX parser, as a CPython extension."
 publish = false
 repository = "https://github.com/kelsayed17/flatread"
 

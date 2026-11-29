@@ -932,8 +932,6 @@ _XML = {
     "of more": b"<?xml version='1.0' foo='bar'?>" + sdmx.message(sdmx.GOOD),
     "out of order": b"<?xml version='1.0' standalone='yes' encoding='UTF-8'?>" + sdmx.message(sdmx.GOOD),
     "two roots": sdmx.message(sdmx.GOOD) * 2,
-    "an empty body": b"",
-    "a blank one": b"  \n ",
     "a declaration alone": b"<?xml version='1.0'?>",
     "a prefix bound to no namespace": _in_header(b"<x:h xmlns:p=''/>"),
     "xml bound elsewhere": _in_header(b'<x:h xmlns:xml="urn:o"/>'),

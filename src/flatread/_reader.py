@@ -370,10 +370,14 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
     from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder, _sources  # noqa: PLC0415
 
     if getattr(format, "decodes", False) and any(isinstance(stage, Transcoded) for stage in _sources(source)):
-        msg = (
-            f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
-            " source, which hands it UTF-8"
+        reads = (
+            "reads a message's own bytes, as UTF-8, and refuses one declared in another encoding: it takes no"
+            " Transcoded source"
+            if isinstance(format, Sdmx)
+            else "decodes its own bytes, in the encoding its file declares: it takes no Transcoded source, which hands"
+            " it UTF-8"
         )
+        msg = f"{type(format).__name__} {reads}"
         raise LayoutError(msg)
     held = engine.held
     if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value

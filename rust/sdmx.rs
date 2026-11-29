@@ -102,6 +102,7 @@ impl Fault {
         match self {
             Fault::Stop(Stop::Python(e)) => e,
             Fault::Stop(Stop::Fence) => SdmxError::new_err(("loose",)),
+            Fault::Stop(Stop::Empty) => SdmxError::new_err(("nothing",)),
             Fault::Stop(Stop::Malformed(kind, words)) => {
                 let why = match kind {
                     Kind::Cut => "cut",

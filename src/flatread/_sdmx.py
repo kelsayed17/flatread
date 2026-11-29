@@ -1,25 +1,15 @@
 """An SDMX message's namespaces, a cap on what lies outside its series, and the words for each refusal of one."""
 
 from collections.abc import Mapping
-from typing import Final, Literal
+from typing import Final
 
-from flatread.errors import EncodingError, ReadError, TruncatedFileError, UnknownLayoutError
+from flatread.errors import EmptyBodyError, EncodingError, ReadError, TruncatedFileError, UnknownLayoutError
 
-type Version = Literal["1.0", "2.1"]
-
-
-#: Each version's namespaces, under the prefixes its specification's own examples write.
-_NAMESPACES: Final[Mapping[Version, Mapping[str, str]]] = {
-    "1.0": {
-        "message": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message",
-        "structure": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/structure",
-        "common": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common",
-    },
-    "2.1": {
-        "mes": "http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message",
-        "str": "http://www.sdmx.org/resources/sdmxml/schemas/v2_1/structure",
-        "com": "http://www.sdmx.org/resources/sdmxml/schemas/v2_1/common",
-    },
+#: SDMX-ML 1.0's namespaces, under the prefixes its specification's own examples write.
+_NAMESPACES: Final[Mapping[str, str]] = {
+    "message": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message",
+    "structure": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/structure",
+    "common": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common",
 }
 
 
@@ -31,6 +21,7 @@ _LOOSE: Final = 1 << 20
 #: Each refusal of a message by the native core (``_native.read_sdmx``), by why: the error it raises, and its words,
 #: formatted (``str.format``) with what the core found and the read's names (``Sdmx._refused``).
 _REFUSED: Final[Mapping[str, tuple[type[ReadError], str]]] = {
+    "nothing": (EmptyBodyError, "{name} is empty"),
     "cut": (TruncatedFileError, "{name} is not well-formed XML: {0}"),
     "undecoded": (EncodingError, "{name} is not well-formed XML: {0}"),
     "malformed": (ReadError, "{name} is not well-formed XML: {0}"),

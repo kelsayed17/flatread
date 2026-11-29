@@ -978,6 +978,16 @@ def test_a_message_of_a_dtd_or_in_another_encoding_than_utf8_is_refused(
     assert (type(caught.value), str(caught.value)) == (error, message)
 
 
+@pytest.mark.parametrize("body", [b"", b" \r\n\t ", b"\xef\xbb\xbf\n"], ids=["empty", "blank", "a byte order mark"])
+def test_a_message_of_nothing_but_whitespace_is_an_empty_body(body: bytes) -> None:
+    with pytest.raises(EmptyBodyError) as caught:
+        _observations().frame(body)
+    assert (type(caught.value), str(caught.value)) == (EmptyBodyError, "the body is empty")
+    with pytest.raises(EmptyBodyError) as caught:
+        _observations(fr.Zip(re.compile(r"[^/]*\.xml"))).frame(_zip(("T.xml", body)))
+    assert (str(caught.value), caught.value.member) == ("T.xml is empty", "T.xml")
+
+
 def test_a_zipped_message_whose_member_will_not_inflate_raises_naming_it() -> None:
     body = bytearray(_zip(("T.xml", sdmx.message(*[sdmx.one(f"S{n}".encode(), sdmx.TWO) for n in range(50)]))))
     body[60] ^= 0xFF
@@ -1443,11 +1453,14 @@ def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
     row: type[msgspec.Struct],
     format: fx.Parser,  # noqa: A002 (the stage's name)
 ) -> None:
-    message = (
-        f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
-        " source, which hands it UTF-8"
+    reads = (
+        "reads a message's own bytes, as UTF-8, and refuses one declared in another encoding: it takes no Transcoded"
+        " source"
+        if isinstance(format, fr.Sdmx)
+        else "decodes its own bytes, in the encoding its file declares: it takes no Transcoded source, which hands it"
+        " UTF-8"
     )
-    with pytest.raises(LayoutError, match=_exactly(message)):
+    with pytest.raises(LayoutError, match=_exactly(f"{type(format).__name__} {reads}")):
         fr.Reader(row, format, source=fr.Transcoded(["cp1252"]))
 
 

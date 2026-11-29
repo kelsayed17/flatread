@@ -78,6 +78,8 @@ pub enum Stop {
     Python(PyErr),
     /// The read reached the stream's fence ([`Source::fence`]) with bytes beyond it.
     Fence,
+    /// The document holds nothing but whitespace (and a byte order mark).
+    Empty,
     /// The document is not well-formed XML: the kind of fault, and its words (where it stands among them).
     Malformed(Kind, String),
     /// The document declares a document type, which is not read: its entities and its attributes' types would change
@@ -374,6 +376,8 @@ struct Tree {
     attributes: Vec<Attr>,
     /// An empty element read: its end is the next node.
     closing: bool,
+    /// Whether a node other than whitespace has been read: a document of none is empty.
+    held: bool,
     /// The document's first namespace fault, raised where the parse ends.
     noted: Option<String>,
 }
@@ -398,6 +402,7 @@ impl Document {
             bindings: vec![Binding { prefix: "xml".into(), uri: XML.into() }],
             attributes: Vec::new(),
             closing: false,
+            held: false,
             noted: None,
         };
         Self { reader, buf: Vec::new(), tree, first: true }
@@ -426,6 +431,7 @@ impl Document {
             let source = self.reader.get_ref();
             let flagged = source.flagged;
             let tree = &mut self.tree;
+            tree.held |= !matches!(event, Event::Text(_) | Event::Eof);
             let place = tree.place;
             let (kind, words) = match event {
                 Event::Start(_) | Event::Empty(_) if place == Place::Epilog => {
@@ -483,7 +489,7 @@ impl Document {
                 Event::DocType(_) => return Err(Stop::Doctype),
                 Event::Eof => {
                     let source = self.reader.get_ref();
-                    return tree.ended(source.offset == 0, source.position()).map(|()| None);
+                    return tree.ended(source.position()).map(|()| None);
                 }
             };
             return Err(tree.malformed(kind, format!("{words}, {}", source.marked())));
@@ -636,11 +642,11 @@ impl Tree {
         }
     }
 
-    /// The document's end, at *end*: refused where it ends inside its root or before it (*empty* if it holds no byte),
-    /// or where it holds a namespace fault.
-    fn ended(&mut self, empty: bool, end: Position) -> Result<(), Stop> {
+    /// The document's end, at *end*: refused where it is empty, ends inside its root or before it, or holds a
+    /// namespace fault.
+    fn ended(&mut self, end: Position) -> Result<(), Stop> {
         match self.place {
-            Place::Prolog if empty => Err(self.malformed(Kind::Other, "it holds no element".into())),
+            Place::Prolog if !self.held => Err(Stop::Empty),
             Place::Prolog => Err(self.malformed(Kind::Cut, format!("it ends before its root element, {end}"))),
             Place::Root => {
                 let inner = &self.names[self.open.last().expect("an element is open").name..];
