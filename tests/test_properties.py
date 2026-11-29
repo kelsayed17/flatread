@@ -2,7 +2,7 @@
 
 The README promises that no other exception escapes a read. The other suites test that on bodies picked by hand; here
 hypothesis generates them: tables written by Python's :mod:`csv` and as workbooks, read back exactly; those tables cut,
-flipped and spliced; and bytes of no format at all. ``flatread.next`` and the 7.x readers are held to the same rows.
+flipped and spliced; and bytes of no format at all.
 """
 
 import contextlib
@@ -19,13 +19,9 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from flatread import next as fr
-from flatread.delimited import CsvFile
+import flatread as fr
 from flatread.errors import ReadError
 from flatread.fields import Label
-from flatread.markup import XmlFile
-from flatread.pages import HtmlFile
-from flatread.sheets import SheetFile
 from tests.support.xlsx import workbook
 
 if TYPE_CHECKING:
@@ -105,8 +101,7 @@ def test_a_csv_named_in_any_order_reads_back_the_rows_written(rows: list[_Row], 
 
 
 _READERS: dict[str, Callable[[bytes], object]] = {
-    "CsvFile": CsvFile(_Row).rows,
-    "flatread.next Csv": fr.Reader(_Row, fr.Csv()).rows,
+    "Csv": fr.Reader(_Row, fr.Csv()).rows,
 }
 
 
@@ -125,7 +120,6 @@ _SHEET_ROWS = _ROWS.filter(lambda rows: all(row.count is None or abs(row.count) 
 @given(rows=_SHEET_ROWS)
 def test_a_sheet_reads_back_the_rows_written(rows: list[_Row]) -> None:
     body = workbook({"S": [_LABELS, *([row.name, row.count, row.share, row.held] for row in rows)]})
-    assert _same(SheetFile(_Row, sheet="S").rows(body), rows)
     assert _same(fr.Reader(_Row, fr.Sheet(sheet="S")).rows(body), rows)
 
 
@@ -153,22 +147,8 @@ def test_a_damaged_csv_reads_or_raises_read_error(reader: str, rows: list[_Row],
     _reads_or_refuses(_READERS[reader], _damaged(_csv(rows), data))
 
 
-@_SETTINGS
-@given(rows=_ROWS, data=st.data())
-def test_both_csv_readers_read_a_damaged_csv_alike(rows: list[_Row], data: st.DataObject) -> None:
-    body = _damaged(_csv(rows), data)
-    outcomes = []
-    for read in _READERS.values():
-        try:
-            outcomes.append(read(body))
-        except ReadError:
-            outcomes.append(None)
-    assert outcomes[0] == outcomes[1]
-
-
 _SHEETS: dict[str, Callable[[bytes], object]] = {
-    "SheetFile": SheetFile(_Row, sheet="S").rows,
-    "flatread.next Sheet": fr.Reader(_Row, fr.Sheet(sheet="S")).rows,
+    "Sheet": fr.Reader(_Row, fr.Sheet(sheet="S")).rows,
 }
 
 
@@ -206,17 +186,15 @@ class _Long(msgspec.Struct, frozen=True, gc=False):
 
 
 _CUTS: dict[str, Callable[[bytes], object]] = {
-    "flatread.next Cut": fr.Reader(_Row, fr.Csv(), table=fr.Cut(ends="blank", header=fr.Named())).rows,
-    "flatread.next Cut, misquoted and found": fr.Reader(
+    "Cut": fr.Reader(_Row, fr.Csv(), table=fr.Cut(ends="blank", header=fr.Named())).rows,
+    "Cut, misquoted and found": fr.Reader(
         _Row, fr.Csv(misquoted=True), table=fr.Cut(filled=(2, 1), full_rows=True), empty=True
     ).rows,
-    "flatread.next Found": fr.Reader(
-        _Row, fr.Csv(), table=fr.Found(key="name", section="# ", section_field="held")
-    ).rows,
-    "flatread.next Found, open and read long": fr.Reader(
+    "Found": fr.Reader(_Row, fr.Csv(), table=fr.Found(key="name", section="# ", section_field="held")).rows,
+    "Found, open and read long": fr.Reader(
         _Long, fr.Csv(), table=fr.Found(key="name", open=True), shape=fr.Long(keys=re.compile(".+"))
     ).rows,
-    "flatread.next Cut on a sheet": fr.Reader(
+    "Cut on a sheet": fr.Reader(
         _Row, fr.Sheet(sheet="S"), table=fr.Cut(header=fr.Headers(lacking=[(), ("held",)]))
     ).rows,
 }
@@ -249,7 +227,7 @@ _ANY: dict[str, Callable[[bytes], object]] = {
     **_READERS,
     **_SHEETS,
     **_CUTS,
-    "flatread.next Report": fr.Reader(
+    "Report": fr.Reader(
         _Record,
         fr.Text(),
         table=fr.Report(
@@ -259,16 +237,15 @@ _ANY: dict[str, Callable[[bytes], object]] = {
         ),
         empty=True,
     ).rows,
-    "flatread.next Report, keyed": fr.Reader(
+    "Report, keyed": fr.Reader(
         _Keyed,
         fr.Text(splitlines=True),
         table=fr.Report(line=re.compile(r"(?P<name>\S+) +(?P<count>.*)"), framing=[re.compile(r"NAME +(?P<year>.*)")]),
         shape=fr.Keyed(key_field="year"),
     ).rows,
-    "XmlFile": XmlFile(_Record, root="t", record="r").rows,
-    "HtmlFile": HtmlFile(_Record).rows,
-    "flatread.next Html": fr.Reader(_Record, fr.Html()).rows,
-    "flatread.next HtmlRecords": fr.Reader(_Record, fr.HtmlRecords(record="tr"), empty=True).rows,
+    "Xml": fr.Reader(_Record, fr.Xml(root="t", record="r")).rows,
+    "Html": fr.Reader(_Record, fr.Html()).rows,
+    "HtmlRecords": fr.Reader(_Record, fr.HtmlRecords(record="tr"), empty=True).rows,
 }
 
 
@@ -279,14 +256,14 @@ def test_bytes_of_no_format_read_or_raise_read_error(reader: str, body: bytes) -
     _reads_or_refuses(_ANY[reader], body)
 
 
-@pytest.mark.parametrize("reader", ["XmlFile", "HtmlFile", "flatread.next Html", "flatread.next HtmlRecords"])
+@pytest.mark.parametrize("reader", ["Xml", "Html", "HtmlRecords"])
 @_SETTINGS
 @given(names=st.lists(_NAMES, min_size=1, max_size=5), data=st.data())
 def test_damaged_markup_reads_or_raises_read_error(reader: str, names: list[str], data: st.DataObject) -> None:
     escaped = [name.replace("&", "&amp;").replace("<", "&lt;") for name in names]
-    if reader == "XmlFile":
+    if reader == "Xml":
         body = "<t>" + "".join(f"<r><name>{n}</name><count>1</count></r>" for n in escaped) + "</t>"
-    elif reader == "flatread.next HtmlRecords":
+    elif reader == "HtmlRecords":
         body = "<table>" + "".join(f"<tr><name>{n}</name><count>1</count></tr>" for n in escaped) + "</table>"
     else:
         rows = "".join(f"<tr><td>{n}</td><td>1</td></tr>" for n in escaped)

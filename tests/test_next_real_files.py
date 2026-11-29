@@ -18,13 +18,13 @@ import msgspec
 import polars as pl
 import pytest
 
-from flatread import next as fr
+import flatread as fr
 from flatread.fields import Format, Label
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from flatread.next import extend as fx
+    from flatread import extend as fx
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 

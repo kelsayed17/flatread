@@ -27,7 +27,7 @@ from flatread._columns import Column
 from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
-    from flatread.next._stages import Layout
+    from flatread._stages import Layout
 
 __all__ = [
     "Cells",

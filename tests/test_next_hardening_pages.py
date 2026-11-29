@@ -20,12 +20,12 @@ from lxml import etree
 from pdfminer import pdftypes
 
 import flatread._pdf
-from flatread import next as fr
+import flatread as fr
 from flatread._html import anchor, cell_text, cells, href, parse_html, rows, table_header
 from flatread._pdf import text_layer
 from flatread._xml import parse_xml
 from flatread.errors import EmptyBodyError, RaggedRowError, ReadError
-from flatread.next import extend as fx
+from flatread import extend as fx
 from tests.support import html
 from tests.support.pdf import document, pdf
 

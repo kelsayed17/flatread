@@ -62,7 +62,7 @@ from flatread.fields import (
     Span,
     Spilled,
 )
-from flatread.next._model import Cleaner, ReadContext, Table, _check_settings
+from flatread._model import Cleaner, ReadContext, Table, _check_settings
 
 __all__ = ["Engine"]
 

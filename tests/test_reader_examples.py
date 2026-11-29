@@ -11,7 +11,7 @@ import inspect
 import re
 from pathlib import Path
 
-from flatread import next as fr
+import flatread as fr
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "examples"
 _README = (_EXAMPLES / "README.md").read_text(encoding="utf-8")

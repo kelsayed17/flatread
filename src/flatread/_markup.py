@@ -13,8 +13,8 @@ import polars as pl
 
 from flatread._columns import Column
 from flatread.errors import ReadError
-from flatread.next._model import Cells, ReadContext, Stream, TableFinder
-from flatread.next._stages import records_of
+from flatread._model import Cells, ReadContext, Stream, TableFinder
+from flatread._stages import records_of
 
 if typing.TYPE_CHECKING:
     from lxml import etree

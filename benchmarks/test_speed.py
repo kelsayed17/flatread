@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Annotated
 import msgspec
 import pytest
 
-from flatread import next as fr
+import flatread as fr
 from flatread.archives import ZippedFile
 from flatread.delimited import CsvFile
 from flatread.fields import Format, Label, Span
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from pytest_codspeed import BenchmarkFixture
 
-    from flatread.next import extend as fx
+    from flatread import extend as fx
     from flatread.pdf import PdfLine
 
 

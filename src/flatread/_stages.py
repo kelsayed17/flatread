@@ -27,8 +27,8 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.next._headers import _LACKED, _laid_out
-from flatread.next._model import (
+from flatread._headers import _LACKED, _laid_out
+from flatread._model import (
     Cells,
     Grid,
     HeaderRule,
@@ -45,8 +45,8 @@ from flatread.next._model import (
 if typing.TYPE_CHECKING:
     from lxml import etree
 
-    from flatread.next._model import PdfLine
-    from flatread.next._reader import Reader
+    from flatread._model import PdfLine
+    from flatread._reader import Reader
 
 __all__ = [
     "Beside",
@@ -1151,14 +1151,14 @@ class Derived:
 
     *shape* takes the inner reader's frame and that read's context (its trailer's match) and returns a String frame of
     the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates). The
-    inner read is :func:`flatread.next.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
+    inner read is :func:`flatread.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
     """
 
     inner: Reader[typing.Any]
     shape: Callable[[pl.DataFrame, ReadContext], pl.DataFrame]
 
     def __post_init__(self) -> None:
-        from flatread.next._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
+        from flatread._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
 
         if not isinstance(self.inner, Reader):
             msg = f"Derived reads its file through another reader first, not {self.inner!r}"
@@ -1169,7 +1169,7 @@ class Derived:
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the shaped frame as a grid whose header is its columns."""
-        from flatread.next._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
+        from flatread._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
 
         frame, inner = frame_and_context(self.inner, stream.read())
         read.matches.update(inner.matches)

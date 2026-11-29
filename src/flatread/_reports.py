@@ -24,7 +24,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.next._model import Grid, Lines, ReadContext, Stream, Table
+from flatread._model import Grid, Lines, ReadContext, Stream, Table
 
 __all__ = ["Keyed", "Report", "Text"]
 

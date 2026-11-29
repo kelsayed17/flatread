@@ -17,7 +17,7 @@ names is one flatread exports.
 
 ### `Csv`
 
-[`csv_file.csv`](csv_file.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv())` ([`Csv`](../../src/flatread/next/_stages.py)).
+[`csv_file.csv`](csv_file.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv())` ([`Csv`](../../src/flatread/_stages.py)).
 
 A clean CSV: one header line, then a row per line, CRLF. The header is the struct's labels in order (`Header`, the default table finder), and each cell is read exactly as written: a number padded with spaces is refused, and a text cell of spaces is that text.
 
@@ -30,7 +30,7 @@ Trade Date,Futures,Open,High,Low,Close,Settle,Change,Total Volume,EFP,Open Inter
 
 ### `Csv(quote=None)`
 
-[`csv_file-quotechar.txt`](csv_file-quotechar.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(separator="\t", quote=None))` ([`Csv`](../../src/flatread/next/_stages.py)).
+[`csv_file-quotechar.txt`](csv_file-quotechar.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(separator="\t", quote=None))` ([`Csv`](../../src/flatread/_stages.py)).
 
 A TSV whose 1997 FBO name holds an unpaired quote (`B.A., "RABOB`). The file quotes no cell, and `quote=None` reads every `"` as text. With the default quote this excerpt reads alike, as a quote inside an unquoted cell is text to Python's `csv` module too; a cell that opened with one would be read as quoted, up to the next quote, lines and all.
 
@@ -44,7 +44,7 @@ REP	REPRESENTATIVE OFFICE	RABOBANK NEDERLAND CHICAGO REP	CHICAGO, IL	IL	7	0	 	 	
 
 ### `Csv(closing="always")`
 
-[`csv_file-closingseparator.csv`](csv_file-closingseparator.csv), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Csv(closing="always"))` ([`Csv`](../../src/flatread/next/_stages.py)).
+[`csv_file-closingseparator.csv`](csv_file-closingseparator.csv), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Csv(closing="always"))` ([`Csv`](../../src/flatread/_stages.py)).
 
 Every line, the header too, ends with one comma more: a separator closing the line, past its last cell. A line without it raises `RaggedRowError`, naming it. Unlike [`Headers(blank=...)`](#headersblank), the closing cell has no label of its own. The symbols are padded (`A     `): a text field reads them as written, and a `Padded()` cleaner strips them.
 
@@ -57,7 +57,7 @@ AAAU  ,0.00,8692000.00,
 
 ### `Csv(closing="sometimes")`
 
-[`csv_file-closingseparator-sometimes.csv`](csv_file-closingseparator-sometimes.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(closing="sometimes"))` ([`Csv`](../../src/flatread/next/_stages.py)).
+[`csv_file-closingseparator-sometimes.csv`](csv_file-closingseparator-sometimes.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(closing="sometimes"))` ([`Csv`](../../src/flatread/_stages.py)).
 
 From 2005-04-14 the rows end with a comma past the header's last cell: a separator just before a line ending is dropped where written, so a row whose real last cell is empty would be one short and raise. Under [`"always"`](#csvclosingalways), every line ends with one, the header's too. The dates are written `4/12/2005` and `04/14/2005`, so their field's `Format("%m/%d/%Y", alternatives=("%-m/%-d/%Y",))` names both.
 
@@ -71,7 +71,7 @@ Trade Date,Futures,Open,High,Low,Close,Settle,Change,Total Volume,EFP,Open Inter
 
 ### `Csv(misquoted=True)`
 
-[`csv_text-misquoted.csv`](csv_text-misquoted.csv), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Csv(misquoted=True), table=fr.Cut(ends="blank"), cells=[fr.Thousands()])` ([`Csv`](../../src/flatread/next/_stages.py)).
+[`csv_text-misquoted.csv`](csv_text-misquoted.csv), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Csv(misquoted=True), table=fr.Cut(ends="blank"), cells=[fr.Thousands()])` ([`Csv`](../../src/flatread/_stages.py)).
 
 Monthly rows quoted cleanly, then prose notes cut at fixed widths that misquote (`"ts." Holdings o"`). `misquoted=True` reads a quote that does not close its cell as text, and a cell left open at the end runs to it; with the default, the excerpt raises (`',' expected after '"'`). Unlike [`Csv(quote=None)`](#csvquotenone), a clean quoted cell still holds its commas (`"5,367"`). `Cut(ends="blank")` ends the rows at the `""` line, so the notes are not read. The excerpt opens below the file's header, which it leaves out.
 
@@ -90,7 +90,7 @@ Monthly rows quoted cleanly, then prose notes cut at fixed widths that misquote 
 
 ### `Csv`, after a byte order mark
 
-[`found_csv.csv`](found_csv.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv())` ([`Csv`](../../src/flatread/next/_stages.py)).
+[`found_csv.csv`](found_csv.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv())` ([`Csv`](../../src/flatread/_stages.py)).
 
 A CSV export opening with a UTF-8 byte order mark before its header (`Year,Type,Count`). `Csv` drops one mark; a body opening with two raises `EncodingError`. [`Found`](#found) reads such an export whose header stands below titles.
 
@@ -104,7 +104,7 @@ Year,Type,Count
 
 ### `Sheet`
 
-[`sheet_file.txt`](sheet_file.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes. Read by `Reader(Row, fr.Sheet(sheet="Sheet1"))` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`sheet_file.txt`](sheet_file.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes. Read by `Reader(Row, fr.Sheet(sheet="Sheet1"))` ([`Sheet`](../../src/flatread/_stages.py)).
 
 A clean table: the header in row 1, then typed rows to the sheet's end (rows 2 to 392481). Each cell is of the kind the workbook stored, beside its text: `45001` is a number cell, and `'2005-01'` a text cell, read by its field's `Format("%Y-%m")`. `sheet` names the sheet.
 
@@ -124,7 +124,7 @@ Its twin: [`AsWritten`](#aswritten) reads a number cell as its text, every digit
 
 ### `Sheet(sheet=None)`
 
-[`one_sheet.txt`](one_sheet.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes (sheet `YNGSUB`). Read by `Reader(Row, fr.Sheet(), shape=fr.Long(keys=re.compile(r"YNGSUB\d{2}Q[1-4]")), null_values=["#N/A"])` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`one_sheet.txt`](one_sheet.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes (sheet `YNGSUB`). Read by `Reader(Row, fr.Sheet(), shape=fr.Long(keys=re.compile(r"YNGSUB\d{2}Q[1-4]")), null_values=["#N/A"])` ([`Sheet`](../../src/flatread/_stages.py)).
 
 The workbook's one sheet is named after its variable (`YNGSUB`): `sheet=None`, the default, reads the workbook's one sheet whatever its name. `DATE` (`1947:Q1`, read by `Format("%Y:Q%q")`) is followed by a column per vintage, read long; `'#N/A'` is a text cell, one of the reader's words for no value.
 
@@ -140,7 +140,7 @@ The workbook's one sheet is named after its variable (`YNGSUB`): `sheet=None`, t
 
 ### `Sheet(sheet=0)`
 
-[`found_sheet.txt`](found_sheet.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Sheet(sheet=0), table=fr.Found(key="name"))` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`found_sheet.txt`](found_sheet.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Sheet(sheet=0), table=fr.Found(key="name"))` ([`Sheet`](../../src/flatread/_stages.py)).
 
 A workbook's first sheet, by its place (`0` is the first): two title rows, then the header, which [`Found`](#found) finds by its key field's label, merged cells leaving blank columns between the labels. `sheet` may also be a compiled pattern, the one sheet whose whole name fullmatches it.
 
@@ -158,7 +158,7 @@ A workbook's first sheet, by its place (`0` is the first): two title rows, then 
 
 ### `Sheet(every=True)`
 
-[`every_sheet.txt`](every_sheet.txt), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Sheet(sheet=re.compile(r"ngsstats (?P<year>\d{4}) \(\d{4}-\d{4}\) ?"), every=True), table=fr.Cut(header_row=3, above=1, ends="blank"), shape=fr.Long(keys=..., key_count=2, beside=["date_last_year"]))` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`every_sheet.txt`](every_sheet.txt), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Sheet(sheet=re.compile(r"ngsstats (?P<year>\d{4}) \(\d{4}-\d{4}\) ?"), every=True), table=fr.Cut(header_row=3, above=1, ends="blank"), shape=fr.Long(keys=..., key_count=2, beside=["date_last_year"]))` ([`Sheet`](../../src/flatread/_stages.py)).
 
 One sheet per year, each named `ngsstats YYYY (YYYY-YYYY)` (the last with a trailing space). `every=True` reads every sheet whose whole name fullmatches the pattern, in workbook order, each as a file of its own, and the group `year` states that field on its sheet's rows. On each sheet, a statistic in row 2 heads its regions in row 3, read long; each heading and label is read stripped (` East` is `East`). The older sheets end with notes below an empty row.
 
@@ -179,7 +179,7 @@ One sheet per year, each named `ngsstats YYYY (YYYY-YYYY)` (the last with a trai
 
 ### `Sheet(blank_rows="drop")`
 
-[`sheet_file-blankrows-drop.txt`](sheet_file-blankrows-drop.txt), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Sheet(sheet="Sheet1", blank_rows="drop"), table=fr.Header(header_row=3))` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`sheet_file-blankrows-drop.txt`](sheet_file-blankrows-drop.txt), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Sheet(sheet="Sheet1", blank_rows="drop"), table=fr.Header(header_row=3))` ([`Sheet`](../../src/flatread/_stages.py)).
 
 Row 3536, between 1999-12-31 and 2000-01-03, is empty: `"drop"` reads it as no row, where the default, `"refuse"`, raises. Unlike [`"keep"`](#sheetblank_rowskeep), no row stands for it: the dates around it are all the table holds. `header_row=3` drops the title above the header unread.
 
@@ -199,7 +199,7 @@ Row 3536, between 1999-12-31 and 2000-01-03, is empty: `"drop"` reads it as no r
 
 ### `Sheet(blank_rows="keep")`
 
-[`sheet_file-blankrows-keep.txt`](sheet_file-blankrows-keep.txt), an excerpt of a file the CFTC publishes (sheet `9a`). Read by `Reader(Row, fr.Sheet(sheet="9a", blank_rows="keep"))` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`sheet_file-blankrows-keep.txt`](sheet_file-blankrows-keep.txt), an excerpt of a file the CFTC publishes (sheet `9a`). Read by `Reader(Row, fr.Sheet(sheet="9a", blank_rows="keep"))` ([`Sheet`](../../src/flatread/_stages.py)).
 
 Rows 10, 16 and 19 between the product groups are empty and stay rows of no values. Unlike [`"drop"`](#sheetblank_rowsdrop), each is a row, since the table numbers its rows by place (a field marked `Numbered(of="table")`). The note in row 21 reads as a row too, of its first cell alone.
 
@@ -225,7 +225,7 @@ Rows 10, 16 and 19 between the product groups are empty and stay rows of no valu
 
 ### `Sheet(text_numbers=True)`
 
-[`text_numbers_sheet.txt`](text_numbers_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart2_headlineCPI_contr_YoY`). Read by `Reader(Row, fr.Sheet(sheet="chart2_headlineCPI_contr_YoY", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["notes"])), cells=[fr.Padded()], null_values=["NA"])` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`text_numbers_sheet.txt`](text_numbers_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart2_headlineCPI_contr_YoY`). Read by `Reader(Row, fr.Sheet(sheet="chart2_headlineCPI_contr_YoY", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["notes"])), cells=[fr.Padded()], null_values=["NA"])` ([`Sheet`](../../src/flatread/_stages.py)).
 
 Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). `text_numbers=True` reads a number field's text cell as its text's number, strictly, where a number field otherwise refuses a text cell; `Padded()` strips the spaces first, and `NA` is a word for no value. A field marked `NumberText()` reads so alone. The notes column I is not read.
 
@@ -242,7 +242,7 @@ Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). `t
 
 ### `Sheet`, a BIFF3 workbook
 
-[`biff_sheet.txt`](biff_sheet.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes (sheet `Sheet 1`). Read by `Reader(Row, fr.Sheet(sheet="Sheet 1"), shape=fr.Long(keys=...), null_values=["#N/A"])` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`biff_sheet.txt`](biff_sheet.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes (sheet `Sheet 1`). Read by `Reader(Row, fr.Sheet(sheet="Sheet 1"), shape=fr.Long(keys=...), null_values=["#N/A"])` ([`Sheet`](../../src/flatread/_stages.py)).
 
 A BIFF3 workbook, which calamine cannot open: `Sheet` knows it by the record it opens with and reads it through xlrd, so no option asks for it. Each cell is of the kind xlrd reads, a number to every digit, an error cell its code as text (`#N/A`), here one of the reader's words for no value.
 
@@ -264,7 +264,7 @@ A BIFF3 workbook, which calamine cannot open: `Sheet` knows it by the record it 
 
 ### `Sheet`, a header of date cells
 
-[`typed_header_sheet.txt`](typed_header_sheet.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Factor`). Read by `Reader(Row, fr.Sheet(sheet="Factor"), shape=fr.Long(keys=re.compile(r"\d{4}-\d{2}-\d{2} 00:00:00")))` ([`Sheet`](../../src/flatread/next/_stages.py)).
+[`typed_header_sheet.txt`](typed_header_sheet.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Factor`). Read by `Reader(Row, fr.Sheet(sheet="Factor"), shape=fr.Long(keys=re.compile(r"\d{4}-\d{2}-\d{2} 00:00:00")))` ([`Sheet`](../../src/flatread/_stages.py)).
 
 Header row 1 is date cells, one month per column. A sheet's header is read from its own row, a date cell as its text (`1966-12-31 00:00:00`), so a `Long` shape's keys match that text and its key field reads it: `Annotated[dt.date, fr.Format("%Y-%m-%d 00:00:00")]`.
 
@@ -279,7 +279,7 @@ Header row 1 is date cells, one month per column. A sheet's header is read from 
 
 ### `Fixed`
 
-[`fixed_width_file-header.txt`](fixed_width_file-header.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Fixed(), table=fr.Headerless(skip=1))` ([`Fixed`](../../src/flatread/next/_stages.py)).
+[`fixed_width_file-header.txt`](fixed_width_file-header.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Fixed(), table=fr.Headerless(skip=1))` ([`Fixed`](../../src/flatread/_stages.py)).
 
 OCC's volumes: no header line at all, the rows straight under a title line, their cells run together (`A000000008000000000000000020OSTK`). `Fixed` cuts each line at its fields' `Span`s, so columns may touch, and refuses a line of another layout, naming it; `Headerless(skip=1)` drops the title unread.
 
@@ -296,7 +296,7 @@ ZYME  ZYME  L000000029000000000000000029OSTK
 
 ### `Text`
 
-[`text_file.txt`](text_file.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]))` ([`Text`](../../src/flatread/next/_reports.py)).
+[`text_file.txt`](text_file.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]))` ([`Text`](../../src/flatread/_reports.py)).
 
 Title, note, header, a survey per line, the `*`/`**` marks and their notes (lines 1-9, 141-144, 185-188, 191-196). `Text` makes each line one cell, and [`Report`](#report) reads each line by the regex its whole text matches: a row's named groups are its fields' cells, a later row TAB-laid as well as spaced, and the titles, header and notes are framing it drops. A year's first row alone writes its year, which a field marked `Carried()` takes down.
 
@@ -328,7 +328,7 @@ Survey         True Deadline Date       News Release Date
 
 ### `Xml`
 
-[`xml_file.txt`](xml_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="PostEmployment", record="Employee"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Xml`](../../src/flatread/next/_markup.py)).
+[`xml_file.txt`](xml_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="PostEmployment", record="Employee"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Xml`](../../src/flatread/_markup.py)).
 
 The zip's XML member: root `<PostEmployment>`, each child an `<Employee>` of four leaf elements in the struct's order, each tag its field's label; two records and the closing tag (CRLF, BOM dropped). A record of other elements raises `UnknownLayoutError`.
 
@@ -355,7 +355,7 @@ Its twin: [`XmlRecords`](#xmlrecords) finds records nested deeper, each field by
 
 ### `XmlRecords`
 
-[`nested_xml.xml`](nested_xml.xml), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.XmlRecords(root="rss", record="channel/item/edgar:xbrlFiling/edgar:xbrlFiles/edgar:xbrlFile", namespaces={"edgar": "http://www.sec.gov/Archives/edgar"}))` ([`XmlRecords`](../../src/flatread/next/_markup.py)).
+[`nested_xml.xml`](nested_xml.xml), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.XmlRecords(root="rss", record="channel/item/edgar:xbrlFiling/edgar:xbrlFiles/edgar:xbrlFile", namespaces={"edgar": "http://www.sec.gov/Archives/edgar"}))` ([`XmlRecords`](../../src/flatread/_markup.py)).
 
 SEC's filings feed: records nested at `channel/item/edgar:xbrlFiling`, the `edgar:` prefix bound on the filing, which `namespaces` binds for the paths. Each field's `Label` is an XPath from its record: a file's attribute (`@edgar:type`), or its filing's element (`../../edgar:formType`). One item and three of its files, closing tags kept.
 
@@ -394,7 +394,7 @@ SEC's filings feed: records nested at `channel/item/edgar:xbrlFiling`, the `edga
 
 ### `XmlRecords`, an SDMX structure message
 
-[`sdmx_structure.txt`](sdmx_structure.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.XmlRecords(root="message:Structure", record="message:CodeLists/structure:CodeList/structure:Code", namespaces=...), source=fr.Zip(re.compile(r"DSR_struct\.xml")))` ([`XmlRecords`](../../src/flatread/next/_markup.py)).
+[`sdmx_structure.txt`](sdmx_structure.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.XmlRecords(root="message:Structure", record="message:CodeLists/structure:CodeList/structure:Code", namespaces=...), source=fr.Zip(re.compile(r"DSR_struct\.xml")))` ([`XmlRecords`](../../src/flatread/_markup.py)).
 
 The zip's `DSR_struct.xml`, an SDMX-ML 1.0 structure message, cut to one code list (`CL_OBS_STATUS`, two codes), closing tags kept. Its codes are records: `namespaces` binds SDMX-ML 1.0's `message`, `structure` and `common` prefixes, and a code's fields are its `@value`, its `structure:Description` and its list's `../@id`.
 
@@ -418,7 +418,7 @@ The zip's `DSR_struct.xml`, an SDMX-ML 1.0 structure message, cut to one code li
 
 ### `Html`
 
-[`html_file.html`](html_file.html), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Html())` ([`Html`](../../src/flatread/next/_pages.py)).
+[`html_file.html`](html_file.html), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Html())` ([`Html`](../../src/flatread/_pages.py)).
 
 A clean `File / Format / Size` table: header row, one row (page lines 1079-1098). Two fields read the `File` cell, each its own way: one its text, one marked `Link()` its link's `href`.
 
@@ -447,7 +447,7 @@ A clean `File / Format / Size` table: header row, one row (page lines 1079-1098)
 
 ### `Html(table=...)`
 
-[`html_file-table.html`](html_file-table.html), an excerpt of a file Farside Investors publishes. Read by `Reader(Row, fr.Html(table="table.etf"))` ([`Html`](../../src/flatread/next/_pages.py)).
+[`html_file-table.html`](html_file-table.html), an excerpt of a file Farside Investors publishes. Read by `Reader(Row, fr.Html(table="table.etf"))` ([`Html`](../../src/flatread/_pages.py)).
 
 The page's `table.etf` (three header rows, a day's row) among other tables (`table.tfooter`): `table` is the CSS selector of the one table read, and a page holding another count of them raises. `Html` takes the table's first row for its header, so the ticker and fee rows under it read as rows: a format of one's own lays out such a table, subclassing `Html` and its `rows`.
 
@@ -485,7 +485,7 @@ The page's `table.etf` (three header rows, a day's row) among other tables (`tab
 
 ### `HtmlRecords`
 
-[`html_records.html`](html_records.html), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.HtmlRecords(record="tbody tr"))` ([`HtmlRecords`](../../src/flatread/next/_pages.py)).
+[`html_records.html`](html_records.html), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.HtmlRecords(record="tbody tr"))` ([`HtmlRecords`](../../src/flatread/_pages.py)).
 
 Records found by a CSS selector (`tbody tr`), each field's `Label` a selector inside its record (`a[href$='.txt']`, a field marked `Link()` reading its `href`); two records.
 
@@ -520,7 +520,7 @@ Records found by a CSS selector (`tbody tr`), each field's `Label` a selector in
 
 ### `HtmlRecords(heading=..., heading_pattern=...)`
 
-[`html_records-heading.html`](html_records-heading.html), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.HtmlRecords(record="div.fomc-meeting", heading="div.panel-heading", heading_pattern=re.compile(r"(?P<year>\d{4}) FOMC Meetings")))` ([`HtmlRecords`](../../src/flatread/next/_pages.py)).
+[`html_records-heading.html`](html_records-heading.html), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.HtmlRecords(record="div.fomc-meeting", heading="div.panel-heading", heading_pattern=re.compile(r"(?P<year>\d{4}) FOMC Meetings")))` ([`HtmlRecords`](../../src/flatread/_pages.py)).
 
 `div.panel-heading` headings, `2026 FOMC Meetings` and `2025 FOMC Meetings`, over the `div.fomc-meeting` records below: a heading whose text fullmatches the pattern heads the records after it, its group `year` stated on each. One meeting per year; blank lines and one meeting's link columns dropped.
 
@@ -550,7 +550,7 @@ Records found by a CSS selector (`tbody tr`), each field's `Label` a selector in
 
 ### `Pdf`
 
-[`pdf_file.txt`](pdf_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Pdf(Filers()))` ([`Pdf`](../../src/flatread/next/_stages.py)), `Filers` a records stage of one's own.
+[`pdf_file.txt`](pdf_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Pdf(Filers()))` ([`Pdf`](../../src/flatread/_stages.py)), `Filers` a records stage of one's own.
 
 The text layer in drawn order: label and value as separate segments, the header's labels out of order (`Type` before `Date`), the `Filing ID` line drawn last. With no `Layout`, a records stage of one's own (a `Records`, in `flatread.extend`) is handed the lines as drawn: the filer's name is the segment after `Name:`.
 
@@ -585,7 +585,7 @@ p1 top 718.8: 'Filing ID #20035492'
 
 ### `Layout`
 
-[`laid_out_pdf.txt`](laid_out_pdf.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Pdf(Transactions(), layout=fr.Layout(row_gap=11.0, slack=0.2)))` ([`Layout`](../../src/flatread/next/_stages.py)), `Transactions` a records stage of one's own.
+[`laid_out_pdf.txt`](laid_out_pdf.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Pdf(Transactions(), layout=fr.Layout(row_gap=11.0, slack=0.2)))` ([`Layout`](../../src/flatread/_stages.py)), `Transactions` a records stage of one's own.
 
 The same PTR laid out: top to bottom, one baseline one line, words at x; the header, two rows, one wrapping its amount. A records stage reads it with the layout's three steps: `edges` finds each column's left edge on the header line, `runs` splits the lines into rows no more than `row_gap` apart, and `cells` gives each column its characters.
 
@@ -607,7 +607,7 @@ p1 top 388.8: [ST]@103.9 $50,000@445.9
 
 ### `Layout(slack=...)`
 
-[`laid_out_pdf-slack.txt`](laid_out_pdf-slack.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Pdf(Transactions(), layout=fr.Layout(row_gap=11.0, slack=0.2)))` ([`Layout`](../../src/flatread/next/_stages.py)).
+[`laid_out_pdf-slack.txt`](laid_out_pdf-slack.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Pdf(Transactions(), layout=fr.Layout(row_gap=11.0, slack=0.2)))` ([`Layout`](../../src/flatread/_stages.py)).
 
 The header and first row at two decimals: each cell starts 0.12 pt left of its label (Asset 104.07, cell 103.95). `slack` gives a character to a column it sits up to that far left of; with none, each cell's first character falls to the column before it.
 
@@ -618,7 +618,7 @@ p1 top 466.0: SP@64.95 Broadcom@103.95 Inc.@147.11 -@164.62 Common@170.15 Stock@
 
 ### `Sdmx(rows="series")`
 
-[`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip(re.compile(r"DSR_data\.xml")))` ([`Sdmx`](../../src/flatread/next/_stages.py)).
+[`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip(re.compile(r"DSR_data\.xml")))` ([`Sdmx`](../../src/flatread/_stages.py)).
 
 The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
 
@@ -649,7 +649,7 @@ Its twin: [`Observations`](#observations) reads a row per observation.
 
 ### `Derived`
 
-[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner, monthly))` ([`Derived`](../../src/flatread/next/_stages.py)).
+[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner, monthly))` ([`Derived`](../../src/flatread/_stages.py)).
 
 An inner reader reads it long (a row per series and month heading); the shape, `monthly`, names each heading's month, the one before the one left of it, and returns the row's cells as text for the reader to type. Unlike [`Long`](#long), which reads a wide table long itself, it reshapes a frame another reader made.
 
@@ -663,7 +663,7 @@ Inflation-adjusted,+0.6*,-0.3*,+0.9*,-0.1*,+0.7*,+0.2*
 
 ### `Headerless`
 
-[`csv_file-header.txt`](csv_file-header.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Csv(separator="\t"), table=fr.Headerless())` ([`Headerless`](../../src/flatread/next/_stages.py)).
+[`csv_file-header.txt`](csv_file-header.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Csv(separator="\t"), table=fr.Headerless())` ([`Headerless`](../../src/flatread/_stages.py)).
 
 OCC's daily listed-products directory: TAB-separated rows with no header line. Each row's cells are the struct's fields, in order, and a row of another width raises `RaggedRowError`.
 
@@ -676,7 +676,7 @@ OCC's daily listed-products directory: TAB-separated rows with no header line. E
 
 ### `Headerless(skip=...)`
 
-[`sheet_file-header.txt`](sheet_file-header.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Sheet1`). Read by `Reader(Row, fr.Sheet(sheet="Sheet1"), table=fr.Headerless(skip=1))` ([`Headerless`](../../src/flatread/next/_stages.py)).
+[`sheet_file-header.txt`](sheet_file-header.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Sheet1`). Read by `Reader(Row, fr.Sheet(sheet="Sheet1"), table=fr.Headerless(skip=1))` ([`Headerless`](../../src/flatread/_stages.py)).
 
 No header: row 1 is empty and rows 2 to 20 are the table (GDPNow's ticker map). `skip=1` drops the empty row unread, and each row keeps its number in the sheet.
 
@@ -695,7 +695,7 @@ No header: row 1 is empty and rows 2 to 20 are the table (GDPNow's ticker map). 
 
 ### `Trailer`
 
-[`trailer_csv.txt`](trailer_csv.txt), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<generated>\d{14})")))` ([`Trailer`](../../src/flatread/next/_stages.py)).
+[`trailer_csv.txt`](trailer_csv.txt), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<generated>\d{14})")))` ([`Trailer`](../../src/flatread/_stages.py)).
 
 A pipe table whose last line is the 14-digit time it was generated (`20261106030225`). The trailer's group `generated` states that field on every row, read by `Format("%Y%m%d%H%M%S")`; a group `count` would be checked against the rows. A body that ends otherwise was cut: `TruncatedFileError`.
 
@@ -709,7 +709,7 @@ APLX|Tradr 2X Long APLD Daily ETF
 
 ### `Titled`
 
-[`titled_csv.csv`](titled_csv.csv), an excerpt of a file Nasdaq Trader publishes. Read by `Reader(Row, fr.Csv(), table=fr.Titled([re.compile(r",NOBO Option Symbols as of (?P<as_of>\d{2}/\d{2}/\d{4})"), re.compile(r",Number of Issues - (?P<count>\d+)"), re.compile("")]))` ([`Titled`](../../src/flatread/next/_stages.py)).
+[`titled_csv.csv`](titled_csv.csv), an excerpt of a file Nasdaq Trader publishes. Read by `Reader(Row, fr.Csv(), table=fr.Titled([re.compile(r",NOBO Option Symbols as of (?P<as_of>\d{2}/\d{2}/\d{4})"), re.compile(r",Number of Issues - (?P<count>\d+)"), re.compile("")]))` ([`Titled`](../../src/flatread/_stages.py)).
 
 Three known title lines (an as-of date, `Number of Issues - 3448` as the `count` group, a blank line), each fullmatched by its regex, then the header. A title's group states its field on every row, and `count` is checked: it is the whole file's, so the excerpt alone raises `ControlTotalError`.
 
@@ -727,7 +727,7 @@ AAAU,"Goldman Sachs Physical Gold ETF Shares","IMC-CHICAGO, LLC"
 
 ### `Titled`, on a sheet
 
-[`titled_sheet.txt`](titled_sheet.txt), an excerpt of a file Freddie Mac publishes (sheet `Monthly Index`). Read by `Reader(Row, fr.Sheet(sheet="Monthly Index"), table=fr.Titled([re.compile(r"Enterprise 11th District COFI Replacement Index\t+View Notice and Disclaimer")]))` ([`Titled`](../../src/flatread/next/_stages.py)).
+[`titled_sheet.txt`](titled_sheet.txt), an excerpt of a file Freddie Mac publishes (sheet `Monthly Index`). Read by `Reader(Row, fr.Sheet(sheet="Monthly Index"), table=fr.Titled([re.compile(r"Enterprise 11th District COFI Replacement Index\t+View Notice and Disclaimer")]))` ([`Titled`](../../src/flatread/_stages.py)).
 
 One title row (B1, plus the link in L1) sits over the header in row 2; the table opens in column B. One finder serves a CSV and a sheet: a sheet row's text is its cells joined by tabs. The month is written across two columns (`January`, `2022`), read as one date by a field marked `Joined("Index Year")` with `Format("%B %Y")`.
 
@@ -746,7 +746,7 @@ Its twin: [`Preamble`, on a sheet](#preamble-on-a-sheet) skips any number of row
 
 ### `Preamble`
 
-[`preamble_csv.csv`](preamble_csv.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Preamble())` ([`Preamble`](../../src/flatread/next/_stages.py)).
+[`preamble_csv.csv`](preamble_csv.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Preamble())` ([`Preamble`](../../src/flatread/_stages.py)).
 
 A preamble of free-form lines (a disclaimer, empty `,,,,,,` lines, notes) above the line that opens with `DATE`, the first label, which `Preamble` finds; the lines above it are dropped unread. Source lines 2-4 are dropped: three quoted disclaimer paragraphs of 350-767 characters.
 
@@ -768,7 +768,7 @@ DATE,FORWARD_1M,FORWARD_3M,FORWARD_6M,REALIZED_1M,REALIZED_3M,REALIZED_6M
 
 ### `Preamble`, on a sheet
 
-[`preamble_sheet.txt`](preamble_sheet.txt), an excerpt of a file the Federal Reserve Bank of New York publishes (sheet `Forecasts By Quarter`). Read by `Reader(Row, fr.Sheet(sheet="Forecasts By Quarter"), table=fr.Preamble(), shape=fr.Long(keys=re.compile(r"\d{4}Q[1-4]")))` ([`Preamble`](../../src/flatread/next/_stages.py)).
+[`preamble_sheet.txt`](preamble_sheet.txt), an excerpt of a file the Federal Reserve Bank of New York publishes (sheet `Forecasts By Quarter`). Read by `Reader(Row, fr.Sheet(sheet="Forecasts By Quarter"), table=fr.Preamble(), shape=fr.Long(keys=re.compile(r"\d{4}Q[1-4]")))` ([`Preamble`](../../src/flatread/_stages.py)).
 
 Rows 1 to 13 are a banner, a link and prose, and are not read. The header is row 14, the first row whose first cell is `Forecast Date`, the first label: one finder serves a CSV and a sheet.
 
@@ -799,7 +799,7 @@ Its twins: [`Titled`, on a sheet](#titled-on-a-sheet) checks each row above the 
 
 ### `Sectioned`
 
-[`sectioned_csv.csv`](sectioned_csv.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), table=fr.Sectioned(re.compile(r'"STUB_1",'), at=0, count=2), shape=fr.Long(...), cells=[fr.Thousands()])` ([`Sectioned`](../../src/flatread/next/_stages.py)).
+[`sectioned_csv.csv`](sectioned_csv.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), table=fr.Sectioned(re.compile(r'"STUB_1",'), at=0, count=2), shape=fr.Long(...), cells=[fr.Thousands()])` ([`Sectioned`](../../src/flatread/_stages.py)).
 
 Two tables back to back, each opening with its own `"STUB_1",...` header of a different width (stocks, then supply). A row opens a table where the pattern matches the start of its raw text; the file holds `count` tables, and table `at` (from 0) is read, its rows keeping their numbers in the file. Each table's dated headings change weekly, so it is read long.
 
@@ -816,7 +816,7 @@ Two tables back to back, each opening with its own `"STUB_1",...` header of a di
 
 ### `Noted`
 
-[`noted_sheet.txt`](noted_sheet.txt), an excerpt of a file the U.S. Energy Information Administration publishes (sheet `Appendix E`). Read by `Reader(Row, fr.Sheet(sheet="Appendix E"), table=fr.Noted(header_row=5))` ([`Noted`](../../src/flatread/next/_stages.py)).
+[`noted_sheet.txt`](noted_sheet.txt), an excerpt of a file the U.S. Energy Information Administration publishes (sheet `Appendix E`). Read by `Reader(Row, fr.Sheet(sheet="Appendix E"), table=fr.Noted(header_row=5))` ([`Noted`](../../src/flatread/_stages.py)).
 
 The table ends at row 24, the first row with nothing past column A; the `Source:` line and the note below it are dropped. A cell past the first column among the notes is a row the table lost, and raises, naming its row.
 
@@ -836,7 +836,7 @@ Its twins: [`Noted(ends="undated")`](#notedendsundated) runs while the first col
 
 ### `Noted(ends="undated")`
 
-[`dated_sheet.txt`](dated_sheet.txt), an excerpt of a file the U.S. Energy Information Administration publishes (sheet `weekly_net_changes`). Read by `Reader(Row, fr.Sheet(sheet="weekly_net_changes"), table=fr.Noted(header_row=7, ends="undated"))` ([`Noted`](../../src/flatread/next/_stages.py)).
+[`dated_sheet.txt`](dated_sheet.txt), an excerpt of a file the U.S. Energy Information Administration publishes (sheet `weekly_net_changes`). Read by `Reader(Row, fr.Sheet(sheet="weekly_net_changes"), table=fr.Noted(header_row=7, ends="undated"))` ([`Noted`](../../src/flatread/_stages.py)).
 
 Row 8 is dated and every value in it is empty; it still counts as a row, and the dated rows run to the sheet's end. The header leaves A and B empty, so two fields labeled `""` read them by place: the week, and B, which holds nothing.
 
@@ -856,7 +856,7 @@ Its twin: [`Noted`](#noted) ends at the first row with nothing past the first co
 
 ### `Noted`, under a header of date cells
 
-[`sheet_file-strip.txt`](sheet_file-strip.txt), an excerpt of a file the CFTC publishes (sheet `1`). Read by `Reader(Row, fr.Sheet(sheet="1"), table=fr.Noted(), shape=fr.Long(keys=re.compile(r"\d{4}-\d{2}-\d{2} 00:00:00")), null_values=["N/A"])` ([`Noted`](../../src/flatread/next/_stages.py)).
+[`sheet_file-strip.txt`](sheet_file-strip.txt), an excerpt of a file the CFTC publishes (sheet `1`). Read by `Reader(Row, fr.Sheet(sheet="1"), table=fr.Noted(), shape=fr.Long(keys=re.compile(r"\d{4}-\d{2}-\d{2} 00:00:00")), null_values=["N/A"])` ([`Noted`](../../src/flatread/_stages.py)).
 
 Header row 1 is date cells (A1 empty), each read as its text, as every sheet's header is, then read long; the notes below row 20 end the table. `Header(strip=True)` reads each header cell stripped of its whitespace, which no recorded header needs: none is padded.
 
@@ -878,7 +878,7 @@ Its twin: [`Sheet`, a header of date cells](#sheet-a-header-of-date-cells) reads
 
 ### `Beside`
 
-[`beside_sheet.txt`](beside_sheet.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Data_raw_forinteractive`). Read by `Reader(Row, fr.Sheet(sheet="Data_raw_forinteractive", blank_rows="drop"), table=fr.Beside(table=fr.Header(header_row=5)))` ([`Beside`](../../src/flatread/next/_stages.py)).
+[`beside_sheet.txt`](beside_sheet.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Data_raw_forinteractive`). Read by `Reader(Row, fr.Sheet(sheet="Data_raw_forinteractive", blank_rows="drop"), table=fr.Beside(table=fr.Header(header_row=5)))` ([`Beside`](../../src/flatread/_stages.py)).
 
 The table is A:P, its first 16 columns, one per field. R:S are work columns beside it (`year.qtr`) that run on past its last row: `Beside` keeps the table's columns alone, and `table` finds the table in them, under its header in row 5. The work columns' rows past the table are empty rows of it, which `blank_rows="drop"` reads as none.
 
@@ -897,7 +897,7 @@ The table is A:P, its first 16 columns, one per field. R:S are work columns besi
 
 ### `Beside(at=...)`
 
-[`beside_sheet-columnsat.txt`](beside_sheet-columnsat.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `FactorCNFAIData`). Read by `Reader(Row, fr.Sheet(sheet="FactorCNFAIData"), table=fr.Beside(at=[4, 5, 6, 7], table=fr.Header(header_row=5)))` ([`Beside`](../../src/flatread/next/_stages.py)).
+[`beside_sheet-columnsat.txt`](beside_sheet-columnsat.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `FactorCNFAIData`). Read by `Reader(Row, fr.Sheet(sheet="FactorCNFAIData"), table=fr.Beside(at=[4, 5, 6, 7], table=fr.Header(header_row=5)))` ([`Beside`](../../src/flatread/_stages.py)).
 
 The table is E:H (header row 5), right of a Haver download in A:D: `at` names its columns, from 0 (`A` is 0), in its fields' order.
 
@@ -921,7 +921,7 @@ Its twin: [`Cut(band=...)`](#cutband) cuts a band of a grid's columns, its end `
 
 ### `Cut`
 
-[`csv_text.csv`](csv_text.csv), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=7, above=4), shape=fr.Long(keys=..., key_count=2), null_values=["------------", "----------", "---------"])` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`csv_text.csv`](csv_text.csv), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=7, above=4), shape=fr.Long(keys=..., key_count=2), null_values=["------------", "----------", "---------"])` ([`Cut`](../../src/flatread/_stages.py)).
 
 A title, a units line, a band row (`<---Gross Purchases--->`) and four stacked header rows, the last `Country Name,Code,Month,...`, then a dashes line and monthly rows. `Cut` takes the grid whole, a short row's missing cells no value: its header is row 7, and `above=4` heads each column with the four cells over it too, joined by U+001F, as a `Long` shape's keys read them (`<------------Gross Purchases by Foreigners------------>\x1fU.S.\x1fTreasury\x1fBonds &\x1fNotes`). The record's columns are read by the header's last row. The dashes are words for no value, so their row is empty, and an empty row is no row.
 
@@ -941,7 +941,7 @@ Bahrain,40703,2013-03,51,0,4,63,77,1,51,5,3,84,87,17
 
 ### `Cut(above=...)`
 
-[`sheet_file-above.txt`](sheet_file-above.txt), an excerpt of a file the U.S. Energy Information Administration publishes (sheet `Data 1`). Read by `Reader(Row, fr.Sheet(sheet="Data 1"), table=fr.Cut(header_row=3, above=1), shape=fr.Long(keys=re.compile(r"(?P<series>\w+)\x1f(?P<description>.+)"), key_count=2))` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`sheet_file-above.txt`](sheet_file-above.txt), an excerpt of a file the U.S. Energy Information Administration publishes (sheet `Data 1`). Read by `Reader(Row, fr.Sheet(sheet="Data 1"), table=fr.Cut(header_row=3, above=1), shape=fr.Long(keys=re.compile(r"(?P<series>\w+)\x1f(?P<description>.+)"), key_count=2))` ([`Cut`](../../src/flatread/_stages.py)).
 
 The `Sourcekey` row 2 sits over the description row 3: with `above=1`, each column's header is its series id over its description, joined by U+001F, which a `Long` shape reads as two keys. The `Date` column is the record's, read by the header's last row.
 
@@ -959,7 +959,7 @@ The `Sourcekey` row 2 sits over the description row 3: with `above=1`, each colu
 
 ### `Cut(above=...)`, under group headings
 
-[`grouped_sheet.txt`](grouped_sheet.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Quarterly- Price Change`). Read by `Reader(Row, fr.Sheet(sheet="Quarterly- Price Change"), table=fr.Cut(header_row=4, above=1), shape=fr.Long(keys=re.compile(r"(?P<horizon>[^\x1f]+)\x1f(?P<statistic>[^\x1f]+)"), key_count=2, spacers=True))` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`grouped_sheet.txt`](grouped_sheet.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes (sheet `Quarterly- Price Change`). Read by `Reader(Row, fr.Sheet(sheet="Quarterly- Price Change"), table=fr.Cut(header_row=4, above=1), shape=fr.Long(keys=re.compile(r"(?P<horizon>[^\x1f]+)\x1f(?P<statistic>[^\x1f]+)"), key_count=2, spacers=True))` ([`Cut`](../../src/flatread/_stages.py)).
 
 The group headings in row 3 each head their own column and those to its right with none of their own; the labels are in row 4. With `above=1` a column's header is its group over its label, which a `Long` shape reads as two keys. G is a spacer with no label, which `spacers=True` reads as no key. One date is text (`'May 15, 2026'`), which the date field's `Format("%B %-d, %Y")` reads beside the date cells.
 
@@ -979,7 +979,7 @@ The group headings in row 3 each head their own column and those to its right wi
 
 ### `Cut(ends="blank")`
 
-[`blank_ended.csv`](blank_ended.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=5, ends="blank"))` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`blank_ended.csv`](blank_ended.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=5, ends="blank"))` ([`Cut`](../../src/flatread/_stages.py)).
 
 The months stop at a blank row; a `Last Updated:` note stands below it, which `ends="blank"` leaves unread. The excerpt keeps the first two and last three months. The labels keep their spaces (`Domestic autos  `), and the months' column has none (`Label("")`).
 
@@ -1002,7 +1002,7 @@ Last Updated:  9-30-2026,,,,,,
 
 ### `Cut(title=...)`
 
-[`titled_grid.csv`](titled_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(title="I. Specifications for individual IP indexes", ends="blank"))` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`titled_grid.csv`](titled_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(title="I. Specifications for individual IP indexes", ends="blank"))` ([`Cut`](../../src/flatread/_stages.py)).
 
 Prose, then two tables, each under a row that is its title alone (`I. Specifications for individual IP indexes`, `II. User-defined holiday variables`). `title` finds that row, and the header is the first filled row below it; `ends="blank"` ends the first table above the second. The excerpt keeps two rows of the first table and one of the second.
 
@@ -1027,7 +1027,7 @@ Jan1972,-1.7000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,-0.4182,
 
 ### `Cut(band=...)`
 
-[`beside_grid.csv`](beside_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=4, band=(1, 4)), cells=[fr.Thousands()])` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`beside_grid.csv`](beside_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=4, band=(1, 4)), cells=[fr.Thousands()])` ([`Cut`](../../src/flatread/_stages.py)).
 
 Two fee reviews side by side, with an empty column between, their header cells holding line breaks. `band=(1, 4)` cuts the first review's columns, B to D; `(5, None)` would cut the second's to the grid's end, so a table that grows to the right keeps every column. `header_row` counts the file's rows, a quoted cell's line breaks inside its row. The excerpt keeps the first ten columns, written out again as CSV.
 
@@ -1055,7 +1055,7 @@ Projection ",0%,25%,30%,35%
 
 ### `Cut(filled=...)`
 
-[`filled_header.txt`](filled_header.txt), an excerpt of a file the Federal Reserve Board publishes (sheet `TALF Material Investors`). Read by `Reader(Row, fr.Sheet(sheet="TALF Material Investors"), table=fr.Cut(filled=(2, 3), ends="blank"))` ([`Cut`](../../src/flatread/next/_stages.py)).
+[`filled_header.txt`](filled_header.txt), an excerpt of a file the Federal Reserve Board publishes (sheet `TALF Material Investors`). Read by `Reader(Row, fr.Sheet(sheet="TALF Material Investors"), table=fr.Cut(filled=(2, 3), ends="blank"))` ([`Cut`](../../src/flatread/_stages.py)).
 
 The header is row 2, under a one-cell title: the first row filling at least two cells and at most three fewer than the fullest, `filled=(2, 3)`. Each release words its titles and labels its own way, so no label finds it. The one-cell note at the end is no record: `ends="blank"` ends the rows at the empty row above it.
 
@@ -1076,7 +1076,7 @@ Its twins: [`Cut(title=...)`](#cuttitle) finds its header under a known title, a
 
 ### `Found`
 
-[`found_table.csv`](found_table.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), table=fr.Found(key="request_id"))` ([`Found`](../../src/flatread/next/_stages.py)).
+[`found_table.csv`](found_table.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), table=fr.Found(key="request_id"))` ([`Found`](../../src/flatread/_stages.py)).
 
 A free-text title line (`B7A FOIA log ending 5-31-2020,,,`) above the header, which `Found` finds by a cell that is its `key` field's label (`Request ID`), then rows. Each header cell names its field's column, so the columns may stand in any order, and a field the header lacks reads as null.
 
@@ -1092,7 +1092,7 @@ Request ID,Requester Name,Organization,Request Description,Requested Date,Receiv
 
 ### `Found(open=True)`
 
-[`found_table-open.txt`](found_table-open.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Sheet(sheet=0), source=fr.Zip(re.compile(r".*\.xlsx")), table=fr.Found(key="crd", open=True), shape=fr.Long(keys=re.compile(r".+"), scattered=True))` ([`Found`](../../src/flatread/next/_stages.py)).
+[`found_table-open.txt`](found_table-open.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Sheet(sheet=0), source=fr.Zip(re.compile(r".*\.xlsx")), table=fr.Found(key="crd", open=True), shape=fr.Long(keys=re.compile(r".+"), scattered=True))` ([`Found`](../../src/flatread/_stages.py)).
 
 An adviser roster (a zipped xlsx): every header cell (`SEC Region`, `Firm Type`, ...) a column of its own, as written, none declared by the struct; columns M to BD dropped. `open=True` reads each as its column for a shape: a `Long` reads each firm's cells, a row per heading, its `Organization CRD#` found among them. Its value field is `AsWritten()`, as a roster's numbers and text share it.
 
@@ -1108,7 +1108,7 @@ An adviser roster (a zipped xlsx): every header cell (`SEC Region`, `Firm Type`,
 
 ### `Found(numbered_rows=True)`
 
-[`found_table-numbered_rows.csv`](found_table-numbered_rows.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), table=fr.Found(key="file_no", heading=str.strip, numbered_rows=True), cells=[fr.Padded()], null_values=["NULL"])` ([`Found`](../../src/flatread/next/_stages.py)).
+[`found_table-numbered_rows.csv`](found_table-numbered_rows.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), table=fr.Found(key="file_no", heading=str.strip, numbered_rows=True), cells=[fr.Padded()], null_values=["NULL"])` ([`Found`](../../src/flatread/_stages.py)).
 
 2013's BDC export: an unlabeled first column of row numbers (`, File_No,...` then `1, 814-00637 ...`), which `numbered_rows=True` reads as the export's own, no data. Its cells are padded, the header's too, so `heading=str.strip` folds each header cell before it is looked up, and ` NULL ` is no value once `Padded()` strips it.
 
@@ -1121,7 +1121,7 @@ An adviser roster (a zipped xlsx): every header cell (`SEC Region`, `Firm Type`,
 
 ### `Found(section=..., section_field=...)`
 
-[`found_table-section.csv`](found_table-section.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), table=fr.Found(key="request_id", section="Request Type: ", section_field="request_type"))` ([`Found`](../../src/flatread/next/_stages.py)).
+[`found_table-section.csv`](found_table-section.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), table=fr.Found(key="request_id", section="Request Type: ", section_field="request_type"))` ([`Found`](../../src/flatread/_stages.py)).
 
 `Request Type: Consultation,,,` section lines, each stating `request_type` for the rows under it: a row whose first cell opens with `section` and holds nothing past it. A section's `Total No of Requests ...` line reads as a row of its first cell alone, the fields after the key `None`.
 
@@ -1136,7 +1136,7 @@ Request Type: Exhibit,,,,,,,,,,
 
 ### `Report`
 
-[`report_file.txt`](report_file.txt), an excerpt of a file NOAA publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...]), cells=[fr.Padded()], null_values=["-999"])` ([`Report`](../../src/flatread/next/_reports.py)).
+[`report_file.txt`](report_file.txt), an excerpt of a file NOAA publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...]), cells=[fr.Padded()], null_values=["-999"])` ([`Report`](../../src/flatread/_reports.py)).
 
 A report laid out for a page: titles stating the period and season start, a legend, a five-line column header, then row lines (first four and the last). `Report` reads each line by the regex its whole text matches: `line`, a row's, its named groups the fields' cells; `header_lines`, the header's five lines in order; `framing`, the titles and legend, dropped. `-999` is the legend's word for no value.
 
@@ -1166,7 +1166,7 @@ Its twin: [`Keyed`](#keyed) reads a row's last cells as a run of values, one per
 
 ### `Report(preamble=True)`
 
-[`report_file-preamble.txt`](report_file-preamble.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[re.compile(r"CIK\|Company Name\|Form Type\|Date Filed\|Filename"), re.compile(r"-+")], preamble=True))` ([`Report`](../../src/flatread/next/_reports.py)).
+[`report_file-preamble.txt`](report_file-preamble.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[re.compile(r"CIK\|Company Name\|Form Type\|Date Filed\|Filename"), re.compile(r"-+")], preamble=True))` ([`Report`](../../src/flatread/_reports.py)).
 
 The whole 1993Q1 master index: a free-form `Description:`... preamble and blank lines above the `CIK|...` column line and its rule, then four filings (no final newline). `preamble=True` drops every line above the first run of the header's lines, whatever it holds.
 
@@ -1190,7 +1190,7 @@ CIK|Company Name|Form Type|Date Filed|Filename
 
 ### `Report(last_line=...)`
 
-[`report_file-end.txt`](report_file-end.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...], last_line=re.compile(r" +\*{5} END OF REPORT \*{5} *")))` ([`Report`](../../src/flatread/next/_reports.py)).
+[`report_file-end.txt`](report_file-end.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...], last_line=re.compile(r" +\*{5} END OF REPORT \*{5} *")))` ([`Report`](../../src/flatread/_reports.py)).
 
 The report's last line that is not blank is `***** END OF REPORT *****`, after class and grand totals; its head kept too (lines 1-14, 26553-26563). A report whose last such line is another was cut short: `TruncatedFileError`. Each class's name (` American Airlines Group, Inc.`) is a framing line whose group states the `name` field for the rows below it.
 
@@ -1224,7 +1224,7 @@ The report's last line that is not blank is `***** END OF REPORT *****`, after c
 
 ### `Report`, at fixed places
 
-[`fixed_width_file.txt`](fixed_width_file.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=re.compile(r"(?P<name>.{27}) +(?P<rank>\d+) +..."), framing=[...]), cells=[fr.Padded(), fr.Thousands()])` ([`Report`](../../src/flatread/next/_reports.py)).
+[`fixed_width_file.txt`](fixed_width_file.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=re.compile(r"(?P<name>.{27}) +(?P<rank>\d+) +..."), framing=[...]), cells=[fr.Padded(), fr.Thousands()])` ([`Report`](../../src/flatread/_reports.py)).
 
 The large bank list: titles, a three-line header over a rule of dashes per column, banks at fixed places, each holding company's name wrapping onto the line below, the closing rule and summary (lines 1-14, 10256-10264). [`Fixed`](#fixed) reads a clean table, a laid-out line per row; here the wrapped names and blank lines stand among the rows, so a `Report` reads each bank's line by its places and drops the rest as framing, the wrapped names too. The `As of` title states the date on every row.
 
@@ -1256,7 +1256,7 @@ Total assets (millions): Consolidated: $25,182,894 | Domestic: $22,528,407
 
 ### `Report(framing=...)`
 
-[`fixed_width_file-outside_fields.txt`](fixed_width_file-outside_fields.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=re.compile(r"(?P<symbol>.{6})(?P<underlying>.{6})(?P<kind>[A-Z])(?P<customer>\d{9})..."), framing=[re.compile(r" +H(?P<report_date>\d{8}) +\d{8}")]), cells=[fr.Padded()])` ([`Report`](../../src/flatread/next/_reports.py)).
+[`fixed_width_file-outside_fields.txt`](fixed_width_file-outside_fields.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=re.compile(r"(?P<symbol>.{6})(?P<underlying>.{6})(?P<kind>[A-Z])(?P<customer>\d{9})..."), framing=[re.compile(r" +H(?P<report_date>\d{8}) +\d{8}")]), cells=[fr.Padded()])` ([`Report`](../../src/flatread/_reports.py)).
 
 The title line writing the report date twice (`H11062026      11062026`) over packed fixed-width rows, no header between. A framing line's group states its field on every row below it, so the report date is the title's, and the row line's groups cut each line at its columns' places.
 
@@ -1274,7 +1274,7 @@ A     A     P000000013000000000000000013OSTK20261120
 
 ### `Headers(lacking=...)`
 
-[`headers_csv.txt`](headers_csv.txt), an excerpt of a file FINRA publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<count>\d+)"), header=fr.Headers(lacking=[(), ("short_exempt_volume",)])))` ([`Headers`](../../src/flatread/next/_headers.py)).
+[`headers_csv.txt`](headers_csv.txt), an excerpt of a file FINRA publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<count>\d+)"), header=fr.Headers(lacking=[(), ("short_exempt_volume",)])))` ([`Headers`](../../src/flatread/_headers.py)).
 
 The pre-2011 header, without `ShortExemptVolume`, then rows and the trailer count `3108`, which has no line ending. `lacking` names each header the file has been published under by the fields it lacks: the whole one, and the one without `short_exempt_volume`, which then reads as null. The count is the whole file's, so the excerpt alone raises `ControlTotalError`.
 
@@ -1288,7 +1288,7 @@ Date|Symbol|ShortVolume|TotalVolume|Market
 
 ### `Headers(blank=...)`
 
-[`file-blankcolumns.csv`](file-blankcolumns.csv), an excerpt of a file Nasdaq Trader publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Header(header=fr.Headers(blank=["Filler"])))` ([`Headers`](../../src/flatread/next/_headers.py)).
+[`file-blankcolumns.csv`](file-blankcolumns.csv), an excerpt of a file Nasdaq Trader publishes. Read by `Reader(Row, fr.Csv(separator="|"), table=fr.Header(header=fr.Headers(blank=["Filler"])))` ([`Headers`](../../src/flatread/_headers.py)).
 
 Two `Filler` columns no field reads, empty on every row: each is checked empty, then dropped, wherever it stands. A column [`Headers(unread=...)`](#headersunread) drops may hold anything.
 
@@ -1301,7 +1301,7 @@ ABSSF|AIRBOSS OF AMERICA CP NEW(F)|u|Y||
 
 ### `Headers(unread=...)`
 
-[`sheet_file-unread.txt`](sheet_file-unread.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart5_coreCPI_granularCont_MoM`). Read by `Reader(Row, fr.Sheet(sheet="chart5_coreCPI_granularCont_MoM", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["", "notes"])), cells=[fr.Padded()])` ([`Headers`](../../src/flatread/next/_headers.py)).
+[`sheet_file-unread.txt`](sheet_file-unread.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart5_coreCPI_granularCont_MoM`). Read by `Reader(Row, fr.Sheet(sheet="chart5_coreCPI_granularCont_MoM", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["", "notes"])), cells=[fr.Padded()])` ([`Headers`](../../src/flatread/_headers.py)).
 
 Column A holds the sheet's own row numbers under an empty header cell, and BS the prose notes; neither is read, each dropped by its label wherever it stands (`""`, `notes`). The figures are padded text cells (`' 0.217499'`), which [`Sheet(text_numbers=True)`](#sheettext_numberstrue) reads.
 
@@ -1318,7 +1318,7 @@ Column A holds the sheet's own row numbers under an empty header cell, and BS th
 
 ### `Named`
 
-[`named_csv.csv`](named_csv.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), source=fr.Transcoded(["cp1252"]), table=fr.Header(header_row=2, header=fr.Named()))` ([`Named`](../../src/flatread/next/_headers.py)).
+[`named_csv.csv`](named_csv.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), source=fr.Transcoded(["cp1252"]), table=fr.Header(header_row=2, header=fr.Named()))` ([`Named`](../../src/flatread/_headers.py)).
 
 The header writes the ratio second (`Date,VIX Put/Call Ratio,VIX Put Volume,VIX Call Volume,...`), so columns are matched by name, not by place: `Named` takes the struct's labels in any order, each once. The disclaimer line above the header is dropped unread; its non-breaking space is Windows-1252's byte `0xA0`, so [`Transcoded`](#transcoded) decodes the body first.
 
@@ -1331,7 +1331,7 @@ Date,VIX Put/Call Ratio,VIX Put Volume,VIX Call Volume,Total VIX Options Volume
 
 ### `Named(required=...)`
 
-[`named_csv-carried.csv`](named_csv-carried.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Header(header=fr.Named(required=["agg_desc_1"])))` ([`Named`](../../src/flatread/next/_headers.py)).
+[`named_csv-carried.csv`](named_csv-carried.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Header(header=fr.Named(required=["agg_desc_1"])))` ([`Named`](../../src/flatread/_headers.py)).
 
 The January 2026 survey's header is only the seven columns every header names; `agg_desc_2`, `agg_desc_3`, `dom` and `fore` are missing, so they read as null. A field that may be empty may be left out of a header unless it is `required`: `agg_desc_1`, empty on every row here, is in every header.
 
@@ -1346,7 +1346,7 @@ survey_date,question_no,question_desc,response_option,agg_type,agg_desc_1,all
 
 ### `Long`
 
-[`long_file.csv`](long_file.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX\d+")))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`long_file.csv`](long_file.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX\d+")))` ([`Long`](../../src/flatread/_stages.py)).
 
 `date`, then a column per contract (`VX1`, `VX2`): each cell under a key's header becomes a row (date, contract, volume), the struct's last fields its key and value. Every header but the record's fullmatches `keys`.
 
@@ -1361,7 +1361,7 @@ date,VX1,VX2
 
 ### `Long(empty_cells="drop")`
 
-[`long_file-emptycells.csv`](long_file-emptycells.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX\d+"), empty_cells="drop"))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`long_file-emptycells.csv`](long_file-emptycells.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX\d+"), empty_cells="drop"))` ([`Long`](../../src/flatread/_stages.py)).
 
 `2025-01-09,,` (the national day of mourning): empty cells that are no rows, not rows with no volume, where the default, `"keep"`, reads a row whose value is `None`. A cell that is one of the reader's words for no value is empty too.
 
@@ -1376,7 +1376,7 @@ date,VX1,VX2
 
 ### `Long(spacers=True)`
 
-[`long_file-spacercolumns.txt`](long_file-spacercolumns.txt), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Sheet(sheet="weekly_net_changes"), table=fr.Header(header_row=7), shape=fr.Long(keys=..., spacers=True))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`long_file-spacercolumns.txt`](long_file-spacercolumns.txt), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Sheet(sheet="weekly_net_changes"), table=fr.Header(header_row=7), shape=fr.Long(keys=..., spacers=True))` ([`Long`](../../src/flatread/_stages.py)).
 
 Header row 7 leaves column B unlabeled and B holds nothing: with `spacers=True` it is a spacer, not a key, and a cell in it raises. Column A, the week's, has no label either (`Label("")`).
 
@@ -1394,7 +1394,7 @@ Header row 7 leaves column B unlabeled and B holds nothing: with `spacers=True` 
 
 ### `Long(scattered=True)`
 
-[`long_file-scattered.txt`](long_file-scattered.txt), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Sheet(sheet="original_data"), table=fr.Header(header_row=2), shape=fr.Long(keys=..., scattered=True))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`long_file-scattered.txt`](long_file-scattered.txt), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Sheet(sheet="original_data"), table=fr.Header(header_row=2), shape=fr.Long(keys=..., scattered=True))` ([`Long`](../../src/flatread/_stages.py)).
 
 The record's `Explanation` column stands after the region keys: with `scattered=True` the record's fields are found by their labels anywhere in the header, not only leading it.
 
@@ -1410,7 +1410,7 @@ The record's `Explanation` column stands after the region keys: with `scattered=
 
 ### `Long(beside=...)`
 
-[`long_file-beside.txt`](long_file-beside.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes. Read by `Reader(Row, fr.Sheet(sheet="TrackingArchives"), shape=fr.Long(keys=re.compile(r"PCE|GDP Nowcast|Advance Estimate From BEA|Forecast Error"), beside=["published", "days", "releases"]))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`long_file-beside.txt`](long_file-beside.txt), an excerpt of a file the Federal Reserve Bank of Atlanta publishes. Read by `Reader(Row, fr.Sheet(sheet="TrackingArchives"), shape=fr.Long(keys=re.compile(r"PCE|GDP Nowcast|Advance Estimate From BEA|Forecast Error"), beside=["published", "days", "releases"]))` ([`Long`](../../src/flatread/_stages.py)).
 
 `Publication Date of Advance Estimate`, `Days until advance estimate` and `Data releases` are record fields standing among the component keys (`Forecast Error` between them): each field `beside` names is found by its label wherever it stands, and is `None` where the header has none.
 
@@ -1425,7 +1425,7 @@ The record's `Explanation` column stands after the region keys: with `scattered=
 
 ### `Long(key_count=...)`
 
-[`long_file-keycount.txt`](long_file-keycount.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), source=fr.Zip(re.compile(r"gov_bonds_data_table\.csv")), shape=fr.Long(keys=re.compile(r"(?P<measure>\w+?)_(?P<year>\d{4})"), key_count=2))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`long_file-keycount.txt`](long_file-keycount.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), source=fr.Zip(re.compile(r"gov_bonds_data_table\.csv")), shape=fr.Long(keys=re.compile(r"(?P<measure>\w+?)_(?P<year>\d{4})"), key_count=2))` ([`Long`](../../src/flatread/_stages.py)).
 
 One header cell names two keys, measure and year (`market_value_residence_2003`): the `key_count` fields before the value each take the text of the group named for it. The excerpt elides the years between as `...`, which the file does not write.
 
@@ -1439,7 +1439,7 @@ cntry_code,cntry_name,market_value_residence_2003,market_value_nationality_2003,
 
 ### `Long(repeats=True)`
 
-[`file-repeats.csv`](file-repeats.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), shape=fr.Long(keys=re.compile(r"(?P<heading>.+)"), key_count=2, repeats=True))` ([`Long`](../../src/flatread/next/_stages.py)).
+[`file-repeats.csv`](file-repeats.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), shape=fr.Long(keys=re.compile(r"(?P<heading>.+)"), key_count=2, repeats=True))` ([`Long`](../../src/flatread/_stages.py)).
 
 `Difference` and `Percent Change` each head two columns (one per compared week), so a column is keyed by its place too: with `repeats=True` a heading may be written twice, and a key field no group names is its heading's place among the keys, from 1. A struct read wide takes a repeated label by place, each field its own column.
 
@@ -1452,7 +1452,7 @@ cntry_code,cntry_name,market_value_residence_2003,market_value_nationality_2003,
 
 ### `Keyed`
 
-[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key_field="month"))` ([`Keyed`](../../src/flatread/next/_reports.py)).
+[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key_field="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
 
 TIC table 5: titles, a `Country` header naming 13 months (the keys), each row a country then a run of 13 TAB-separated values, read a row per month; notes below. The header line is framing whose group, named for the key field, states the keys, and a row's group named for the value field holds its run of values.
 
@@ -1477,7 +1477,7 @@ The data in this table are collected primarily from U.S.-based custodians and br
 
 ### `Observations`
 
-[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip(re.compile(r"G20_data\.xml")), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"], date_format="%Y-%m-%d"))` ([`Observations`](../../src/flatread/next/_stages.py)).
+[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip(re.compile(r"G20_data\.xml")), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"], date_format="%Y-%m-%d"))` ([`Observations`](../../src/flatread/_stages.py)).
 
 The zip's `G20_data.xml` cut to one TERMS series: five `frb:Obs`, three `ND` with the `-9999` sentinel, closing tags kept. `Sdmx` reads a row per observation, its series' key first, and `Observations` checks each: a number under the normal status `A`, one of `absent` under another, read as no value, and a period written `date_format` exactly.
 
@@ -1513,7 +1513,7 @@ Its twin: [`Sdmx(rows="series")`](#sdmxrowsseries) reads a row per series.
 
 ### `Padded`
 
-[`padded_csv.csv`](padded_csv.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), source=fr.Transcoded(["cp1252"]), table=fr.Header(header_row=2), cells=[fr.Padded()])` ([`Padded`](../../src/flatread/next/_stages.py)).
+[`padded_csv.csv`](padded_csv.csv), an excerpt of a file Cboe publishes. Read by `Reader(Row, fr.Csv(), source=fr.Transcoded(["cp1252"]), table=fr.Header(header_row=2), cells=[fr.Padded()])` ([`Padded`](../../src/flatread/_stages.py)).
 
 From 2011-06-09 the rows pad each cell with a space (`06/09/2011, 1.43, 392746`), while the earlier rows above them do not. A CSV's number padded with whitespace is refused, naming its cell; `Padded()` strips the spaces before the cells are typed. As in [`Named`](#named), the disclaimer above the header is Windows-1252.
 
@@ -1528,7 +1528,7 @@ Date,SPX Put/Call Ratio,SPX Put Volume,SPX Call Volume,Total SPX Options Volume
 
 ### `Padded`, on a sheet
 
-[`padded_sheet.txt`](padded_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `Data`). Read by `Reader(Row, fr.Sheet(sheet="Data"), cells=[fr.Padded()])` ([`Padded`](../../src/flatread/next/_stages.py)).
+[`padded_sheet.txt`](padded_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `Data`). Read by `Reader(Row, fr.Sheet(sheet="Data"), cells=[fr.Padded()])` ([`Padded`](../../src/flatread/_stages.py)).
 
 The Stata months are text cells padded with a space (`' 1988m1'`), read once stripped by `Format("%Ym%-m")`; the figures are number cells.
 
@@ -1545,7 +1545,7 @@ The Stata months are text cells padded with a space (`' 1988m1'`), read once str
 
 ### `Thousands`
 
-[`thousands_csv.txt`](thousands_csv.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(separator="\t"), cells=[fr.Thousands()])` ([`Thousands`](../../src/flatread/next/_stages.py)).
+[`thousands_csv.txt`](thousands_csv.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(separator="\t"), cells=[fr.Thousands()])` ([`Thousands`](../../src/flatread/_stages.py)).
 
 A TSV whose amounts are grouped in thousands (`1,782,319`), each read as its number. A number cell holding a comma otherwise (`12,34`) is refused, naming its row, and a text field is left as written (`1980 / 12`).
 
@@ -1558,7 +1558,7 @@ QTREND	TYPE	ASSETS	ASSETS_PCT	C&I_LOANS	C&I_LOANS_PCT	TOTAL_LOANS	TOTAL_LOANS_PC
 
 ### `Reader(null_values=...)`
 
-[`found_table-nulls.csv`](found_table-nulls.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), null_values=["[NULL]"])` ([`Reader`](../../src/flatread/next/_reader.py)).
+[`found_table-nulls.csv`](found_table-nulls.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(), null_values=["[NULL]"])` ([`Reader`](../../src/flatread/_reader.py)).
 
 SEC's `[NULL]` in `Address_2`, read as no value only with `null_values`, the file's words for no value, each read as an empty cell. Without it, a text field reads `[NULL]` as written.
 
@@ -1573,7 +1573,7 @@ File_No,CIK,Registrant_Name,Address_1,Address_2,City,State,Zip_Code,Filing Date,
 
 ### `Zip`
 
-[`zipped_file.txt`](zipped_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="GiftTravel", record="Travel"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Zip`](../../src/flatread/next/_stages.py)).
+[`zipped_file.txt`](zipped_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="GiftTravel", record="Travel"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Zip`](../../src/flatread/_stages.py)).
 
 A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`.
 
@@ -1602,7 +1602,7 @@ Its twins: [`Zip(every=True)`](#zipeverytrue) reads every member the pattern mat
 
 ### `Zip(members=...)`
 
-[`zipped_file-members.txt`](zipped_file-members.txt), an excerpt of a file the CFTC publishes. Read by `Reader(Row, fr.Csv(misquoted=True), source=fr.Zip(re.compile(r".*"), members=1), cells=[fr.Padded()])` ([`Zip`](../../src/flatread/next/_stages.py)).
+[`zipped_file-members.txt`](zipped_file-members.txt), an excerpt of a file the CFTC publishes. Read by `Reader(Row, fr.Csv(misquoted=True), source=fr.Zip(re.compile(r".*"), members=1), cells=[fr.Padded()])` ([`Zip`](../../src/flatread/_stages.py)).
 
 A zip of exactly one member whose name changes by year (`annualci2006.txt`, `Annual.TXT`): the member pattern is `.*`, so `members=1` is the only thing pinning it, and a zip of another count raises `UnknownLayoutError`, naming its members. Its quoted cells are followed by spaces (`"001602" ,`), which `misquoted=True` reads and `Padded()` strips.
 
@@ -1615,7 +1615,7 @@ A zip of exactly one member whose name changes by year (`annualci2006.txt`, `Ann
 
 ### `Zip(every=True)`
 
-[`zipped_files.txt`](zipped_files.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(separator="|", quote=None), source=fr.Zip(re.compile(r"cnsp_sec_fails_(?P<month>\d{6})\.txt"), every=True))` ([`Zip`](../../src/flatread/next/_stages.py)).
+[`zipped_files.txt`](zipped_files.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Csv(separator="|", quote=None), source=fr.Zip(re.compile(r"cnsp_sec_fails_(?P<month>\d{6})\.txt"), every=True))` ([`Zip`](../../src/flatread/_stages.py)).
 
 Three monthly members, each with its own header, all matching `cnsp_sec_fails_\d{6}\.txt`, read in name order (stored 11, 10, 12) as one table, each as a file of its own. The pattern's group `month` states that field on its member's rows: a check of a member's rows belongs after `rows()`, where each row carries its month.
 
@@ -1636,7 +1636,7 @@ SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE
 
 ### `Zip(bare=True)`
 
-[`zipped_or_bare.txt`](zipped_or_bare.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Sheet(sheet=0), source=fr.Zip(re.compile(r".+\.(?:csv|xlsx?)"), bare=True), table=fr.Found(key="name"))` ([`Zip`](../../src/flatread/next/_stages.py)).
+[`zipped_or_bare.txt`](zipped_or_bare.txt), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Sheet(sheet=0), source=fr.Zip(re.compile(r".+\.(?:csv|xlsx?)"), bare=True), table=fr.Found(key="name"))` ([`Zip`](../../src/flatread/_stages.py)).
 
 The same file bare (an xlsx, a zip of parts none matching `.+\.(?:csv|xlsx?)`, read whole) and zipped (`ma 030121.xlsx` its one member). With `bare=True`, a body that is no zip, or a zip with no member matching, is the file itself.
 
@@ -1664,7 +1664,7 @@ Its twins: [`Zip`](#zip) refuses a body with no matching member; [`Zip(every=Tru
 
 ### `stream_zip`
 
-[`streamed_zip.txt`](streamed_zip.txt), an excerpt of a file FINRA publishes. Read by `fr.stream_zip(chunks, member=re.compile(r"FNQCsh\d{6}\.txt"), alone=True)` ([`stream_zip`](../../src/flatread/next/_stages.py)), its bytes joined for `Reader(Row, fr.Csv(separator="|", closing="sometimes"), table=fr.Trailer(re.compile(r"(?P<count>\d+)")))`.
+[`streamed_zip.txt`](streamed_zip.txt), an excerpt of a file FINRA publishes. Read by `fr.stream_zip(chunks, member=re.compile(r"FNQCsh\d{6}\.txt"), alone=True)` ([`stream_zip`](../../src/flatread/_stages.py)), its bytes joined for `Reader(Row, fr.Csv(separator="|", closing="sometimes"), table=fr.Trailer(re.compile(r"(?P<count>\d+)")))`.
 
 One 2 MB member written with a data descriptor, read forward as the download arrives: its bytes yielded as they inflate, then its CRC-32 and size checked against the descriptor. `alone=True` makes a second member raise. `stream_zip` is a function beside the reader, which takes a whole body: a caller joins the bytes for a reader of the member, or cuts them into blocks of whole lines.
 
@@ -1706,7 +1706,7 @@ offset 494,623, the central directory (84 bytes: one header, then the end record
 
 ### `Transcoded`
 
-[`transcoded.csv`](transcoded.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), source=fr.Transcoded(["cp1252"]), shape=fr.Long(...), cells=[fr.Thousands()], null_values=["–"])` ([`Transcoded`](../../src/flatread/next/_stages.py)).
+[`transcoded.csv`](transcoded.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(), source=fr.Transcoded(["cp1252"]), shape=fr.Long(...), cells=[fr.Thousands()], null_values=["–"])` ([`Transcoded`](../../src/flatread/_stages.py)).
 
 A Windows-1252 WPSR table: Guyana's row holds raw `0x96` en-dash bytes, not UTF-8, which a `Csv` alone refuses (`EncodingError`). `Transcoded(["cp1252"])` decodes the body before the format reads it, and the en dash is the reader's word for no value.
 
@@ -1720,7 +1720,7 @@ A Windows-1252 WPSR table: Guyana's row holds raw `0x96` en-dash bytes, not UTF-
 
 ### `Transcoded(eof=...)`
 
-[`transcoded-eof.csv`](transcoded-eof.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(final_line_ending=True), source=fr.Transcoded(["cp1252"], eof=b"\x1a"), shape=fr.Long(...), cells=[fr.Thousands()])` ([`Transcoded`](../../src/flatread/next/_stages.py)).
+[`transcoded-eof.csv`](transcoded-eof.csv), an excerpt of a file the U.S. Energy Information Administration publishes. Read by `Reader(Row, fr.Csv(final_line_ending=True), source=fr.Transcoded(["cp1252"], eof=b"\x1a"), shape=fr.Long(...), cells=[fr.Thousands()])` ([`Transcoded`](../../src/flatread/_stages.py)).
 
 `table1.csv`'s second section (header, two rows), its last rows, and the DOS end-of-file byte `0x1A` after the last CRLF. `eof` drops a byte the file ends with after its last line, so `final_line_ending=True` still finds the body whole; without it, the body reads as cut.
 
@@ -1734,7 +1734,7 @@ A Windows-1252 WPSR table: Guyana's row holds raw `0x96` en-dash bytes, not UTF-
 
 ### `Transcoded(encodings=...)`
 
-[`transcoded-encodings.csv`](transcoded-encodings.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Text(), source=fr.Transcoded(["utf-8", "latin-1"]), table=fr.Report(line=..., header_lines=[...], framing=[...]))` ([`Transcoded`](../../src/flatread/next/_stages.py)).
+[`transcoded-encodings.csv`](transcoded-encodings.csv), an excerpt of a file the SEC publishes. Read by `Reader(Row, fr.Text(), source=fr.Transcoded(["utf-8", "latin-1"]), table=fr.Report(line=..., header_lines=[...], framing=[...]))` ([`Transcoded`](../../src/flatread/_stages.py)).
 
 January 2020's fails file is UTF-8 but for one latin-1 byte (`0xBB`, in `AM»RICAS`): the first of the encodings that decodes the whole body reads it. The zip's one member, cut to two rows; its trailers restated for them. Its two trailer lines are a `Report`'s framing, as a `Trailer` reads the last line alone.
 

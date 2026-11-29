@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 from lxml import etree
 
-from flatread import next as fr
+import flatread as fr
 from flatread.errors import (
     EmptyBodyError,
     EncodingError,

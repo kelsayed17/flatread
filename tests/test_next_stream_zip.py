@@ -19,7 +19,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.next import Zip, stream_zip
+from flatread import Zip, stream_zip
 from tests.support.zips import chunked, damaged, zipped
 
 if typing.TYPE_CHECKING:

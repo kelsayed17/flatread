@@ -42,7 +42,7 @@ class ReadError(ValueError):
     Where a reader knows them, the error carries where as values too, each ``None`` where it does not: :attr:`row`,
     the row its message names; :attr:`label`, the column's label; and :attr:`member`, the zip member read (or the sheet,
     in a workbook read sheet by sheet). A
-    :mod:`flatread.next` reader numbers a row as its file does (a text file's line, a sheet's row) and sets all three
+    :mod:`flatread` reader numbers a row as its file does (a text file's line, a sheet's row) and sets all three
     wherever its message names them; the other readers set ``row`` and ``label`` on a cell's error, numbering rows
     as their messages do.
     """

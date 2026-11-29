@@ -22,7 +22,7 @@ from typing import Annotated
 
 import msgspec
 
-from flatread import next as fr
+import flatread as fr
 from flatread.errors import ReadError
 
 
@@ -179,7 +179,7 @@ A cleaner is the smallest:
 ```python
 import polars as pl
 
-from flatread.next import extend as fx
+from flatread import extend as fx
 
 
 class Starred:

@@ -22,9 +22,9 @@ import polars as pl
 from flatread._columns import Column
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import Link
-from flatread.next._headers import _label
-from flatread.next._model import Cells, ReadContext, Stream
-from flatread.next._stages import _check_header, _unique, records_of
+from flatread._headers import _label
+from flatread._model import Cells, ReadContext, Stream
+from flatread._stages import _check_header, _unique, records_of
 
 if typing.TYPE_CHECKING:
     from scrapling.parser import Selector as Element

@@ -20,7 +20,7 @@ import polars as pl
 import pytest
 
 from flatread import _sdmx
-from flatread import next as fr
+import flatread as fr
 from flatread._zip import _zip64_sizes
 from flatread.errors import (
     ControlTotalError,
@@ -41,7 +41,7 @@ from tests.support.zips import HOSTILE, chunked
 if typing.TYPE_CHECKING:
     from collections.abc import Callable
 
-    from flatread.next import extend as fx
+    from flatread import extend as fx
 
 # --- The error kinds --------------------------------------------------------------------------------------------------
 

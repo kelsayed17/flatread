@@ -23,9 +23,9 @@ import pytest
 from xlrd import compdoc
 
 from flatread import _excel
-from flatread import next as fr
+import flatread as fr
 from flatread.errors import ReadError, UnknownLayoutError
-from flatread.next import extend as fx
+from flatread import extend as fx
 from tests.support.xlsx import Cell, workbook
 
 if TYPE_CHECKING:

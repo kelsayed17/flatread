@@ -16,7 +16,7 @@ import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _second
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
-from flatread.next._model import ReadContext, Table
+from flatread._model import ReadContext, Table
 
 __all__ = ["Headers", "Named"]
 

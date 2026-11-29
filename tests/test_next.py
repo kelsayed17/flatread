@@ -16,7 +16,7 @@ import msgspec
 import polars as pl
 import pytest
 
-from flatread import next as fr
+import flatread as fr
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -31,8 +31,8 @@ from flatread.errors import (
 from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
-from flatread.next import extend as fx
-from flatread.next.extend import Column, PdfLine
+from flatread import extend as fx
+from flatread.extend import Column, PdfLine
 from tests.support import html, sdmx
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
@@ -884,7 +884,7 @@ def test_a_zip_member_too_large_or_that_will_not_inflate_raises(monkeypatch: pyt
     for body in HOSTILE.values():
         with pytest.raises(ReadError):
             reader.frame(body)
-    monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", 4)
+    monkeypatch.setattr("flatread._stages._INFLATED_MAX", 4)
     with pytest.raises(ReadError, match="inflates to"):
         reader.frame(_zipped({"x.csv": b"symbol,close,day\n"}))
 
@@ -4383,7 +4383,7 @@ class TestAZipOfParts:
         for body in HOSTILE.values():
             with pytest.raises(ReadError):
                 reader.frame(body)
-        monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", len(b"Name\na\n") + 1)  # each part under it
+        monkeypatch.setattr("flatread._stages._INFLATED_MAX", len(b"Name\na\n") + 1)  # each part under it
         reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r".\.csv"), every=True))
         with pytest.raises(ReadError, match=r"^the zip's members inflate to 14 bytes in all, over 8$"):
             reader.frame(self._zip(**{"x.csv": b"Name\na\n", "y.csv": b"Name\nb\n"}))
