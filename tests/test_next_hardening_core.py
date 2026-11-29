@@ -1138,3 +1138,29 @@ def test_a_setting_its_annotation_does_not_admit_is_refused_when_the_reader_is_b
 ) -> None:
     with pytest.raises(LayoutError, match=message):
         fr.Reader(row, stages.pop("format"), **stages)
+
+
+class _KeyedCount(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("name")]
+    year: Annotated[str, Label("year")]
+    count: Annotated[int, Label("count")]
+
+
+_KEYED = fr.Reader(
+    _KeyedCount,
+    fr.Text(splitlines=True),
+    table=fr.Report(line=re.compile(r"(?P<name>[a-z]+) +(?P<count>.*)"), framing=[re.compile(r"YEARS *(?P<year>.*)")]),
+    shape=fr.Keyed(key_field="year"),
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "row"), [(b"a \n", 1), (b"YEARS \na \n", 2)], ids=["no keys stated", "a framing of none"]
+)
+def test_a_keyed_report_s_row_of_no_keys_and_no_values_is_one_row_of_empty_cells(body: bytes, row: int) -> None:
+    # One row, its key and value empty, which its fields refuse: a null and an empty run of cells explode alike.
+    empty = (
+        r"^the \['year', 'count'\] columns have an empty cell, a short row or no column, and every cell holds a value"
+    )
+    with pytest.raises(ReadError, match=rf"{empty}: row {row}$"):
+        _KEYED.rows(body)
