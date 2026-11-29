@@ -32,7 +32,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `FoundTable` (`FoundCsv`), its `_open`, `_numbered_rows`, `_section_prefix` | `Found(key=...)`, `open=True`, `numbered_rows=True`, `section=` |
 | `SheetFile`, its `_blank_rows`, `_strip`, `_above` | `Sheet()`, `Sheet(blank_rows=...)`, `Header(strip=True)`, `Cut(above=n)` |
 | `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` with `table=Found(key=...)` (`AsWritten` for a cell as its text), `Sheet(sheet=re.compile(...), every=True)` |
-| `BiffSheet`, `TextNumbersSheet` | `Sheet()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
+| `BiffSheet`, `TextNumbersSheet` | `Sheet()` under `Cut()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
 | `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(header_row=n, above=1)` with `shape=Long(keys=..., key_count=2, spacers=True)` |
 | `TypedHeaderSheet` | `Sheet()`, which reads every header cell as its text (a date cell as `2026-10-29 00:00:00`) |
 | `sheet_grid` | gone: `Sheet()` under `Cut()` reads the grid it returned, and a finder of one's own is handed it (`Cells`, in `flatread.extend`) |
@@ -45,7 +45,11 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
 | `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
 | `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
+| `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as its `_grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
+| `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as each did, and `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` did |
+| `pages.text` | gone: `cell_text` reads a cell's text, each run stripped; an element's text with its runs as written is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
+| `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); lxml parses one that is no table, as it did with `etree.XMLParser(resolve_entities=False, no_network=True, recover=False)` |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
 | `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
@@ -355,6 +359,16 @@ cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a 
 row whose value is `None`, and so refused where the value field admits no `None`. A word is matched as written, as
 `Cut` matches one, so a padded word that only a `Padded()` cleaner strips is still a row of no value, where 7.x's
 `PaddedCsv` dropped it.
+
+`flatread.next` reads a sheet read long whose key columns sit under group headings, as 7.x's `GroupedSheet` does, by
+`Cut(header_row=n, above=1)` and `shape=Long(keys=..., key_count=2, spacers=True)`: each column's header is its
+heading over its label, joined by U+001F, a heading heading its own column and those to its right with none of their
+own, and `keys` reads the group and the label from it. Three reads differ from 7.x's: every heading and label is read
+stripped of its whitespace (EIA's ` East` reads `East`), where 7.x read each as written; a spacer, a key column with
+no label, that holds a cell raises `ReadError`, naming its row, where 7.x dropped it unread; and `above=n`, for 7.x's
+`_groups_row` *n* rows over the header, stacks every row in between into each column's header too, where 7.x read the
+headings' row alone, so a `keys` that skips them reads such a sheet
+(`re.compile(r"(?P<group>[^\x1f]+)\x1f[^\x1f]*\x1f(?P<label>[^\x1f]+)")`, for one row in between).
 
 `flatread.next` reads one table of a file of several one after another, as 7.x's `SectionedCsv` does (EIA's WPSR
 tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where its raw text
