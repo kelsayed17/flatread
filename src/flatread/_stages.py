@@ -1,7 +1,6 @@
 """The built-in stages: sources, formats, table finders, shapes and cleaners, each one frozen value with one job."""
 
 import codecs
-import concurrent.futures
 import contextlib
 import dataclasses
 import io
@@ -28,6 +27,7 @@ from flatread._columns import (
     _polars_lines,
     _polars_regex,
     _stacked,
+    _stored_moments,
 )
 from flatread._headers import _LACKED, _laid_out
 from flatread._model import (
@@ -157,9 +157,6 @@ def records_of(text: pl.DataFrame) -> Cells:
     """Return the cells grid of a format that knows its labels: *text*'s columns, every row a row, all of it text."""
     return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height), header=text.columns)
 
-
-#: The text fastexcel gives a moment cell (a date, a time, both): what makes a cell's column loaded as times too.
-_MOMENT_TEXT = r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$"
 
 # --- Sources ---
 
@@ -607,8 +604,11 @@ class Sheet:
     a whole. *every* with a sheet that is no pattern raises ``LayoutError`` when built.
 
     Its grid is a rectangle of the sheet's cells from row 1, each row numbered as Excel numbers it: a cell is text, a
-    number (its text every digit it holds), a boolean, or a moment (a date or time cell), and an empty cell, or one of
-    only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
+    number (its text every digit it holds, its shortest round-trip: ``0.1234567891234``), a boolean, or a moment (a
+    date or time cell), and an empty cell, or one of only spaces, is none. An error cell (``#DIV/0!``) is refused,
+    naming its cell and its error, unless one of the reader's ``null_values`` is its text, which reads it as none; so
+    are a date cell on Excel's day 60, 1900-02-29, which no calendar has, and one of no date (a year past 9999),
+    wherever the sheet holds them. Each row's raw text is its cells joined by tabs up to its last filled one, what a
     :class:`Titled` title matches. *blank_rows* is what an empty row inside the table is, under every finder that
     reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Headerless`,
     and :class:`Beside`, :class:`Given` or :class:`Trailer` over one): ``"refuse"``, raised;
@@ -618,10 +618,10 @@ class Sheet:
     row, and a :class:`Cut` and a :class:`Found` drop theirs, so each refuses another rule than ``"refuse"`` when the
     reader is built.
 
-    fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
-    which calamine cannot open: xlrd reads it, each cell of the kind xlrd reads and its
-    text as fastexcel would write it (an error cell its code, ``#N/A``, as text). One xlrd cannot read raises
-    ``ReadError``.
+    flatread's native core reads the workbook, an ``.xlsx`` or an ``.xls``, through calamine, each sheet in one parse,
+    with no extra installed; but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with, which
+    calamine cannot open: xlrd reads it, the ``excel`` extra, imported only then, each cell of the kind xlrd reads and
+    an error cell refused as above. One xlrd cannot read raises ``ReadError``.
     """
 
     #: A sheet stores date cells, so a date-and-time or time field may name no ``Format``: it reads them alone.
@@ -657,7 +657,7 @@ class Sheet:
 
     def each(self, body: bytes) -> Iterator[tuple[re.Match[str], Sheet]]:
         """Yield each sheet's match, in workbook order, and the format reading that sheet alone."""
-        from flatread._excel import _biff_book, _workbook  # noqa: PLC0415 (the excel extra)
+        from flatread._excel import _biff_book, _workbook  # noqa: PLC0415 (the workbook module, loaded on a read)
 
         pattern = typing.cast("re.Pattern[str]", self.sheet)
         if _biff(body):
@@ -676,7 +676,7 @@ class Sheet:
             object.__setattr__(part, "_from", body)
             yield match, part
 
-    def _shared(self, body: bytes) -> typing.Any:  # noqa: ANN401 (fastexcel's workbook, or xlrd's)
+    def _shared(self, body: bytes) -> typing.Any:  # noqa: ANN401 (the native core's workbook, or xlrd's)
         """Return the workbook :meth:`each` opened for this part, where *body* is the one it opened; else ``None``."""
         return self._book if self._book is not None and (body is self._from or body == self._from) else None
 
@@ -697,153 +697,52 @@ class Sheet:
             raise UnknownLayoutError(msg)
         return found[0]
 
-    def typed(self, body: bytes, dtypes: Mapping[str, type[pl.DataType]], null_values: Sequence[str]) -> Table | None:  # noqa: PLR0911 (a None for each doubt)
-        """Return the table of a sheet that is its header of *dtypes*' labels and full rows, read typed in one load.
+    def typed(
+        self, grid: Cells, dtypes: Mapping[str, pl.DataType | type[pl.DataType]], null_values: Collection[str]
+    ) -> Table | None:
+        """Return the table of *grid*, this sheet's, where it is the header of *dtypes*' labels and rows, read typed.
 
-        fastexcel's strict load types each column by every one of its cells and refuses a column mixing kinds, so a
-        column it loads as its field's kind (``Float64`` a number's, ``Boolean`` a boolean's, ``String`` a text's)
-        holds cells of that kind alone, as :meth:`grid`'s kinds would find. ``None`` where the sheet may be anything
-        else: another header, a cell right of it, a column of another kind or of mixed kinds, a number not whole in an
-        integer's column (or past 64 bits), a NaN (the load's reading of a text cell ``nan``), any empty cell (a cell
-        the load reads as none though it may hold an error or a word for none), or a row the grid finds empty (each of
-        its cells empty text or spaces); :meth:`grid`'s reading then reads it, and names what is wrong. So is a read
-        with *null_values*: a sheet that writes a word for none writes it among numbers, which the load refuses, so it
-        is the grid's to read from the start. The sheet is bounded first, as every load of it is; its text columns are
-        left to the engine, which blanks them.
+        Below the header each column holds cells of its field's kind alone, or empty ones, or ones whose text is a
+        word of *null_values*: its number cells a number field's (whole below 2**53 an int's), its boolean cells a
+        boolean's, its moment cells a date's or a time's, or its text cells a text's or a date's, which the engine
+        reads by its Format. ``None`` where the sheet may be anything else (another header, a cell of another kind, a
+        row of no value, a moment no one moment in its field's zone): the reader's finder and engine then read the
+        grid, and name what is wrong.
         """
-        if null_values or _biff(body):  # a word for none mixes kinds where written; xlrd's grid reads a BIFF3 or 4
+        if grid.kinds is None or grid.floats is None or grid.moments is None or not grid.height:
             return None
-        from flatread._excel import _BoundedXlsx, _failed, _loading, _workbook  # noqa: PLC0415
-        from flatread._excel import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
-
-        workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
-        name = self._name(workbook.sheet_names)
-        if isinstance(workbook, _BoundedXlsx):
-            with _loading(f"the workbook's {name!r} sheet will not load"):
-                workbook.bound(name)
-        try:
-            # skip_rows=0: fastexcel skips a sheet's leading empty rows by default, which the grid reads as rows 1, 2...
-            frame = workbook.load_sheet(
-                name, header_row=0, skip_rows=0, dtype_coercion="strict", schema_sample_rows=None
-            ).to_polars()
-        except BaseException as e:  # a mixed column, or a cell calamine panics on typed: the grid's loads read it
-            if not _failed(e):
-                raise
+        if grid.text.width != len(dtypes) or grid.text.row(0) != tuple(dtypes):
             return None
-        if frame.columns != list(dtypes) or frame.null_count().sum_horizontal().item():
+        below = grid.slice(1)
+        nones = [
+            below.text[c].is_null() | below.text[c].is_in(list(null_values)) for c in below.text.columns
+        ]  # a cell holding no value, what the engine blanks
+        if pl.select(pl.all_horizontal(nones).any()).item():  # a row of none: the finder's to refuse, drop or keep
             return None
         typed = []
-        for label, dtype in dtypes.items():
-            column = frame[label]
-            if dtype == pl.Int64 and column.dtype == pl.Float64:
-                if not _whole_numbers(column).all():
-                    return None
-                column = column.cast(pl.Int64)
-            if column.dtype != dtype:  # a column of another kind than its field's: the grid's to refuse or read
+        for (label, dtype), c, none in zip(dtypes.items(), below.text.columns, nones, strict=True):
+            kinds, text = typing.cast("pl.DataFrame", below.kinds)[c], below.text[c]
+            if (column := _field_values(dtype, kinds, text, none, below)) is None:
                 return None
-            if dtype == pl.Float64 and column.is_nan().any():  # the load reads a text nan so: the grid's to tell
-                return None
-            typed.append(column)
-        # A row of text cells each of spaces alone, or empty text, is a row the grid finds empty (and refuses).
-        if all(dtype == pl.String for dtype in dtypes.values()) and (
-            frame.select(pl.all_horizontal(pl.all().str.strip_chars() == "").any()).item()
-        ):
-            return None
-        return Table(pl.DataFrame(typed), pl.int_range(2, frame.height + 2, eager=True).alias("number"))
+            typed.append(column.alias(label))
+        return Table(pl.DataFrame(typed), below.numbers)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the sheet's cells and their kinds, the sheet loaded three times, a column holding a moment four.
+        """Return the sheet's cells and their kinds, its every cell read in one parse (``flatread._excel._sheet``).
 
         Each ``Cell`` field's cell is noted on *read*, from the whole sheet, before any finder cuts it: a cell outside
         the sheet is an empty one.
         """
-        import fastexcel  # noqa: PLC0415 (the excel extra)
-
-        from flatread._excel import _BoundedXlsx, _loading, _refuse_day_60, _workbook  # noqa: PLC0415
+        from flatread._excel import _sheet, _workbook  # noqa: PLC0415 (the workbook module, loaded on a read)
 
         body = stream.read()
         if _biff(body):
             return self._biff_grid(body, read)
         workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
-        name = self._name(workbook.sheet_names)
-        if isinstance(workbook, _BoundedXlsx):  # bounded once, before any load: the others open it unbounded
-            with _loading(f"the workbook's {name!r} sheet will not load"):
-                workbook.bound(name)
-
-        def load(kind: typing.Literal["float", "boolean"]) -> pl.DataFrame:
-            """Load the sheet as *kind* in a workbook of its own: one workbook loads one sheet at a time."""
-            with _loading(f"the workbook's {name!r} sheet will not load"):
-                opened = fastexcel.read_excel(body)
-                return opened.load_sheet(name, header_row=None, skip_rows=0, dtypes=kind).to_polars()
-
-        # The three loads at once, each its own parse of the sheet: a load holds no lock of Python's.
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            loading = [pool.submit(load, kind) for kind in ("float", "boolean")]
-            with _loading(f"the workbook's {name!r} sheet will not load"):
-                sheet = workbook.load_sheet(name, header_row=None, skip_rows=0, dtypes="string")
-                places = [column.absolute_index for column in sheet.available_columns()]
-                text = sheet.to_polars()
-            floats, bools = (future.result() for future in loading)
+        text, kinds, floats, moments, first = _sheet(workbook, self._name(workbook.sheet_names), read.null_values)
+        places = list(range(first, first + text.width))
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
-        names = [str(at) for at in range(text.width)]
-        for kind, frame in (("text", text), ("float", floats), ("boolean", bools)):
-            if frame.shape != (text.height, len(places)):
-                msg = f"the {name!r} sheet's {kind} load is {frame.shape}, not {(text.height, len(places))}"
-                raise ReadError(msg)
-            frame.columns = names
-        floats = floats.cast(pl.Float64, strict=False)
-        # A number's text with every digit it holds (fastexcel's text rounds it), and a cell of spaces none.
-        text = pl.concat([text, floats.rename(lambda c: f"{c}:f")], how="horizontal").select(
-            pl.when(pl.col(f"{c}:f").is_not_null() & (pl.col(c).cast(pl.Float64, strict=False) != pl.col(f"{c}:f")))
-            .then(pl.col(f"{c}:f").cast(pl.String))
-            .otherwise(pl.col(c))
-            .alias(c)
-            for c in names
-        )
-        text = text.with_columns(pl.when(pl.all().str.strip_chars() != "").then(pl.all()).name.keep())
-        # A cell's kind, from its loads: a number loads as a float and a boolean, a boolean as both too but its text
-        # is ``true`` or ``false``, a text loads as neither (a numeral as a float alone). A moment loads as neither
-        # and its text is a time: only a column holding such a cell is loaded a fourth time, as times, to tell a
-        # moment from a text written like one (and so a column of numbers alone is never loaded as times, which
-        # panics on a number such as -1e300, far outside the years a time holds).
-        both = pl.concat([text, floats.rename(lambda c: f"{c}:f"), bools.rename(lambda c: f"{c}:b")], how="horizontal")
-        kinds = both.select(
-            pl.when(pl.col(c).is_null())
-            .then(None)
-            .when(pl.col(f"{c}:b").is_not_null() & pl.col(c).is_in(["true", "false"]))
-            .then(pl.lit("bool"))
-            .when(pl.col(f"{c}:b").is_not_null() & pl.col(f"{c}:f").is_not_null())
-            .then(pl.lit("number"))
-            .when(pl.col(f"{c}:b").is_null() & pl.col(f"{c}:f").is_null() & pl.col(c).str.contains(_MOMENT_TEXT))
-            .then(pl.lit("maybe"))
-            .otherwise(pl.lit("text"))
-            .alias(c)
-            for c in names
-        )
-        moments = pl.DataFrame({c: pl.Series(c, [None] * text.height, pl.Datetime("us")) for c in names})
-        if timed := [c for c in names if (kinds[c] == "maybe").any()]:
-            with _loading(f"the workbook's {name!r} sheet will not load its times"):
-                loaded = workbook.load_sheet(
-                    name,
-                    header_row=None,
-                    skip_rows=0,
-                    use_columns=[places[int(c)] for c in timed],
-                    dtypes={places[int(c)]: "datetime" for c in timed},
-                ).to_polars()
-            if loaded.shape != (text.height, len(timed)):
-                msg = f"the {name!r} sheet's datetime load is {loaded.shape}, not {(text.height, len(timed))}"
-                raise ReadError(msg)
-            loaded.columns = timed
-            moments = moments.with_columns(loaded.cast(pl.Datetime("us"), strict=False))
-            kinds = kinds.with_columns(
-                pl.when(pl.col(c) == "maybe")
-                .then(pl.when(moments[c].is_not_null()).then(pl.lit("moment")).otherwise(pl.lit("text")))
-                .otherwise(pl.col(c))
-                .alias(c)
-                for c in timed
-            )
-            _refuse_day_60(workbook, name, {c: places[int(c)] for c in timed}, kinds=kinds, moments=moments)
         raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
         cells = Cells(
             text=text,
@@ -872,7 +771,7 @@ class Sheet:
         for name, at in enumerate(places):
             text, kinds, floats, moments = (frame.setdefault(str(name), []) for frame in frames)
             for row, (kind, value) in enumerate(zip(sheet.col_types(at), sheet.col_values(at), strict=True)):
-                cell = _biff_text(book.datemode, kind, value, row, at)
+                cell = _biff_text(book.datemode, kind, value, row, at, nulls=read.null_values)
                 held = cell is not None and cell.strip() != ""
                 text.append(cell if held else None)
                 kinds.append(kinds_of.get(kind, "text") if held else None)
@@ -893,9 +792,49 @@ class Sheet:
         return _stating(cells, places, read)
 
 
+def _field_values(  # noqa: PLR0911 (a None for each doubt)
+    dtype: pl.DataType | type[pl.DataType], kinds: pl.Series, text: pl.Series, none: pl.Series, below: Cells
+) -> pl.Series | None:
+    """Return a column of a sheet's typed read (:meth:`Sheet.typed`) as a field of *dtype* reads it, or ``None``.
+
+    *kinds* and *text* are its cells' below the header, *none* where a cell holds no value, and *below* the grid's
+    rows there: a column is its field's kind (:meth:`Sheet.typed`), else ``None``.
+    """
+    from flatread._excel import _whole as _whole_numbers  # noqa: PLC0415 (Csv's own _whole is another)
+
+    def only(kind: str) -> bool:
+        return bool(((kinds == kind) | none).all())
+
+    held = text.zip_with(~none, _nones(text))  # the cells holding a value
+    floats, moments = (
+        typing.cast("pl.DataFrame", below.floats)[text.name],
+        typing.cast("pl.DataFrame", below.moments)[text.name],
+    )
+    if dtype == pl.String or (dtype.is_temporal() and only("text")):  # the engine's to blank and read by its Format
+        return text if only("text") else None
+    if dtype in (pl.Int64, pl.Float64) and only("number"):
+        numbers = floats.zip_with(~none, pl.repeat(None, floats.len(), dtype=pl.Float64, eager=True))
+        if dtype == pl.Float64:
+            return numbers
+        return numbers.cast(pl.Int64) if _whole_numbers(numbers).all() else None
+    if dtype == pl.Boolean and only("bool"):
+        return held.replace_strict({"true": True, "false": False}, default=None, return_dtype=pl.Boolean)
+    if dtype.is_temporal() and only("moment"):
+        stored = moments.zip_with(~none, pl.repeat(None, moments.len(), dtype=moments.dtype, eager=True))
+        try:
+            return _stored_moments(stored, dtype)
+        except ReadError:  # a wall time no one moment in its zone: the engine names it
+            return None
+    return None
+
+
+def _nones(text: pl.Series) -> pl.Series:
+    return pl.repeat(None, text.len(), dtype=pl.String, eager=True)
+
+
 def _biff(body: bytes) -> bool:
     """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open."""
-    from flatread._excel import _BIFF_BOFS  # noqa: PLC0415 (the excel extra's module)
+    from flatread._excel import _BIFF_BOFS  # noqa: PLC0415 (the workbook module, loaded on a read)
 
     return int.from_bytes(body[:2], "little") in _BIFF_BOFS
 
@@ -1814,7 +1753,7 @@ class Headerless:
             row = int(grid.numbers[int(held.arg_true()[0])])
             msg = f"row {row} holds a cell right of the table's last column, column {width}"
             raise RaggedRowError(msg, row=row)
-        if grid.text.width < width:  # a sheet whose last columns hold nothing: fastexcel loads none of them
+        if grid.text.width < width:  # a sheet whose last columns hold nothing: its grid holds none of them
             filler = [str(at) for at in range(grid.text.width, width)]
 
             def widened(frame: pl.DataFrame | None, dtype: pl.DataType | type[pl.DataType]) -> pl.DataFrame | None:

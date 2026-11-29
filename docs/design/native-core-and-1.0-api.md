@@ -1,7 +1,8 @@
 # A native core and the 1.0 API
 
 Status, 2026-11-29: steps 1 to 4 are done (1.0: 7.x deleted, `flatread.next` is `flatread`), and step 5's date
-kernel; the SDMX grid's kernel (step 5) remains. The sections below are the design as it was planned.
+kernel and sheet reader; the SDMX grid's kernel (step 5) remains. The sections below are the design as it was planned,
+but for the sheet reader, which the non-goals did not foresee.
 
 ## Intent
 
@@ -44,8 +45,14 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 ## Non-goals
 
 - A third output (an iterator, a lazy frame, an Arrow table). The two outputs are the API.
-- Rewriting what is already native and is the cost itself: calamine's sheet load, zlib's inflate. (polars' date
-  parsing was native too, but reading a date exactly took three more passes and a join: step 5 moved it.)
+- Rewriting what is already native and is the cost itself: zlib's inflate. (polars' date parsing was native too,
+  but reading a date exactly took three more passes and a join: step 5 moved it. calamine's sheet load was too, through
+  fastexcel, until a sheet's grid needed three or four of its loads, each a whole parse of the sheet, to tell each
+  cell's kind and its every digit: no one fastexcel load gives both. On a 50,000-row sheet the grid took 82 ms, 151 ms
+  with a date column, against 39 ms and 51 ms for one load; read in the native core through calamine's own streaming
+  cell reader, each cell's kind and value at once, it takes 44 ms and 56 ms. Step 5 moved it too. calamine is held
+  at 0.36.1, fastexcel 0.21's own, by `Cargo.lock`: 0.38.0's streaming parse alone of those sheets took 40.8 ms and
+  51.1 ms, where 0.36.1's takes 35.3 ms and 45.8 ms, best of 7, so a bump is timed so before it lands.)
 - PDF in Rust. pdfminer is the cost, and a PDF parser is its own project.
 
 ## Approaches
@@ -81,7 +88,15 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   otherwise; a period is matched by its pattern. Blank cells and the file's words for no value are blanked in the
   same pass, and a run of one cell (a long table's date) is read once. A zone, any other directive, or a leap second
   is polars' to read.
-- A panic is caught at the boundary and raised as `ReadError`, as polars' and calamine's already are.
+- `Workbook(body)`, an `.xlsx` or an `.xls` (BIFF5, BIFF8) open in calamine, and its `read(name, nulls, cells,
+  columns)`: one parse of a sheet into its grid's text, kinds, floats and moments, each an Arrow batch of its columns,
+  from row 1 and the first column holding a cell. An `.xlsx` sheet is streamed cell by cell (`worksheet_cells_reader`),
+  so a span it declares allocates nothing and one its cells make past *cells* cells or *columns* columns (Python's
+  caps, 2^23 and 16,384) is refused as it is found; an `.xls` is bounded by its BIFF records before calamine builds
+  it, in Python. A number cell's text is its shortest round-trip (ryu); a date cell's moment is calamine's, its
+  milliseconds rounded, and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word for none names
+  are refused (`SheetError`), naming the cell.
+- A panic is caught at the boundary and raised as `ReadError`, as polars' already are.
 
 ### Public API (1.0)
 
@@ -114,8 +129,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    `claude/flatread-1.0-ports` branch (`Fixed`, `Joined`, `Cell`, `Xml` and `XmlRecords`). Deleting 7.x and the
    move to the top level followed once its tests stated their outcomes and held 7.x's guarantees. (Done.)
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
-   read; done, `read_moments`) and the SDMX grid (a Python loop over lxml's events, some 28 ms of the benchmark's
-   32: the one path where `next` only matches 7.x).
+   read; done, `read_moments`), the sheet reader (the grid's three or four fastexcel loads of a sheet, each a whole
+   parse, become one, with calamine in the core; done, `Workbook`) and the SDMX grid (a Python loop over lxml's
+   events, some 28 ms of the benchmark's 32: the one path where `next` only matches 7.x).
 
 ## What `next` still lacks before 7.x goes
 

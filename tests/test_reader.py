@@ -1585,38 +1585,6 @@ def test_a_rust_panic_is_a_read_error_and_any_other_base_exception_passes() -> N
         fr.Reader(_Price, Raising(KeyboardInterrupt())).frame(b"")
 
 
-@pytest.mark.parametrize(
-    ("kind", "since"),
-    [("float", dt.date(2026, 1, 2)), ("datetime", dt.date(2026, 1, 2)), ("duration", dt.date(1900, 2, 28))],
-    ids=["float", "datetime", "duration"],  # a date on Excel's day 59 or 60 is loaded as durations too
-)
-def test_a_sheet_s_loads_that_disagree_on_its_shape_raise(
-    monkeypatch: pytest.MonkeyPatch, kind: str, since: dt.date
-) -> None:
-    import fastexcel  # noqa: PLC0415 (the excel extra)
-
-    load = fastexcel.ExcelReader.load_sheet
-
-    def short(self: fastexcel.ExcelReader, *args: typing.Any, **kwargs: typing.Any) -> object:  # noqa: ANN401
-        sheet = load(self, *args, **kwargs)
-        dtypes = kwargs.get("dtypes")
-        loads = dtypes == kind or (isinstance(dtypes, dict) and kind in dtypes.values())
-        return _Short(sheet) if loads else sheet
-
-    class _Short:
-        def __init__(self, sheet: typing.Any) -> None:  # noqa: ANN401
-            self.sheet = sheet
-
-        def to_polars(self) -> pl.DataFrame:
-            frame = self.sheet.to_polars()
-            assert isinstance(frame, pl.DataFrame)
-            return frame.head(0)
-
-    monkeypatch.setattr(fastexcel.ExcelReader, "load_sheet", short)
-    with pytest.raises(ReadError, match=f"{kind} load"):
-        _SECURITIES.frame(workbook({"S": [["cusip", "shares", "held", "since"], ["a", 7, True, since]]}))
-
-
 def test_titled_states_its_titles_groups_and_a_long_sheet_s_keys_are_text() -> None:
     assert fr.Titled([re.compile(r"(?P<count>\d+) rows of (?P<day>.+)")]).stated == frozenset({"day"})
     reader = fr.Reader(_Reading, fr.Sheet(), shape=fr.Long(keys=re.compile(r"[A-Z][a-z]{2}"), empty_cells="drop"))
@@ -1762,7 +1730,13 @@ class _Plain(msgspec.Struct, frozen=True):
 
 _HEADER: list[Cell] = ["s", "i", "f", "b"]
 
-#: Each sheet's rows below the header, and whether its one load reads it: the grid's loads read every one the same.
+
+def _sheet_grid(body: bytes, sheet: str | int | None = "S") -> fx.Cells:
+    """Return the grid of *body*'s sheet *sheet*, as a reader of it reads it first."""
+    return fr.Sheet(sheet=sheet).grid(io.BytesIO(body), fx.ReadContext(body=body))
+
+
+#: Each sheet's rows below the header, and whether its typed read takes its grid: the grid's reading reads each alike.
 _PLAIN_SHEETS: list[tuple[list[list[Cell]], bool]] = [
     ([["a", 1, 1.5, True], ["b", -2, 3, False]], True),
     ([["  ", 1, 1.5, True]], True),  # a cell of spaces among others, which the engine blanks
@@ -1772,11 +1746,11 @@ _PLAIN_SHEETS: list[tuple[list[list[Cell]], bool]] = [
     ([["a", 1, "x", True]], False),  # a text cell among numbers: kinds mixed
     ([["a", 1, 1.5, "true"]], False),  # a boolean's column of text
     ([[1, 1, 1.5, True]], False),  # a text's column of numbers
-    ([["a", 1, 1.5, True], ["b", None, 2.5, False]], False),  # an empty cell
+    ([["a", 1, 1.5, True], ["b", None, 2.5, False]], True),  # an empty cell, which the engine reads as none
     ([["a", 1, 1.5, True], [None, None, None, None], ["b", 1, 1.5, True]], False),  # an empty row
     ([["a", 1, 1.5, True, "stray"]], False),  # a cell right of the header
     ([["a", 1, dt.date(2026, 11, 16), True]], False),  # a moment
-    ([], False),  # a header and no rows
+    ([], True),  # a header and no rows
 ]
 
 
@@ -1787,13 +1761,13 @@ def test_a_sheet_s_typed_read_is_its_grid_s_reading(
     loaded: bool,  # noqa: FBT001 (a parameter of the test's)
     null_values: tuple[str, ...],
 ) -> None:
-    """A header and its full rows read typed in one load give the grid's frame, or its error, whichever reads them."""
+    """A header and its rows read typed give the grid's frame, or its error, whichever reads them."""
     body = workbook({"S": [_HEADER, *rows]})
     direct = fr.Reader(_Plain, fr.Sheet(sheet="S"), null_values=null_values, empty=True)
     by_grid = fr.Reader(_Plain, fr.Sheet(sheet="S"), null_values=null_values, empty=True)
     by_grid._typed = None
     assert direct._typed is not None
-    assert (fr.Sheet(sheet="S").typed(body, direct._typed, null_values) is not None) is (loaded and not null_values)
+    assert (fr.Sheet(sheet="S").typed(_sheet_grid(body), direct._typed, null_values) is not None) is loaded
     try:
         expected = by_grid.frame(body)
     except ReadError as e:
@@ -1810,13 +1784,13 @@ def test_a_sheet_s_typed_read_the_engine_refuses_is_read_again_by_its_grid_to_na
     body = workbook({"S": [["n"], [1], [-1]]})
     reader = fr.Reader(Count, fr.Sheet(sheet="S"))
     assert reader._typed is not None
-    assert fr.Sheet(sheet="S").typed(body, reader._typed, []) is not None
+    assert fr.Sheet(sheet="S").typed(_sheet_grid(body), reader._typed, []) is not None
     with pytest.raises(ReadError, match="cell -1 is not at least 0: row 3"):
         reader.frame(body)
 
 
 def test_a_sheet_s_typed_read_of_text_alone_leaves_a_row_of_spaces_to_the_grid() -> None:
-    """A row whose every cell is text of spaces is one the grid finds empty, and refuses: the one load leaves it."""
+    """A row whose every cell is text of spaces is one the grid finds empty, and refuses: the typed read leaves it."""
 
     class Text(msgspec.Struct, frozen=True):
         s: str | None
@@ -1825,20 +1799,31 @@ def test_a_sheet_s_typed_read_of_text_alone_leaves_a_row_of_spaces_to_the_grid()
     body = workbook({"S": [["s", "t"], ["a", "b"], [" ", ""]]})
     reader = fr.Reader(Text, fr.Sheet(sheet="S"))
     assert reader._typed is not None
-    assert fr.Sheet(sheet="S").typed(body, reader._typed, []) is None
+    assert fr.Sheet(sheet="S").typed(_sheet_grid(body), reader._typed, []) is None
     with pytest.raises(ReadError, match="row 3 is empty"):
         reader.frame(body)
-    assert fr.Sheet(sheet="S").typed(workbook({"S": [["s", "t"], ["a", " "]]}), reader._typed, []) is not None
+    assert (
+        fr.Sheet(sheet="S").typed(_sheet_grid(workbook({"S": [["s", "t"], ["a", " "]]})), reader._typed, []) is not None
+    )
 
 
 def test_a_sheet_reads_by_its_grid_where_a_field_is_not_plain() -> None:
-    """A date's field, or a flag's, is the grid's to read: its column's kind does not say what each cell holds."""
+    """A flag's field, or an as-written one, is the grid's to read: its column's kind does not say what each cell holds.
+
+    A date's is read typed, its moment cells or its text by its Format.
+    """
+
+    class Flagged(msgspec.Struct, frozen=True):
+        s: str
+        f: Annotated[bool, Flag("Y", "N")]
+
+    assert fr.Reader(Flagged, fr.Sheet())._typed is None
 
     class Dated(msgspec.Struct, frozen=True):
         s: str
-        d: Annotated[dt.date, Format("%Y-%m-%d")]
+        d: Annotated[dt.datetime, Format("%Y-%m-%d %H:%M", time_zone="UTC")]
 
-    assert fr.Reader(Dated, fr.Sheet())._typed is None
+    assert fr.Reader(Dated, fr.Sheet())._typed == {"s": pl.String, "d": pl.Datetime("us", "UTC")}
 
     class Written(msgspec.Struct, frozen=True):
         s: Annotated[str, AsWritten()]
@@ -1846,20 +1831,8 @@ def test_a_sheet_reads_by_its_grid_where_a_field_is_not_plain() -> None:
     assert fr.Reader(Written, fr.Sheet())._typed is None
 
 
-def test_a_sheet_s_typed_read_raises_what_is_no_failure_of_fastexcel_s(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one load leaves fastexcel's failures to the grid's loads, and raises any other error, as they would."""
-    import fastexcel  # noqa: PLC0415 (the excel extra)
-
-    def broken(*args: typing.Any, **kwargs: typing.Any) -> typing.NoReturn:  # noqa: ANN401
-        raise RuntimeError(args, kwargs)
-
-    monkeypatch.setattr(fastexcel.ExcelReader, "load_sheet", broken)
-    with pytest.raises(RuntimeError):
-        fr.Sheet().typed(workbook({"S": [_HEADER, ["a", 1, 1.5, True]]}), {"s": pl.String}, [])
-
-
-def test_an_xls_sheet_is_read_by_its_grid_where_its_one_load_finds_another_header() -> None:
-    """An Excel 97 workbook, bounded as it opens: its one load finds another header, and its grid names the row."""
+def test_an_xls_sheet_is_read_by_its_grid_where_its_typed_read_finds_another_header() -> None:
+    """An Excel 97 workbook, bounded as it opens: its typed read finds another header, and its grid names the row."""
 
     class Note(msgspec.Struct, frozen=True):
         note: str
@@ -1867,7 +1840,12 @@ def test_an_xls_sheet_is_read_by_its_grid_where_its_one_load_finds_another_heade
     body = (Path(__file__).parent / "fixtures" / "eia_ngsstats.xls").read_bytes()
     reader = fr.Reader(Note, fr.Sheet(sheet="ngsstats 2026 (2021-2025)"))
     assert reader._typed is not None
-    assert fr.Sheet(sheet="ngsstats 2026 (2021-2025)").typed(body, reader._typed, []) is None
+    assert (
+        fr.Sheet(sheet="ngsstats 2026 (2021-2025)").typed(
+            _sheet_grid(body, "ngsstats 2026 (2021-2025)"), reader._typed, []
+        )
+        is None
+    )
     with pytest.raises(RaggedRowError, match="row 2 holds a cell right of the header's last"):
         reader.frame(body)
 
@@ -5610,26 +5588,20 @@ class TestAWorkbookOfParts:
         expected = [self.Yearly(2026, "b", 2), self.Yearly(2026, "c", None), self.Yearly(2025, "a", 1)]
         assert self._READER.rows(body) == expected
 
-    def test_the_workbook_opens_once_and_bounds_each_sheet_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_the_workbook_opens_once_and_each_sheet_is_read_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from flatread import _excel  # noqa: PLC0415 (the workbook's opener, which Sheet loads with)
 
-        opened, bounded = [], []
-        opener, bound = _excel._workbook, _excel._check_xlsx_span
+        opened = []
+        opener = _excel._workbook
 
         def counted(body: bytes) -> object:
             opened.append(book := opener(body))
             return book
 
-        def recorded(body: bytes, parts: list[str]) -> None:
-            bounded.append(list(parts))
-            bound(body, parts)
-
         monkeypatch.setattr(_excel, "_workbook", counted)
-        monkeypatch.setattr(_excel, "_check_xlsx_span", recorded)
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2024, 2025, 2026)})
         assert [row.count for row in self._READER.rows(body)] == [2024, 2025, 2026]
         assert len(opened) == 1
-        assert bounded == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
 
     def test_a_part_handed_another_workbook_reads_that_one(self) -> None:
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2025, 2026)})
@@ -5745,7 +5717,8 @@ def _biff3(*cells: bytes) -> bytes:
     return _record(0x0209, struct.pack("<HHH", 0, 0x10, 0)) + formats + xfs + b"".join(cells) + _record(0x000A, b"")
 
 
-#: A sheet from column B (A is empty): a date, a boolean, an error, a whole number and a fraction, then ``#N/A``.
+#: A sheet from column B (A is empty): a date, a boolean, an error, a whole number and a fraction, then ``#N/A``. Its
+#: error cells, ``#DIV/0!`` and ``#N/A``, are refused but where a word for none names them.
 _BIFF3 = _biff3(
     *(_label(0, column, label) for column, label in enumerate(["When", "Flag", "Error", "Whole", "Part"], 1)),
     _number(1, 1, 37803.0, xf=1),
@@ -5765,7 +5738,7 @@ class TestABiffWorkbook:
     """A BIFF3 or BIFF4 workbook, which calamine cannot open: ``Sheet`` reads it by xlrd."""
 
     class AsText(msgspec.Struct, frozen=True, gc=False):
-        """A BIFF3 sheet's row, each date, boolean and number cell read as its text."""
+        """A BIFF3 sheet's row, each date, boolean and number cell read as its text, and each error cell as none."""
 
         when: Annotated[str, Label("When"), AsWritten()]
         flag: Annotated[str, Label("Flag"), AsWritten()]
@@ -5788,18 +5761,21 @@ class TestABiffWorkbook:
 
     @pytest.mark.parametrize("version", [3, 4])
     def test_each_cell_reads_as_its_text(self, version: int) -> None:
-        reader = fr.Reader(self.AsText, fr.Sheet(), table=fr.Cut(), null_values=["#N/A"])
+        reader = fr.Reader(self.AsText, fr.Sheet(), table=fr.Cut(), null_values=["#DIV/0!", "#N/A"])
         assert reader.rows(self._biff(version)) == [
-            self.AsText("2003-07-01 00:00:00", "true", "#DIV/0!", "4", "0.1"),
+            self.AsText("2003-07-01 00:00:00", "true", None, "4", "0.1"),
             self.AsText("2003-07-02", "false", None, "-3", None),
         ]
 
     def test_each_cell_is_of_the_kind_xlrd_reads(self) -> None:
-        reader = fr.Reader(self.Typed, fr.Sheet(sheet=0), null_values=["#N/A"])
+        reader = fr.Reader(self.Typed, fr.Sheet(sheet=0), null_values=["#DIV/0!", "#N/A"])
         assert reader.rows(self._biff()) == [
-            self.Typed(dt.date(2003, 7, 1), flag=True, error="#DIV/0!", whole=4, part=0.1),
+            self.Typed(dt.date(2003, 7, 1), flag=True, error=None, whole=4, part=0.1),
             self.Typed(dt.date(2003, 7, 2), flag=False, error=None, whole=-3, part=None),
         ]
+        # An error cell no word for none names is refused, as an .xlsx's is.
+        with pytest.raises(ReadError, match=r"^the cell D2 holds the error #DIV/0!, which is no value"):
+            fr.Reader(self.Typed, fr.Sheet(sheet=0), null_values=["#N/A"]).rows(self._biff())
 
         numbered = _biff3(_label(0, 0, "Flag"), _number(1, 0, 1.0))
         with pytest.raises(ReadError, match=r"'Flag' cell '1' is not a boolean or text cell: row 2"):
@@ -5847,6 +5823,7 @@ class TestABiffWorkbook:
             fr.Sheet(sheet=0),
             table=fr.Beside(at=[0, 3]),
             source=fr.Zip(re.compile(r"(?P<report>\d{6})\.xlsx?"), every=True),
+            null_values=["#DIV/0!", "#N/A"],
         )
         assert reader.rows(body) == [
             Reported(200307, dt.date(2003, 7, 1), 4),
@@ -5855,8 +5832,9 @@ class TestABiffWorkbook:
         ]
 
     def test_its_sheets_are_read_in_parts(self) -> None:
-        reader = fr.Reader(self.Typed, fr.Sheet(sheet=re.compile(r"Sheet \d"), every=True), null_values=["#N/A"])
-        assert reader.rows(self._biff()) == fr.Reader(self.Typed, fr.Sheet(), null_values=["#N/A"]).rows(self._biff())
+        nulls = ["#DIV/0!", "#N/A"]
+        reader = fr.Reader(self.Typed, fr.Sheet(sheet=re.compile(r"Sheet \d"), every=True), null_values=nulls)
+        assert reader.rows(self._biff()) == fr.Reader(self.Typed, fr.Sheet(), null_values=nulls).rows(self._biff())
 
     def test_a_sheet_of_no_cells_is_empty(self) -> None:
 
@@ -6810,7 +6788,7 @@ class TestASheetCellReadByACleanerOfOnesOwn:
         body = workbook({"S": [["Month", "Total"], ["1960-01", first], ["1960-02", 1.5]]})
         _reads_as(fr.Reader(self.Month, fr.Sheet(), cells=Erratum()).rows, body, expected)
 
-    #: A date written in a text column's cell as fastexcel writes a date cell's text, read as the date alone.
+    #: A date written in a text column's cell as a date cell's text is written, read as the date alone.
     _STAMP: typing.ClassVar = r"^(\d{4}-\d{2}-\d{2}) 00:00:00$"
 
     class Source(msgspec.Struct, frozen=True, gc=False):

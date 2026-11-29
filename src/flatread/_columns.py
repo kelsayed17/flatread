@@ -291,10 +291,10 @@ def _check_markers(column: Column) -> None:
 
 
 def _panicked(e: BaseException) -> bool:
-    """Return whether *e* is a panic of a Rust extension's code: pyo3's ``PanicException``, of polars or fastexcel.
+    """Return whether *e* is a panic of a Rust extension's code (polars', the native core's): pyo3's ``PanicException``.
 
     Each extension built on pyo3 has its own ``PanicException`` class, a ``BaseException`` (``except Exception`` misses
-    it), and fastexcel exports its not, so a panic is known by its class's name, whichever extension raised it.
+    it), which none exports, so a panic is known by its class's name, whichever extension raised it.
     """
     return type(e).__name__ == "PanicException"
 
@@ -406,6 +406,25 @@ def _temporal(scalar: object, written: Format | None) -> pl.Date | pl.Datetime |
     if scalar is dt.time:
         return pl.Time()
     return pl.Datetime("us", written.time_zone if written is not None else None)
+
+
+def _stored_moments(moments: pl.Series, dtype: pl.DataType | type[pl.DataType]) -> pl.Series:
+    """Return a sheet's moment cells, *moments*, as a field of *dtype* reads them: a date, a time of day, or a time.
+
+    A cell writes its wall time with no zone, so a field's zone (its ``Format``'s) is the zone it is in, as a text
+    cell's is; one that is no one moment there (a local time a clock change skips or repeats) raises ``ReadError``.
+    """
+    if dtype == pl.Date:
+        return moments.dt.date()
+    if dtype == pl.Time:
+        return moments.dt.time()
+    if (zone := getattr(dtype, "time_zone", None)) is None:
+        return moments
+    try:
+        return moments.dt.replace_time_zone(zone)
+    except pl.exceptions.PolarsError as e:
+        msg = f"the {moments.name.partition(_NUL)[0]!r} column holds a time that is no one moment in its zone: {e}"
+        raise ReadError(msg) from e
 
 
 #: The one year polars' chrono reads a two-digit year as otherwise than ``strptime``: ``69``, 2069 for 1969.

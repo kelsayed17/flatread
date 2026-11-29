@@ -28,8 +28,9 @@ dependencies = [
 [project.optional-dependencies]
 # Each extra brings one format's parsers, which only its stages load, when a body of it is read (the import-linter
 # contracts below, and CI's install without extras), so a CSV-only consumer installs none.
-# Sheet: xlsx through fastexcel (calamine), legacy .xls through xlrd.
-excel = ["fastexcel>=0.21", "polars[calamine]>=2.0", "xlrd>=2.0.2"]
+# Sheet reads an .xlsx and an .xls (BIFF5 and BIFF8) with no extra, through the native core's calamine: this extra
+# serves a BIFF3 or BIFF4 workbook (Excel 3 and 4) alone, which calamine cannot open and xlrd reads.
+excel = ["xlrd>=2.0.2"]
 # Xml, XmlRecords and Sdmx: XML through lxml's strict etree.
 xml = ["lxml>=6.1.1"]
 # Html and HtmlRecords: HTML pages, Scrapling over lxml's lenient libxml2 parser.
@@ -229,8 +230,8 @@ source_modules = [
 forbidden_modules = ["lxml", "pdfminer", "scrapling"]
 
 [[tool.importlinter.contracts]]
-# Only the workbook module, flatread._excel, loads the workbook libraries (the excel extra).
-name = "Only the workbook module loads fastexcel and xlrd"
+# Only the workbook module, flatread._excel, loads the workbook library (the excel extra).
+name = "Only the workbook module loads xlrd"
 type = "forbidden"
 source_modules = [
     "flatread._columns",
@@ -246,7 +247,7 @@ source_modules = [
     "flatread.errors",
     "flatread.fields",
 ]
-forbidden_modules = ["fastexcel", "xlrd"]
+forbidden_modules = ["xlrd"]
 
 [tool.typos.default]
 locale = "en-us"

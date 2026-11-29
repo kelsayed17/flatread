@@ -1,7 +1,7 @@
 """A small workbook built in a test: a ZIP of the XML parts calamine reads.
 
-A cell is an inline string, a number, a boolean (``t="b"``), a date or a time of day: its serial number styled with
-Excel's built-in date or time format, as Excel saves one.
+A cell is an inline string, a number, a boolean (``t="b"``), a date, a date and time, or a time of day: its serial
+number styled with Excel's built-in date or time format, as Excel saves one.
 """
 
 import datetime as dt
@@ -13,7 +13,7 @@ from xml.sax.saxutils import escape
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-type Cell = str | int | float | bool | dt.date | dt.time | None
+type Cell = str | int | float | bool | dt.date | dt.datetime | dt.time | None
 type Grid = list[list[Cell]]
 
 #: Excel's day 0, so a date's serial number is its days since it (1900's leap-year bug is past by 1900-03-01).
@@ -35,6 +35,9 @@ def _sheet_xml(grid: Sequence[Sequence[Cell]]) -> str:
             elif isinstance(value, dt.time):
                 seconds = value.hour * 3600 + value.minute * 60 + value.second
                 cells.append(f'<c r="{ref}" s="2"><v>{seconds / 86400!r}</v></c>')
+            elif isinstance(value, dt.datetime):
+                serial = (value - dt.datetime.combine(_EPOCH, dt.time())) / dt.timedelta(days=1)
+                cells.append(f'<c r="{ref}" s="1"><v>{serial!r}</v></c>')
             elif isinstance(value, dt.date):
                 cells.append(f'<c r="{ref}" s="1"><v>{(value - _EPOCH).days}</v></c>')
             elif isinstance(value, int | float):
