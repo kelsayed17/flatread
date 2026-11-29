@@ -16,7 +16,7 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _check_ending, _decoded, _lines, _polars_regex
-from flatread._model import Grid, Lines, ReadContext, Stream, Table
+from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -75,7 +75,9 @@ class Report:
     blank line is skipped (*blank_lines* ``"drop"``), or read as any other line (``"read"``), and any other line
     raises, naming it, as does a report whose last line that is not blank is not *last_line* (one cut short), when
     the format names one. *preamble* drops every line above the first run of the header's lines, whatever it holds.
-    A report of no rows is refused unless the reader takes a table of none (one that prints ``NO DATA``).
+    A report of no rows is refused unless the reader takes a table of none (one that prints ``NO DATA``). A group that
+    names no field the cells hold, or a field both a row's cell and its framing's, raises ``LayoutError`` when the
+    reader is built.
 
     A format checks more by subclassing it: :meth:`check` is handed every line read that is not blank, its number and
     its kind's match (a total line against the rows above it).
@@ -91,6 +93,7 @@ class Report:
     vouches: typing.ClassVar[bool] = False
 
     def __post_init__(self) -> None:
+        _freeze(self)
         patterns = [self.line, *self.header_lines, *self.framing, *([] if self.last_line is None else [self.last_line])]
         if not all(isinstance(pattern, re.Pattern) and isinstance(pattern.pattern, str) for pattern in patterns):
             msg = "a Report's lines are regexes compiled from str: its line, header_lines, framing and last_line"
@@ -106,6 +109,21 @@ class Report:
     def kinds(self) -> list[re.Pattern[str]]:
         """The kinds of line that are not a row's: the header's, the framing's and the last line."""
         return [*self.header_lines, *self.framing, *(() if self.last_line is None else (self.last_line,))]
+
+    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` for a group that names none of *columns*' fields, or a field of both kinds of group."""
+        del format
+        cells, stated = self._groups()
+        if stray := (cells | stated) - {column.field for column in columns}:
+            msg = f"the report's groups {sorted(stray)} name no field of the row read from its cells"
+            raise LayoutError(msg)
+        if both := cells & stated:
+            msg = f"the fields {sorted(both)} are both a row's cells and stated by its framing"
+            raise LayoutError(msg)
+
+    def _groups(self) -> tuple[set[str], set[str]]:
+        """Return the fields a row's groups name, and those its other lines' groups state."""
+        return set(self.line.groupindex), {name for kind in self.kinds for name in kind.groupindex}
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the report's rows, each its cells and the fields stated above it, under the struct's labels."""
@@ -177,16 +195,9 @@ class Report:
         return first
 
     def _written(self, read: ReadContext) -> list[Column]:
-        """Return the columns the report writes, in the struct's order; raise for a group no field is or both kinds."""
-        cells = set(self.line.groupindex)
-        stated = {name for kind in self.kinds for name in kind.groupindex}
-        if stray := (cells | stated) - set(read.columns):
-            msg = f"the report's groups {sorted(stray)} name no field of the row read from its cells"
-            raise LayoutError(msg)
-        if both := cells & stated:
-            msg = f"the fields {sorted(both)} are both a row's cells and stated by its framing"
-            raise LayoutError(msg)
-        return [column for field, column in read.columns.items() if field in cells | stated]
+        """Return the columns the report writes, in the struct's order: each one a group names."""
+        named = set.union(*self._groups())
+        return [column for field, column in read.columns.items() if field in named]
 
 
 def _run_at(kinds: Sequence[re.Pattern[str]], lines: Sequence[str]) -> int | None:
@@ -213,7 +224,8 @@ class Keyed:
     finds each value cell (a run of characters other than spaces, by default) and each key, unless *key_cell* finds
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
     header's order. polars' regex engine finds the cells, so each pattern is one it reads (no look-around), its flags
-    among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``; another raises ``LayoutError`` when built.
+    among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``; another raises ``LayoutError`` when built, as does
+    a *key_field* that is no field the cells hold, or the last of them, when the reader is built.
     """
 
     cell: re.Pattern[str] = re.compile(r"\S+")
@@ -221,13 +233,14 @@ class Keyed:
     key_field: str | None = None
 
     def __post_init__(self) -> None:
+        _check_settings(self)  # its patterns, before polars reads them
         _polars_regex(self.cell, "cell")
         if self.key_cell is not None:
             _polars_regex(self.key_cell, "key_cell")
 
-    def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* read long, a row per key, under the struct's labels."""
-        del read
+    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+        """Raise ``LayoutError`` for a key field that is none of *columns*, or one with no value field after it."""
+        del table
         fields = [column.field for column in columns]
         if self.key_field is not None and self.key_field not in fields:
             msg = f"the key field {self.key_field!r} is no field of the row read from its cells"
@@ -236,6 +249,12 @@ class Keyed:
         if at < 0 or at > len(fields) - 2:
             msg = "a keyed report's row has a key field and a value field after it"
             raise LayoutError(msg)
+
+    def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
+        """Return *table* read long, a row per key, under the struct's labels."""
+        del read
+        fields = [column.field for column in columns]
+        at = fields.index(self.key_field) if self.key_field is not None else len(fields) - 2
         key, first, *rest = columns[at:]
         if table.kinds is not None:
             msg = "a keyed report reads text lines, not a sheet's cells"

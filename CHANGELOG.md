@@ -55,6 +55,40 @@ imports no polars, as `flatread.fields` promised. Every public signature resolve
 type a signature names from an extra (an HTML `Element`, an XML root) is an alias that loads no parser.
 `flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take.
 
+A reader declared wrong in one of these ways raises `LayoutError` when it is built, naming what is wrong, where it read
+the file wrong, raised at the first read, or let an `AttributeError` or a `TypeError` escape:
+
+- A text where a setting takes a collection (`null_values="ND"`, `Headers(unread="Filler")`, `Named(blank=...)`,
+  `Long(beside="day")`, `Observations(statuses="AB")`, a `Label`'s or a `Format`'s `alternatives`), which was read as
+  its characters: `null_values="ND"` read a cell `N` as no value. A collection's items are held to their kind too
+  (`null_values=["ND", 5]`), and a sequence takes no set, which keeps no order (`Transcoded({"cp1252", "utf-8"})`).
+- A pattern that is no compiled one of `str`, alone, in a union or in a sequence (`Trailer(r"...")`,
+  `Titled([r"..."])`, `Long(keys=r"...")`, `HtmlRecords(heading_pattern=r"...")`, `Keyed(cell=r"...")`,
+  `Sheet(sheet=re.compile(b"..."))`).
+- A setting of a `Label`, `Format`, `Flag`, `Joined`, `Span`, `Cell` or `Annotation` that its annotation does not
+  admit (`Label(1)`, `Format(5)`, `Flag(True, False)`, `Span("0", 3)`), as a stage's is.
+- A `Transcoded` source under a format that decodes its own bytes, in the encoding its file declares (`Xml`,
+  `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`), which read the UTF-8 it was handed as mojibake
+  (`CafÃ©`), or a sheet as a corrupt archive.
+- A msgspec `Meta` key no read checks (`Meta(tz=True)`), which was dropped: a read checks `ge`, `gt`, `le`, `lt`,
+  `multiple_of`, `min_length`, `max_length` and `pattern`, a pattern in polars' (Rust) regex dialect, not Python's. A
+  key that documents a field (`title`, `description`, `examples`, `extra_json_schema`, `extra`) is taken.
+- A stage its struct or its format cannot read, which was refused at the first read: `Long(beside=...)` naming no
+  record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key_field=...)` naming no field or the
+  last, `Found(key=...)` or `Found(section_field=...)` naming no field, `Headerless(fields=...)` naming one, a `Report`
+  group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
+  of one's own checks so by defining `check_layout(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
+  their own finder.
+- A declaration that never reads: `HtmlRecords(heading=...)` without `heading_pattern`, or the reverse (its
+  `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
+  `Csv(quote=None, misquoted=True)`. `AsWritten()` on a field that is no text still reads: each of its cells is typed
+  as written, no word for no value or cleaner applied.
+
+A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
+nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
+values, `Xml`'s and `XmlRecords`' namespaces, `Sdmx`'s prefixes), shown as `mappingproxy({...})`. A stage whose
+settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])` and the like were not.
+
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
 from `pyproject.toml`'s version, releases nothing.

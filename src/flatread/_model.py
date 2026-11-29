@@ -12,6 +12,7 @@ text. A :class:`Cells` grid is a sheet's or a document's: rectangular, each row 
 kind (text, a number, a boolean, a moment) its format knows, with its native value beside its text.
 """
 
+import annotationlib
 import contextlib
 import dataclasses
 import inspect
@@ -19,6 +20,7 @@ import re
 import types
 import typing
 from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 
 import msgspec
 import polars as pl
@@ -27,6 +29,8 @@ from flatread._columns import Column
 from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
+    from _typeshed import DataclassInstance
+
     from flatread._stages import Layout as _Layout
 
 #: A PDF's layout (:class:`flatread.Layout`): an alias, as the module that defines it builds on this one.
@@ -261,7 +265,11 @@ class TableFinder(typing.Protocol):
 
     A finder that joins a line wider than its header back into the field ``read.spilled`` names (a ``Spilled`` one),
     as the built-in finders that cut a table below its header line do, sets ``spills`` true: a reader of a spilled
-    field refuses any other when it is built.
+    field refuses any other when it is built. A finder that reads the struct's fields by name, or one format's grid
+    alone, may also define ``check_layout(columns, format)``, which the reader calls when it is built to raise
+    ``LayoutError`` for a struct or a format it could never read (a ``Found``'s key, a ``Noted`` table of dated rows):
+    *columns* are those a read's ``read.columns`` holds, the fields its cells hold that no stage states. A finder over
+    another (``Given``, ``Beside``, ``Sectioned``) hands it on.
     """
 
     @property
@@ -324,7 +332,9 @@ def _check_stage(stage: object, method: str, what: str, protocol: type, attribut
 
     A stage's class given for the stage (``Csv`` for ``Csv()``) is none, as is a class that leaves the *protocol*'s own
     stub as its *method*; a class whose *method* is a static or class method is a stage of its own. A stage lacking one
-    of *attributes* (a table finder's ``stated`` and ``vouches``) is none either.
+    of *attributes* (a table finder's ``stated`` and ``vouches``) is none either. One it has is not read here: a
+    property that reads a setting (a trailer's ``stated``, its pattern's groups) is left to :func:`_check_settings`,
+    which names a wrong one.
     """
     if not callable(getattr(stage, method, None)):
         msg = f"{stage!r} is no {what}: it has no {method}()"
@@ -335,7 +345,12 @@ def _check_stage(stage: object, method: str, what: str, protocol: type, attribut
     if getattr(type(stage), method, None) is getattr(protocol, method, None):
         msg = f"{stage!r} is no {what}: its {method}() is the {protocol.__name__} protocol's, which reads nothing"
         raise LayoutError(msg)
-    if lacked := [name for name in attributes if not hasattr(stage, name)]:
+    absent = object()
+    if lacked := [
+        name
+        for name in attributes
+        if inspect.getattr_static(stage, name, absent) is absent and not hasattr(stage, name)
+    ]:
         msg = f"{stage!r} is no {what}: it has no {lacked[0]}"
         raise LayoutError(msg)
 
@@ -350,6 +365,55 @@ def _plain(annotation: object) -> bool:
     return origin in {typing.Union, types.UnionType} and all(map(_plain, typing.get_args(annotation)))
 
 
+#: The collections a setting may be annotated as, as an error names each: a text is none of them.
+_COLLECTIONS: typing.Final[Mapping[object, str]] = {
+    Collection: "collection",
+    Sequence: "sequence",
+    tuple: "tuple",
+    Mapping: "mapping",
+}
+
+
+def _admits(annotation: object, value: object) -> bool:
+    """Return whether a setting of *annotation* may hold *value*.
+
+    A boolean, a whole number, a text, ``None`` or a ``Literal``'s value is msgspec's to convert, strictly; a pattern is
+    a compiled one of its kind (``re.Pattern[str]``'s of ``str``); a collection is no text, whose items would be read as
+    its characters, a sequence's is a sequence, and each item is of its items' kind (a tuple's of its place's). Any
+    other kind (a stage, a callable) is its own to check.
+    """
+    origin = typing.get_origin(annotation) or annotation
+    args = typing.get_args(annotation)
+    if origin in {typing.Union, types.UnionType}:
+        return any(_admits(arm, value) for arm in args)
+    if origin is re.Pattern:
+        return isinstance(value, re.Pattern) and isinstance(value.pattern, args or (str, bytes))
+    if origin in _COLLECTIONS:
+        return _holds(origin, args, value)
+    if not _plain(annotation):
+        return True
+    try:
+        msgspec.convert(value, annotation, strict=True)
+    except msgspec.ValidationError:
+        return False
+    return True
+
+
+def _holds(origin: object, args: tuple[object, ...], value: object) -> bool:
+    """Return whether *value* is a collection of the kind *origin* annotates, its items *args*' (:func:`_admits`)."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Collection):
+        return False
+    if origin is Mapping:
+        return isinstance(value, Mapping) and (
+            not args or all(_admits(args[0], key) and _admits(args[1], item) for key, item in value.items())
+        )
+    if origin is not Collection and not isinstance(value, Sequence):  # a set given for a sequence, which has an order
+        return False
+    if origin is tuple and args and args[-1] is not Ellipsis:  # a kind for each place
+        return len(value) == len(args) and all(map(_admits, args, value, strict=True))
+    return not args or all(_admits(args[0], item) for item in value)
+
+
 def _admitted(annotation: object) -> str:
     """Return what an error says a setting of *annotation* takes: ``one of [...]``, or the kinds it takes."""
     kinds = typing.get_args(annotation) if typing.get_origin(annotation) in {typing.Union, types.UnionType} else ()
@@ -357,35 +421,92 @@ def _admitted(annotation: object) -> str:
     if all(typing.get_origin(leaf) is typing.Literal or leaf in {types.NoneType, None} for leaf in leaves):
         values = [value for leaf in leaves for value in (typing.get_args(leaf) or (None,))]
         return f"one of {values!r}"
-    kinds = " or ".join("None" if name == "NoneType" else name for leaf in leaves for name in [_named(leaf)])
-    return f"{'an' if kinds[0] in 'aeiou' else 'a'} {kinds}"
+    named = _named(annotation)
+    return f"{'an' if named[0] in 'aeiou' else 'a'} {named}"
 
 
-def _named(annotation: object) -> str:
-    """Return the name an error gives a setting's kind: ``int``, ``bool``."""
+def _named(annotation: object, *, many: bool = False) -> str:
+    """Return the name an error gives a setting's kind: ``int``, ``str or None``, ``sequence of str``; *many* of them.
+
+    A pattern is a compiled one of its kind, and a collection is named with its items' kinds (a mapping's keys' to its
+    values').
+    """
+    origin = typing.get_origin(annotation) or annotation
+    args = [arg for arg in typing.get_args(annotation) if arg is not Ellipsis]
+    if origin in {typing.Union, types.UnionType}:
+        return " or ".join(_named(arm, many=many) for arm in args)
+    if origin is re.Pattern:
+        return f"compiled pattern{'s' * many} of {' or '.join(map(_named, args)) or 'str or bytes'}"
+    if origin in _COLLECTIONS:
+        items = (" to " if origin is Mapping else " and ").join(_named(arg, many=True) for arg in args)
+        return f"{_COLLECTIONS[origin]}{'s' * many}{f' of {items}' if items else ''}"
+    if annotation in {types.NoneType, None}:
+        return "None"
     name = getattr(annotation, "__name__", None)
     return name if isinstance(name, str) else repr(annotation)
+
+
+def _check_setting(setting: str, value: object, annotation: object) -> None:
+    """Raise ``LayoutError`` for *setting* (``the Csv's closing``) holding a *value* its *annotation* does not admit."""
+    if not _admits(annotation, value):
+        msg = f"{setting} is {value!r}, not {_admitted(annotation)}"
+        raise LayoutError(msg)
 
 
 def _check_settings(stage: object, owner: str = "the") -> None:
     """Refuse a stage or a marker whose setting its annotation does not admit (``"never"``, ``"yes"``), and its stages'.
 
-    A setting annotated as booleans, whole numbers, text, ``None`` or ``Literal`` values is checked by msgspec's strict
-    conversion; one of any other kind (a pattern, a collection) is its own stage's
-    to check. A stage a setting holds (a finder's header rule, a ``Given``'s table) is checked as a stage is. *owner*
-    opens the error: a marker's names its field (``the field 'row''s``).
+    Each setting of a dataclass (a stage, a marker such as ``Numbered``) or of a NamedTuple marker (``Label``,
+    ``Format``) is held to its annotation, as :func:`_admits` reads one: a text where a collection is due is refused,
+    as are a pattern that is no compiled one of ``str`` and a sequence holding one. A stage a setting holds (a finder's
+    header rule, a ``Given``'s table) is checked as a stage is. *owner* opens the error: a marker's names its field
+    (``the field 'row''s``).
     """
-    if not dataclasses.is_dataclass(stage) or isinstance(stage, type):
+    if isinstance(stage, type):
         return
+    if dataclasses.is_dataclass(stage):
+        settings = {field.name: field.type for field in dataclasses.fields(stage) if field.init}
+    elif isinstance(stage, tuple) and hasattr(stage, "_fields"):  # a NamedTuple's fields, by their annotations
+        settings = annotationlib.get_annotations(type(stage), format=annotationlib.Format.FORWARDREF)
+    else:
+        return
+    named = type(stage).__name__
+    whose = f"{named}'" if named.endswith("s") else f"{named}'s"  # Headers' unread, as Csv's closing
+    for name, annotation in settings.items():
+        value = getattr(stage, name)
+        _check_setting(f"{owner} {whose} {name}", value, annotation)
+        _check_settings(value)
+
+
+def _freeze(stage: DataclassInstance) -> None:
+    """Hold each collection setting of a frozen dataclass *stage* as a copy of its own, which no caller can change.
+
+    A sequence's copy is a tuple, a set's (a collection given as a set) a frozenset, and a mapping's a read-only view of
+    a copy (``types.MappingProxyType``), each item frozen by its own kind (``Headers``' lacking: a sequence of
+    collections), so a stage keeps what it was built with, and is hashable where its kinds are. A text, or any value
+    that is no collection of its setting's kind, is kept as given, for :func:`_check_settings` to refuse.
+    """
     for field in dataclasses.fields(stage):
-        if not field.init:
-            continue
         value = getattr(stage, field.name)
-        if not _plain(field.type):
-            _check_settings(value)
-            continue
-        try:
-            msgspec.convert(value, field.type, strict=True)
-        except msgspec.ValidationError:
-            msg = f"{owner} {type(stage).__name__}'s {field.name} is {value!r}, not {_admitted(field.type)}"
-            raise LayoutError(msg) from None
+        if (frozen := _frozen(field.type, value)) is not value:
+            object.__setattr__(stage, field.name, frozen)
+
+
+def _frozen(annotation: object, value: object) -> object:
+    """Return *value*, a setting of *annotation*, frozen as :func:`_freeze` holds it, or *value* itself where it is."""
+    origin = typing.get_origin(annotation) or annotation
+    args = typing.get_args(annotation)
+    if origin in {typing.Union, types.UnionType}:
+        for arm in args:
+            if (frozen := _frozen(arm, value)) is not value:
+                return frozen
+        return value
+    if origin not in _COLLECTIONS or isinstance(value, (str, bytes)) or not isinstance(value, Collection):
+        return value
+    if origin is Mapping:
+        return types.MappingProxyType(dict(value)) if isinstance(value, Mapping) else value
+    if origin is not Collection and not isinstance(value, Sequence):  # a set for a sequence, which has an order
+        return value
+    item = args[0] if args and (origin is not tuple or args[-1] is Ellipsis) else None
+    items = [each if item is None else _frozen(item, each) for each in value]
+    return frozenset(items) if origin is Collection and isinstance(value, AbstractSet) else tuple(items)

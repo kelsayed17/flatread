@@ -20,6 +20,7 @@ from flatread._model import (
     Source,
     Stream,
     TableFinder,
+    _check_setting,
     _check_settings,
     _check_stage,
 )
@@ -88,6 +89,7 @@ class Reader[RowT: msgspec.Struct]:
         cleaners = _cleaners(cells)
         for stage in (format, table, shape, source, *cleaners):
             _check_settings(stage)
+        _check_setting("the Reader's null_values", null_values, Collection[str])
         given: dict[str, object] = {"table": table, "shape": shape, "source": source}
         given |= {"cells": cells if len(cleaners) == 1 and cleaners[0] is cells else list(cleaners)}
         given |= {"null_values": list(null_values), "empty": empty}
@@ -111,7 +113,7 @@ class Reader[RowT: msgspec.Struct]:
         #: column of the file holds one, so a format that lays its cells out by the struct (an XML record's, an SDMX
         #: message's) lays out none for one.
         self._stated = frozenset(self._table.stated) | by_name
-        celled = _check_layout(format, self._table, shape, self._engine, by_name)
+        celled = _check_layout(format, self._table, shape, self._engine, by_name, source=source)
         _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
@@ -334,23 +336,34 @@ def _cleaners(cells: object) -> tuple[Cleaner, ...]:
     return typing.cast("tuple[Cleaner, ...]", cleaners)
 
 
-def _check_layout(
+def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the reader's stages)
     format: Parser,  # noqa: A002 (the stage's name)
     table: TableFinder,
     shape: Shaper | None,
     engine: Engine[typing.Any],
     parts: Collection[str],
+    *,
+    source: Source | None,
 ) -> list[str]:
     """Raise ``LayoutError`` for a struct the stages cannot read as declared; return its ``Cell`` fields.
 
-    A ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes text; an
-    ``Annotation`` needs an SDMX message's series (``Sdmx(rows="series")``); a ``Span`` needs ``Fixed``; a format that
-    lays its cells out by the struct checks it (``Fixed``'s spans, ``XmlRecords``' paths, ``Sdmx``'s series key); a
-    header rule takes no shape; a carried field takes no long table out of the wide table's order; a ``Label``'s
-    alternatives need a header read by name.
+    A format that decodes its own bytes (``decodes``: an XML or HTML document, a sheet, a PDF) takes no ``Transcoded``
+    source; a ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes
+    text; a ``Link`` needs a format that reads a cell's link (``links``: ``Html``, ``HtmlRecords``); an ``Annotation``
+    needs an SDMX message's series (``Sdmx(rows="series")``); a ``Span`` needs ``Fixed``; a format, a shape or a table
+    finder that reads the struct's fields by name checks them (``Fixed``'s spans, ``XmlRecords``' paths, ``Sdmx``'s
+    series key, ``Long``'s keys, ``Found``'s key), as a finder that reads a sheet's cells alone checks the format (a
+    ``Noted`` table of dated rows); a header rule takes no shape; a carried field takes no long table out of the wide
+    table's order; a ``Label``'s alternatives need a header read by name.
     """
-    from flatread._stages import Fixed, Long, Sdmx, Sheet  # noqa: PLC0415 (built on this module)
+    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder  # noqa: PLC0415 (built on this)
 
+    if isinstance(source, Transcoded) and getattr(format, "decodes", False):
+        msg = (
+            f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
+            " source, which hands it UTF-8"
+        )
+        raise LayoutError(msg)
     held = engine.held
     if numbered := sorted(engine.numbered.keys() & table.stated):  # a trailer's or a title's group, a given value
         msg = f"the table finder states the fields {numbered}, which are Numbered: each is a row's number"
@@ -366,6 +379,12 @@ def _check_layout(
             f"the field {celled[0]!r} is a Cell's, which only a sheet's reader reads"
             if celled
             else f"the fields {sorted(engine.number_text)} are NumberText, whose cells only a sheet stores"
+        )
+        raise LayoutError(msg)
+    # A Link field's cell is its link's href, which only a page's format reads (Html, HtmlRecords).
+    if engine.links and not getattr(format, "links", False):
+        msg = (
+            f"the fields {sorted(engine.links)} read a cell's Link, which only an HTML reader (Html, HtmlRecords) reads"
         )
         raise LayoutError(msg)
     # A sheet stores a NaN or an infinity as a number cell's value, and reads no text as one: it writes no word for it.
@@ -406,6 +425,8 @@ def _check_layout(
     if aliased and not (getattr(header, "by_name", False) or getattr(table, "by_name", False)):
         msg = f"the fields {aliased} name Label alternatives, which only a header read by name takes"
         raise LayoutError(msg)
+    # A finder's own, of the columns a read's context holds: those its cells hold that no stage states.
+    _check_finder(table, [column for column in cells_hold if column.field not in table.stated], format)
     return celled
 
 

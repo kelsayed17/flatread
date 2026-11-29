@@ -109,6 +109,10 @@ class Html:
     field's cell (a suffix dropped); a ``ValueError`` it raises is a ``ReadError`` naming the cell and its row.
     """
 
+    #: A page is read in the charset it declares: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
+    #: A ``Link`` field's cell is its link's ``href``, which only a page's format reads.
+    links: typing.ClassVar[bool] = True
     table: str = "table"
     unread_cells: typing.Literal["text", "value"] = "text"
 
@@ -215,13 +219,26 @@ class HtmlRecords:
     Records that sit under headings (a year's panel) name them: each element *heading* finds before a record heads it
     when its text fullmatches *heading_pattern* (another is no heading: a ``p`` of prose), each named group the text of
     the field of its name on every record it heads; such a field's ``Label`` is not read. A record under no such
-    heading, or a heading that heads no record, raises. A format finds its records its own way by subclassing:
-    :meth:`records` checks the page, :meth:`is_record` leaves some out, and :meth:`value` reads a field's element.
+    heading, or a heading that heads no record, raises. The two go together: one without the other raises
+    ``LayoutError`` when built. A format finds its records its own way by subclassing: :meth:`records` checks the
+    page, :meth:`is_record` leaves some out, and :meth:`value` reads a field's element.
     """
 
+    #: A page is read in the charset it declares: its reader takes no ``Transcoded`` source.
+    decodes: typing.ClassVar[bool] = True
+    #: A ``Link`` field's element is its link's ``href``, which only a page's format reads.
+    links: typing.ClassVar[bool] = True
     record: str
     heading: str | None = None
-    heading_pattern: re.Pattern[str] = re.compile("")
+    heading_pattern: re.Pattern[str] | None = None
+
+    def __post_init__(self) -> None:
+        if (self.heading is None) != (self.heading_pattern is None):
+            msg = (
+                "a heading and the pattern its text fullmatches go together: set both heading and heading_pattern,"
+                " or neither"
+            )
+            raise LayoutError(msg)
 
     def records(self, doc: Element) -> list[Element]:
         """Return every element *record* finds, in page order: a format checks the page here."""
@@ -238,7 +255,7 @@ class HtmlRecords:
 
     @property
     def _headed_fields(self) -> frozenset[str]:
-        return frozenset(self.heading_pattern.groupindex) if self.heading is not None else frozenset()
+        return frozenset(self.heading_pattern.groupindex) if self.heading_pattern is not None else frozenset()
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return each record's fields' text, under the struct's labels, every row a record."""
@@ -257,8 +274,9 @@ class HtmlRecords:
         heads = self._headed_fields
         rows: list[list[str | None]] = []
         for number, (record, stated) in enumerate(records, 1):
-            if stated is None:
-                msg = f"record {number} sits under no heading matching {self.heading_pattern.pattern!r}"
+            if stated is None:  # under headings, each matching the pattern that goes with them
+                pattern = typing.cast("re.Pattern[str]", self.heading_pattern)
+                msg = f"record {number} sits under no heading matching {pattern.pattern!r}"
                 raise ReadError(msg)
             values: list[str | None] = []
             for column in columns:
@@ -287,13 +305,13 @@ class HtmlRecords:
 
         from flatread._html import _check_heads, cell_text  # noqa: PLC0415
 
-        if self.heading is None:
+        if self.heading is None or (pattern := self.heading_pattern) is None:
             return [{} for _ in found]
         at = {record._root: n for n, record in enumerate(found)}  # noqa: SLF001 (the element's identity)
         stating = {
             heading._root: (heading, match)  # noqa: SLF001
             for heading in doc.css(self.heading)
-            if (match := self.heading_pattern.fullmatch(cell_text(heading)))
+            if (match := pattern.fullmatch(cell_text(heading)))
         }
         headed: list[dict[str, str | None] | None] = [None] * len(found)
         heading: tuple[Element, re.Match[str]] | None = None

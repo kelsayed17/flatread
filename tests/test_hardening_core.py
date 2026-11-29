@@ -4,6 +4,7 @@ A hostile or damaged zip, a body cut or not UTF-8, a cell typed strictly, a fiel
 XML document refused: each read raises the error its fault calls for, naming the row by its line in the file.
 """
 
+import dataclasses
 import datetime as dt
 import io
 import math
@@ -185,10 +186,11 @@ def test_a_zip_s_member_is_read_by_its_exact_name_and_a_body_that_is_no_zip_refu
 
 def test_a_reader_declared_wrong_raises_as_one_from_a_zip_s_member_and_its_parts() -> None:
     """A LayoutError raised reading a part passes the handlers that name a member: it is no fault of the body."""
-    body = _zip(("x.csv", b"a\n1\n"))
-    for source in (fr.Zip(_X_CSV), fr.Zip(_X_CSV, every=True)):
-        with pytest.raises(LayoutError, match=r"^the key 'nope' is no field read from a column$"):
-            fr.Reader(_Row, fr.Csv(), table=fr.Found(key="nope"), source=source).rows(body)
+    body = _zip(("x.xlsx", workbook({"S": [["name", "year", "count"], ["a", "2026", 1]]})))
+    for source in (fr.Zip(re.compile(r"x\.xlsx")), fr.Zip(re.compile(r"x\.xlsx"), every=True)):
+        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key_field="year"), source=source)
+        with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
+            reader.rows(body)
 
 
 def test_a_zip64_record_is_found_among_a_headers_extra_records() -> None:
@@ -1168,3 +1170,399 @@ def test_a_keyed_report_s_row_of_no_keys_and_no_values_is_one_row_of_empty_cells
     )
     with pytest.raises(ReadError, match=rf"{empty}: row {row}$"):
         _KEYED.rows(body)
+
+
+# --- Declared wrong, refused when built: each setting, marker and stage the reader could never read as declared -----
+
+
+def _exactly(message: str) -> str:
+    """Return a pattern that matches *message* alone, as written."""
+    return f"^{re.escape(message)}$"
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), null_values="ND"),
+            "the Reader's null_values is 'ND', not a collection of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), null_values=b"ND"),  # ty: ignore[invalid-argument-type] (refused)
+            "the Reader's null_values is b'ND', not a collection of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), table=fr.Header(header=fr.Headers(unread="Filler"))),
+            "the Headers' unread is 'Filler', not a collection of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), table=fr.Header(header=fr.Headers(lacking=[(), "volume"]))),
+            "the Headers' lacking is ((), 'volume'), not a sequence of collections of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), table=fr.Header(header=fr.Named(blank="Filler"))),
+            "the Named's blank is 'Filler', not a collection of str",
+        ),
+        (
+            lambda: fr.Reader(_Long, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX[0-9]"), beside="day")),
+            "the Long's beside is 'day', not a collection of str",
+        ),
+        (
+            lambda: fr.Reader(_Obs, _SDMX, shape=fr.Observations(statuses="AM", absent=("",), date_format="%Y-%m")),
+            "the Observations' statuses is 'AM', not a collection of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), source=fr.Transcoded({"cp1252"})),  # ty: ignore[invalid-argument-type]
+            "the Transcoded's encodings is {'cp1252'}, not a sequence of str",
+        ),
+        (
+            lambda: _built(Annotated[str, Label("x", alternatives="y")]),  # ty: ignore[invalid-argument-type]
+            "the field 'x''s Label's alternatives is 'y', not a tuple of str",
+        ),
+        (
+            lambda: _built(Annotated[dt.date, Label("x"), Format("%m/%d/%Y", alternatives="%-m/%-d/%Y")]),  # ty: ignore[invalid-argument-type]
+            "the field 'x''s Format's alternatives is '%-m/%-d/%Y', not a tuple of str",
+        ),
+    ],
+    ids=[
+        "the reader's words",
+        "bytes",
+        "a header rule's labels",
+        "a header of a text",
+        "a rule's blank labels",
+        "a long table's fields",
+        "a shape's statuses",
+        "a set of encodings, tried in no order",
+        "a label's alternatives",
+        "a format's alternatives",
+    ],
+)
+def test_a_text_where_a_collection_is_due_is_refused_when_built(build: Callable[[], object], message: str) -> None:
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        build()
+
+
+def test_a_collection_of_words_given_as_one_is_read_as_its_words() -> None:
+    assert fr.Reader(_Found, fr.Csv(), null_values=("ND",)).rows(b"Name,Value,Note\nA,ND,N\n") == [
+        _Found("A", None, "N")
+    ]
+    listed = Annotated[dt.date, Label("x"), Format("%m/%d/%Y", alternatives=["%-m/%-d/%Y"])]  # ty: ignore[invalid-argument-type] (a list, held as its tuple)
+    assert _built(listed).frame(b"x\n1/2/2026\n")["x"].to_list() == [dt.date(2026, 1, 2)]
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), table=_with(fr.Trailer, pattern=r"Rows: (?P<count>\d+)")),
+            r"the Trailer's pattern is 'Rows: (?P<count>\\d+)', not a compiled pattern of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), table=fr.Given({}, table=_with(fr.Trailer, pattern="Rows"))),
+            "the Trailer's pattern is 'Rows', not a compiled pattern of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, fr.Csv(), table=_with(fr.Titled, titles=["Title"])),
+            "the Titled's titles is ('Title',), not a sequence of compiled patterns of str",
+        ),
+        (
+            lambda: fr.Reader(_Long, fr.Csv(), shape=_with(fr.Long, keys=r"VX[0-9]")),
+            "the Long's keys is 'VX[0-9]', not a compiled pattern of str",
+        ),
+        (
+            lambda: fr.Reader(_Volume, _with(fr.HtmlRecords, record="p", heading="h2", heading_pattern=r"(?P<y>\d)")),
+            r"the HtmlRecords' heading_pattern is '(?P<y>\\d)', not a compiled pattern of str or None",
+        ),
+        (lambda: _with(fr.Keyed, cell=r"\S+"), r"the Keyed's cell is '\\S+', not a compiled pattern of str"),
+        (
+            lambda: fr.Reader(_Volume, _with(fr.Sheet, sheet=re.compile(b"Sheet1"))),
+            "the Sheet's sheet is re.compile(b'Sheet1'), not a str or int or compiled pattern of str or None",
+        ),
+    ],
+    ids=[
+        "a trailer's",
+        "a trailer's under a given",
+        "a title's",
+        "a long table's keys",
+        "a heading's",
+        "a cell's",
+        "bytes",
+    ],
+)
+def test_a_pattern_that_is_no_compiled_one_of_str_is_refused_when_built(
+    build: Callable[[], object], message: str
+) -> None:
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        build()
+
+
+@pytest.mark.parametrize(
+    ("annotation", "message"),
+    [
+        (Annotated[str, _with(Label, text=1)], "the field 'x''s Label's text is 1, not a str"),
+        (Annotated[dt.date, _with(Format, strptime=5)], "the field 'x''s Format's strptime is 5, not a str"),
+        (Annotated[bool, _with(Flag, true=True, false=False)], "the field 'x''s Flag's true is True, not a str"),
+        (Annotated[str, _with(fr.Span, start="0", end=3)], "the field 'x''s Span's start is '0', not an int"),
+        (
+            Annotated[dt.date, Label("x"), _with(fr.Joined, label=2), Format("%B %Y")],
+            "the field 'x''s Joined's label is 2, not a str",
+        ),
+        (Annotated[str, _with(fr.Cell, address=1)], "the field 'x''s Cell's address is 1, not a str"),
+        (Annotated[str, _with(fr.Annotation, type=3)], "the field 'x''s Annotation's type is 3, not a str"),
+    ],
+    ids=["a label", "a format", "a flag", "a span", "a joined label", "a cell", "an annotation"],
+)
+def test_a_marker_s_setting_its_annotation_does_not_admit_is_refused_when_built(
+    annotation: object, message: str
+) -> None:
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        _built(annotation)
+
+
+class _NoRecords:
+    def records(self, lines: object, layout: object, read: object) -> list[dict[str, str]]:
+        del lines, layout, read
+        return []
+
+
+class _Text(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+
+
+@pytest.mark.parametrize(
+    ("row", "format"),
+    [
+        (_Text, fr.Xml(root="Root", record="Rec")),
+        (_Text, fr.XmlRecords(root="Root", record="Rec")),
+        (_Obs, _SDMX),
+        (_Text, fr.Html()),
+        (_Text, fr.HtmlRecords(record="p")),
+        (_Text, fr.Sheet()),
+        (_Text, fr.Pdf(_NoRecords())),
+    ],
+    ids=["Xml", "XmlRecords", "Sdmx", "Html", "HtmlRecords", "Sheet", "Pdf"],
+)
+def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
+    row: type[msgspec.Struct],
+    format: fx.Parser,  # noqa: A002 (the stage's name)
+) -> None:
+    message = (
+        f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
+        " source, which hands it UTF-8"
+    )
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        fr.Reader(row, format, source=fr.Transcoded(["cp1252"]))
+
+
+def test_a_meta_key_no_read_checks_is_refused_when_built_and_one_that_documents_a_field_is_not() -> None:
+    zoned = Annotated[dt.datetime, Label("x"), Format("%Y-%m-%d %H:%M", time_zone="UTC"), msgspec.Meta(tz=True)]
+    message = (
+        "the field 'x''s Meta sets tz, which no read checks: a read checks ge, gt, le, lt, multiple_of, min_length,"
+        " max_length and pattern, matched in polars' (Rust) regex dialect"
+    )
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        _built(zoned)
+    documented = msgspec.Meta(
+        pattern="^[A-Z]+$", title="Code", description="a code", examples=["AB"], extra_json_schema={}, extra={}
+    )
+    assert _built(Annotated[str, Label("x"), documented]).frame(b"x\nAB\n")["x"].to_list() == ["AB"]
+
+
+class _Wide(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[str, Label("Day")]
+    key: str
+    value: int
+
+
+class _Reported(msgspec.Struct, frozen=True, gc=False):
+    name: str
+    key: str
+    value: int
+
+
+_REPORTED = fr.Report(line=re.compile(r"(?P<name>\S+) (?P<value>.*)"), framing=[re.compile(r"KEYS (?P<key>.*)")])
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (
+            lambda: fr.Reader(_Wide, fr.Csv(), shape=fr.Long(keys=re.compile("[A-Z]"), beside=["nope"])),
+            "beside names ['nope'], which are no record fields of the long row",
+        ),
+        (
+            lambda: fr.Reader(_Wide, fr.Csv(), shape=fr.Long(keys=re.compile("[A-Z]"), key_count=2)),
+            "the key fields ['day', 'key'] are named by no group of '[A-Z]', and no heading repeats",
+        ),
+        (
+            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key_field="nope")),
+            "the key field 'nope' is no field of the row read from its cells",
+        ),
+        (
+            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key_field="value")),
+            "a keyed report's row has a key field and a value field after it",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Found(key="nope")),
+            "the key 'nope' is no field read from a column",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Found(key="name", section="S:", section_field="nope")),
+            "the section field 'nope' is no field of the row read from its cells",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Headerless(fields=["name", "nope"])),
+            "the fields ['nope'] are no fields of the row read from its cells",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Text(), table=fr.Report(line=re.compile(r"(?P<name>\S+) (?P<nope>\d+)"))),
+            "the report's groups ['nope'] name no field of the row read from its cells",
+        ),
+        (
+            lambda: fr.Reader(
+                _Found,
+                fr.Text(),
+                table=fr.Report(line=re.compile(r"(?P<name>\S+)"), framing=[re.compile(r"(?P<name>)")]),
+            ),
+            "the fields ['name'] are both a row's cells and stated by its framing",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Noted(ends="undated")),
+            "a table of dated rows is a sheet's, whose cells say which are dates",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Beside()),
+            "a table beside others is a sheet's, whose columns stand apart",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Given({"name": "x"}, table=fr.Found(key="name"))),
+            "the key 'name' is no field read from a column",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Csv(), table=fr.Sectioned(re.compile("Name"), table=fr.Found(key="nope"))),
+            "the key 'nope' is no field read from a column",
+        ),
+        (
+            lambda: fr.Reader(_Found, fr.Sheet(), table=fr.Beside(table=fr.Found(key="nope"))),
+            "the key 'nope' is no field read from a column",
+        ),
+    ],
+    ids=[
+        "a long table's beside",
+        "a long table's unnamed keys",
+        "a keyed report's key",
+        "a keyed report's last field",
+        "a found table's key",
+        "a found table's section",
+        "a headerless file's fields",
+        "a report's group",
+        "a report's field twice",
+        "dated rows of a csv",
+        "a csv's table beside others",
+        "a given value as a found table's key",
+        "a section's found table",
+        "a found table beside others",
+    ],
+)
+def test_a_declaration_its_struct_or_format_cannot_read_is_refused_when_built_not_read(
+    build: Callable[[], object], message: str
+) -> None:
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        build()
+
+
+def test_a_heading_and_the_pattern_its_text_fullmatches_go_together() -> None:
+    message = (
+        "a heading and the pattern its text fullmatches go together: set both heading and heading_pattern, or neither"
+    )
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        fr.HtmlRecords(record="div.r", heading="h4")
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        fr.HtmlRecords(record="div.r", heading_pattern=re.compile(r"(?P<year>\d{4}) meetings"))
+
+
+class _Filed(msgspec.Struct, frozen=True, gc=False):
+    file: Annotated[str, Label("File"), fr.Link()]
+
+
+@pytest.mark.parametrize(
+    "format", [fr.Csv(), fr.Sheet(), fr.XmlRecords(root="r", record="e")], ids=["Csv", "Sheet", "XmlRecords"]
+)
+def test_a_link_field_under_a_format_that_reads_no_link_is_refused_when_built(
+    format: fx.Parser,  # noqa: A002 (the stage's name)
+) -> None:
+    message = "the fields ['file'] read a cell's Link, which only an HTML reader (Html, HtmlRecords) reads"
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        fr.Reader(_Filed, format)
+
+
+def test_a_csv_that_quotes_nothing_takes_no_misquoted() -> None:
+    message = "a Csv that quotes nothing (quote=None) misquotes no cell: misquoted takes a quote"
+    with pytest.raises(LayoutError, match=_exactly(message)):
+        fr.Csv(quote=None, misquoted=True)
+
+
+def test_as_written_reads_a_number_field_s_cells_as_written_too() -> None:
+    """A number's cell marked AsWritten is typed as the file writes it: no word for none, no cleaner, is applied."""
+
+    class Counted(msgspec.Struct, frozen=True, gc=False):
+        count: Annotated[int | None, Label("Count"), AsWritten()]
+
+    assert fr.Reader(Counted, fr.Csv(), null_values=["NA"]).rows(b"Count\n5\n") == [Counted(5)]
+    with pytest.raises(ReadError, match=r"^the 'Count' cell 'NA' is not a whole number: row 2$"):
+        fr.Reader(Counted, fr.Csv(), null_values=["NA"]).rows(b"Count\nNA\n")
+    with pytest.raises(ReadError, match=r"^the 'Count' cell ' 5 ' is not a whole number: row 2$"):
+        fr.Reader(Counted, fr.Csv(), cells=[fr.Padded()]).rows(b"Count\n 5 \n")
+
+
+@pytest.mark.parametrize(
+    ("build", "given"),
+    [
+        (lambda given: fr.Headers(lacking=[(), given]), ["volume"]),
+        (lambda given: fr.Headers(unread=given, blank=given), ["Filler"]),
+        (lambda given: fr.Named(required=given, unread=given, blank=given), ["volume"]),
+        (fr.Titled, [re.compile("Daily")]),
+        (lambda given: fr.Report(line=re.compile("x"), header_lines=given, framing=given), [re.compile("y")]),
+        (lambda given: fr.Long(keys=re.compile("[A-Z]"), beside=given), ["day"]),
+        (lambda given: fr.Observations(statuses=given, absent=given, date_format="%Y"), ["A"]),
+        (fr.Transcoded, ["cp1252"]),
+        (lambda given: fr.Headerless(fields=given), ["name"]),
+        (lambda given: fr.Beside(at=given), [0]),
+        (lambda given: fr.Cut(band=given), [0, None]),
+    ],
+    ids=["lacking", "unread", "named", "titles", "lines", "beside", "statuses", "encodings", "fields", "at", "band"],
+)
+def test_a_stage_holds_its_own_copy_of_a_collection_it_is_built_with(
+    build: Callable[[list[typing.Any]], object], given: list[object]
+) -> None:
+    built, held = build(given), build(list(given))
+    shown = repr(built)
+    given.append(given[0])
+    assert built == held
+    assert repr(built) == shown
+    assert hash(built) == hash(held)
+
+
+def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
+    assert type(fr.Named(unread={"Filler"}).unread) is frozenset
+
+
+@pytest.mark.parametrize(
+    ("build", "setting"),
+    [
+        (fr.Given, "values"),
+        (lambda given: fr.Xml(root="x:r", record="e", namespaces=given), "namespaces"),
+        (lambda given: fr.XmlRecords(root="x:r", record="e", namespaces=given), "namespaces"),
+        (lambda given: dataclasses.replace(_SDMX, prefixes=given), "prefixes"),
+    ],
+    ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's prefixes"],
+)
+def test_a_stage_holds_a_read_only_copy_of_a_mapping_it_is_built_with(
+    build: Callable[[dict[str, str]], object], setting: str
+) -> None:
+    given = {"x": "urn:x"}
+    held = getattr(build(given), setting)
+    given["x"] = "urn:y"
+    assert held == {"x": "urn:x"}
+    with pytest.raises(TypeError):
+        typing.cast("dict[str, str]", held)["x"] = "urn:y"
