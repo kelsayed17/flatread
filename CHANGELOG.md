@@ -79,7 +79,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key=...)` naming no field or the
   last, `Found(key=...)` or `Found(section_field=...)` naming no field, `Headerless(fields=...)` naming one, a `Report`
   group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
-  of one's own checks so by defining `check_layout(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
+  of one's own checks so by defining `check(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
   their own finder.
 - A declaration that never reads: `HtmlRecords(heading=...)` without `heading_pattern`, or the reverse (its
   `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
@@ -146,6 +146,10 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Keyed(key_field=...)` is `Keyed(key=...)`**, as `Found(key=...)` names its field.
 - **`Long(key=...)`'s default is `operator.itemgetter(0)`**, the match's whole text, as before: a `Long`'s `repr()`
   and `help(fr.Long)` show it, where they showed a lambda's address.
+- **A table finder's build-time check is `check(columns, format)`**, where it was `check_layout(columns, format)`,
+  as a format's, a shape's and a header rule's is `check`: every `check` a stage defines runs when the reader is
+  built. `Report`'s check of a read's lines is `check_lines(read)`, where it was `check(read)`: a report of one's own
+  overrides `check_lines`.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

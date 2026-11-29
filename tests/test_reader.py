@@ -2447,8 +2447,8 @@ class TestReport:
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class Counted(fr.Report):
             @typing.override
-            def check(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
-                super().check(read)
+            def check_lines(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
+                super().check_lines(read)
                 if (rows := sum(match.re is self.line for _, match in read)) != int(read[-1][1][1]):
                     msg = f"the report counts {read[-1][1][1]} stores, and holds {rows}"
                     raise ReadError(msg)

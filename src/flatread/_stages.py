@@ -1237,8 +1237,8 @@ def _check_header_rule(header: HeaderRule | None) -> None:
 
 
 def _check_finder(finder: TableFinder, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's)
-    """Call *finder*'s ``check_layout(columns, format)``, where it has one, as a reader does when it is built."""
-    if (check := getattr(finder, "check_layout", None)) is not None:
+    """Call *finder*'s ``check(columns, format)``, where it has one, as a reader does when it is built."""
+    if (check := getattr(finder, "check", None)) is not None:
         check(columns, format)
 
 
@@ -1570,7 +1570,7 @@ class Noted:
             msg = f"a noted table ends at a bare row or an undated one, not {self.ends!r}"
             raise LayoutError(msg)
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for a table of dated rows under a format that is no sheet's, which stores no date."""
         del columns
         if self.ends == "undated" and not isinstance(format, Sheet):
@@ -1635,7 +1635,7 @@ class Headerless:
             msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
             raise LayoutError(msg)
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for one of *fields* that is none of *columns*, the fields read from the cells."""
         del format
         if self.fields is not None and (stray := [f for f in self.fields if f not in {c.field for c in columns}]):
@@ -1717,7 +1717,7 @@ class Given:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Hand the reader's check to the table's own finder, the given fields none of *columns*."""
         _check_finder(self.table, columns, format)
 
@@ -1770,7 +1770,7 @@ class Beside:
         """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
         return bool(getattr(self.table, "by_name", False))
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` under a format that is no sheet's, then hand the check to the table's own finder."""
         if not isinstance(format, Sheet):
             msg = "a table beside others is a sheet's, whose columns stand apart"
@@ -1855,7 +1855,7 @@ class Sectioned:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Hand the reader's check to the table's own finder."""
         _check_finder(self.table, columns, format)
 
@@ -2113,7 +2113,7 @@ class Found:
             )
             raise LayoutError(msg)
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for a key or a section field that is none of *columns*, the fields read from cells."""
         del format
         fields = {column.field for column in columns}

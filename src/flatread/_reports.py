@@ -3,8 +3,8 @@
 :class:`Text` reads the file as its lines, each line one cell. :class:`Report` reads the table among them, each line
 of one kind: a row, the column header's, or framing around and between the rows, which may state a field for the rows
 below. :class:`Keyed` reads a report's rows long, a row per key: a run of value cells for each key its
-header line names. A format's own report subclasses :class:`Report` and checks more in :meth:`Report.check` (a total
-line against the rows above it).
+header line names. A format's own report subclasses :class:`Report` and checks more in :meth:`Report.check_lines` (a
+total line against the rows above it).
 """
 
 import dataclasses
@@ -78,8 +78,8 @@ class Report:
     names no field the cells hold, or a field both a row's cell and its framing's, raises ``LayoutError`` when the
     reader is built.
 
-    A format checks more by subclassing it: :meth:`check` is handed every line read that is not blank, its number and
-    its kind's match (a total line against the rows above it).
+    A format checks more by subclassing it: :meth:`check_lines` is handed every line read that is not blank, its
+    number and its kind's match (a total line against the rows above it).
     """
 
     line: re.Pattern[str] = dataclasses.field(kw_only=False)
@@ -109,7 +109,7 @@ class Report:
         """The kinds of line that are not a row's: the header's, the framing's and the last line."""
         return [*self.header_lines, *self.framing, *(() if self.last_line is None else (self.last_line,))]
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for a group that names none of *columns*' fields, or a field of both kinds of group."""
         del format
         cells, stated = self._groups()
@@ -139,7 +139,7 @@ class Report:
         if not records and not read.empty:
             msg = "the report holds no rows"
             raise EmptyBodyError(msg)
-        self.check(matched)
+        self.check_lines(matched)
         cells = pl.DataFrame(
             [[record.get(column.field) for column in columns] for record, _ in records],
             schema={column.label: pl.String for column in columns},
@@ -172,7 +172,7 @@ class Report:
                 read.append((number, framed))
         return records, read
 
-    def check(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
+    def check_lines(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
         """Refuse a report whose lines are not its own: *read*, each line that is not blank, its number and match.
 
         The lines above the first row must hold a run of the header's lines, in order. A format checks more by

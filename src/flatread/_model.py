@@ -272,7 +272,7 @@ class TableFinder(typing.Protocol):
     A finder that joins a line wider than its header back into the field ``read.spilled`` names (a ``Spilled`` one),
     as the built-in finders that cut a table below its header line do, sets ``spills`` true: a reader of a spilled
     field refuses any other when it is built. A finder that reads the struct's fields by name, or one format's grid
-    alone, may also define ``check_layout(columns, format)``, which the reader calls when it is built to raise
+    alone, may also define ``check(columns, format)``, which the reader calls when it is built to raise
     ``LayoutError`` for a struct or a format it could never read (a ``Found``'s key, a ``Noted`` table of dated rows):
     *columns* are those a read's ``read.columns`` holds, the fields its cells hold that no stage states. A finder over
     another (``Given``, ``Beside``, ``Sectioned``) hands it on.
