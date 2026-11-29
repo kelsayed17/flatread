@@ -13,10 +13,10 @@ import re
 import struct
 import typing
 import zipfile
+import zoneinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
-import fastexcel
 import msgspec
 import pytest
 from xlrd import compdoc
@@ -25,6 +25,8 @@ import flatread as fr
 from flatread import _excel
 from flatread import extend as fx
 from flatread.errors import ReadError, UnknownLayoutError
+from tests.support.compound import FREE, compound, with_word
+from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import Cell, workbook
 
 if TYPE_CHECKING:
@@ -62,9 +64,9 @@ def _zip(name: str, member: bytes) -> bytes:
     return out.getvalue()
 
 
-def _grid(body: bytes, sheet: str | None = None) -> pl.DataFrame:
-    """Return the text of *sheet*'s grid as ``Sheet`` reads it, the workbook's one sheet for ``None``."""
-    return fr.Sheet(sheet=sheet).grid(io.BytesIO(body), fx.ReadContext(body=body)).text
+def _grid(body: bytes, sheet: str | None = None, *, nulls: frozenset[str] = frozenset()) -> pl.DataFrame:
+    """Return the text of *sheet*'s grid as ``Sheet`` reads it, the workbook's one sheet for ``None``, *nulls* none."""
+    return fr.Sheet(sheet=sheet).grid(io.BytesIO(body), fx.ReadContext(body=body, null_values=nulls)).text
 
 
 class _Day(msgspec.Struct, frozen=True, gc=False):
@@ -95,25 +97,39 @@ def _sheet(*cells: Cell, label: str = "Count") -> bytes:
     return workbook({"S": [["Name", label], *(["a", cell] for cell in cells)]})
 
 
-# --- A panic of calamine's is a ReadError, at its source ---
+# --- A date cell of no date is a ReadError, at its source ---
 
-_PANICS = _raw(f'<row r="1">{_text("A1", "Day")}</row>', f'<row r="2">{_day("A2", -1e13)}</row>')
+_NO_DATE = _raw(f'<row r="1">{_text("A1", "Day")}</row>', f'<row r="2">{_day("A2", -1e13)}</row>')
 
 
 @pytest.mark.parametrize(
     "read",
     [
-        pytest.param(lambda: fr.Reader(_DayText, fr.Sheet(sheet="S")).rows(_PANICS), id="the one load"),
-        pytest.param(lambda: fr.Reader(_Day, fr.Sheet(sheet="S"), null_values=["."]).rows(_PANICS), id="the grid"),
-        pytest.param(lambda: fr.Reader(_Note, fr.Sheet(sheet="S"), table=fr.Cut()).rows(_PANICS), id="Cut"),
-        pytest.param(lambda: _grid(_PANICS), id="the grid alone"),
-        pytest.param(lambda: fr.Reader(_Note, fr.Sheet(sheet=0), table=fr.Found(key="note")).rows(_PANICS), id="Found"),
+        pytest.param(lambda: fr.Reader(_DayText, fr.Sheet(sheet="S")).rows(_NO_DATE), id="a typed read"),
+        pytest.param(lambda: fr.Reader(_Day, fr.Sheet(sheet="S"), null_values=["."]).rows(_NO_DATE), id="the grid"),
+        pytest.param(lambda: fr.Reader(_Note, fr.Sheet(sheet="S"), table=fr.Cut()).rows(_NO_DATE), id="Cut"),
+        pytest.param(lambda: _grid(_NO_DATE), id="the grid alone"),
+        pytest.param(
+            lambda: fr.Reader(_Note, fr.Sheet(sheet=0), table=fr.Found(key="note")).rows(_NO_DATE), id="Found"
+        ),
     ],
 )
-def test_a_cell_calamine_panics_on_is_a_read_error(read: Callable[[], object]) -> None:
-    """A date cell of serial -1e13 makes calamine panic (``TimeDelta::milliseconds out of bounds``) in every load."""
-    with pytest.raises(ReadError, match="TimeDelta"):
+def test_a_date_cell_of_no_date_is_a_read_error_naming_its_cell(read: Callable[[], object]) -> None:
+    """A date cell of serial -1e13, some 27 billion years before 1900, whatever reads the sheet.
+
+    fastexcel's calamine panicked on it (``TimeDelta::milliseconds out of bounds``); a date cell of a year past 9999
+    read as its text, ``+10113-09-19 00:00:00``. Each is refused, as xlrd's reading of a BIFF3 or BIFF4 one is.
+    """
+    with pytest.raises(ReadError, match=r"^the cell A2 is a date cell of no date: its serial is -10000000000000$"):
         read()
+
+
+@pytest.mark.parametrize("serial", [3e6, -7e5, float("nan")], ids=["past 9999", "before the year 1", "nan"])
+def test_a_date_cell_outside_the_years_a_date_holds_is_refused(serial: float) -> None:
+    body = _raw(f'<row r="1">{_text("A1", "Day")}</row>', f'<row r="2">{_day("A2", serial)}</row>')
+    with pytest.raises(ReadError, match=r"^the cell A2 is a date cell of no date: its serial is ") as caught:
+        _grid(body)
+    assert caught.value.row == 2
 
 
 # --- A text cell in a boolean field ---
@@ -160,8 +176,8 @@ def test_a_text_cell_its_float_load_reads_as_a_number_is_no_number_cell_in_a_flo
         fr.Reader(_Share, fr.Sheet(sheet="S")).rows(_sheet(1.5, text, label="Share"))
 
 
-def test_number_cells_of_every_shape_fastexcel_writes_still_read() -> None:
-    """A number cell's text: no exponent past 1e15, a negative zero, nine decimals rounded, a tiny number's ``0``."""
+def test_number_cells_of_every_shape_read() -> None:
+    """Numbers whose text fastexcel wrote otherwise: no exponent past 1e15, a negative zero, a tiny number's ``0``."""
     numbers = [1e20, -0.0, 1 / 3, 1.5e-10, -2.5, 0.1 + 0.2]
     body = _sheet(*numbers, ".", label="Share")
     assert [row.share for row in fr.Reader(_Share, fr.Sheet(sheet="S"), null_values=["."]).rows(body)] == [
@@ -320,7 +336,7 @@ class _DayAndNumber(msgspec.Struct, frozen=True, gc=False):
 def test_a_date_cell_on_excels_day_60_is_refused(
     null_values: list[str], row: type[msgspec.Struct], serial: float
 ) -> None:
-    # fastexcel reads serial 60, the 1900-02-29 Excel's 1900 system counts, as serial 59's day: the cell is refused,
+    # calamine reads serial 60, the 1900-02-29 Excel's 1900 system counts, as serial 59's day: the cell is refused,
     # as a BIFF3 or BIFF4 one is, beside a cell of day 59 itself.
     body = _raw(
         f'<row r="1">{_text("A1", "Day")}</row>',
@@ -371,6 +387,111 @@ def test_days_59_and_61_read_as_their_dates() -> None:
     assert fr.Reader(_Day, fr.Sheet(sheet="S")).rows(body) == [_Day(dt.date(1900, 3, 1))]
 
 
+# --- A date's or a time's column, read typed in one load as its grid reads it ---
+
+
+def _column(*cells: str, edit: tuple[str, bytes, bytes] | None = None) -> bytes:
+    """Return an xlsx of one sheet ``S``: a header ``When`` over *cells*, each a cell's XML at ``A?``, its row's.
+
+    *edit* swaps a part's text once (:func:`tests.support.workbooks.swapped`): a 1904 workbook, a style a duration's.
+    """
+    body = _raw(
+        f'<row r="1">{_text("A1", "When")}</row>',
+        *(f'<row r="{r}">{cell.replace("A?", f"A{r}")}</row>' for r, cell in enumerate(cells, 2)),
+    )
+    return body if edit is None else swapped(body, *edit)
+
+
+def _clock(ref: str, serial: float) -> str:
+    """Return a number cell of Excel's built-in time format (style 2): a time of day, a duration's if restyled."""
+    return f'<c r="{ref}" s="2"><v>{serial!r}</v></c>'
+
+
+#: A 1904 workbook (serial 0 is 1904-01-01), and the time style made ``[h]:mm:ss``, a duration's (format 46).
+_1904 = ("xl/workbook.xml", b"<sheets>", b'<workbookPr date1904="1"/><sheets>')
+_DURATIONS = ("xl/styles.xml", b'numFmtId="21"', b'numFmtId="46"')
+
+#: Each sheet's ``When`` cells, and whether its typed read takes its grid: the grid's reading reads every one the same.
+_MOMENT_SHEETS: list[tuple[str, bytes, bool]] = [
+    ("dates", _column(_day("A?", 46024.0), _day("A?", 46025.0)), True),
+    ("times of day", _column(_clock("A?", 0.375), _clock("A?", 0.75)), True),
+    ("dates and times of day", _column(_day("A?", 46024.0), _clock("A?", 0.5)), True),
+    ("a date with a time of day", _column(_day("A?", 46024.5)), True),
+    ("a time to the millisecond", _column(_day("A?", 46024.123456789)), True),
+    ("day 59, 1900-02-28", _column(_day("A?", 59.0), _day("A?", 61.0)), True),
+    ("day 60, 1900-02-29", _column(_day("A?", 61.0), _day("A?", 60.0)), False),
+    ("day 61, 1900-03-01", _column(_day("A?", 61.0)), True),
+    ("a 1904 workbook", _column(_day("A?", 0.0), _day("A?", 60.0), edit=_1904), True),
+    ("a 1904 workbook's 1900-02-28", _column(_day("A?", -1403.0), edit=_1904), True),
+    ("a date before 1900", _column(_day("A?", -5.0)), True),
+    ("a year past 9999", _column(_day("A?", 3e6)), False),
+    ("durations", _column(_clock("A?", 1.5), _clock("A?", 60.0), edit=_DURATIONS), False),
+    ("a duration beside a date", _column(_day("A?", 46024.0), _clock("A?", 0.5), edit=_DURATIONS), True),
+    ("ISO 8601 dates", _column('<c r="A?" t="d"><v>2026-01-02T10:30:00</v></c>'), True),
+    ("an ISO 8601 date of no time", _column('<c r="A?" t="d"><v>2026-01-02</v></c>'), True),
+    ("an ISO 8601 date beside a date", _column(_day("A?", 46024.0), "<c r='A?' t = 'd'><v>2026-01-03</v></c>"), False),
+    ("text dates", _column(_text("A?", "2026-01-02"), _text("A?", "2026-01-03")), True),
+    ("text dates written %d/%m/%Y", _column(_text("A?", "02/01/2026")), True),
+    ("text times", _column(_text("A?", "2026-01-02 09:30")), True),
+    ("text written as a date cell's", _column(_text("A?", "2026-01-02 00:00:00")), True),
+    ("a text date beside a date", _column(_day("A?", 46024.0), _text("A?", "2026-01-03")), False),
+    ("a cell of spaces, a row the grid finds empty", _column(_text("A?", "2026-01-02"), _text("A?", "  ")), False),
+    ("a number beside a date", _column(_day("A?", 46024.0), '<c r="A?"><v>46025</v></c>'), False),
+    ("numbers", _column('<c r="A?"><v>198803</v></c>'), False),
+    ("a boolean", _column('<c r="A?" t="b"><v>1</v></c>'), False),
+    ("an error cell", _column(_day("A?", 46024.0), '<c r="A?" t="e"><v>#N/A</v></c>'), False),
+    ("an empty cell", _column(_day("A?", 46024.0), '<c r="A?" s="1"/>', _day("A?", 46025.0)), False),
+]
+
+_WHEN = fr.Label("When")
+#: The fields a sheet's moments are read by: a date's (by ISO 8601's format and another), a time's, in a zone or none.
+_MOMENT_FIELDS: dict[str, object] = {
+    "date": Annotated[dt.date | None, _WHEN],
+    "date written %d/%m/%Y": Annotated[dt.date | None, _WHEN, fr.Format("%d/%m/%Y")],
+    "datetime": Annotated[dt.datetime | None, _WHEN],
+    "datetime in UTC": Annotated[dt.datetime | None, _WHEN, fr.Format("%Y-%m-%d %H:%M", time_zone="UTC")],
+    "datetime in New York": Annotated[
+        dt.datetime | None, _WHEN, fr.Format("%Y-%m-%d %H:%M", time_zone="America/New_York")
+    ],
+    "time of day": Annotated[dt.time | None, _WHEN],
+}
+
+
+@pytest.mark.parametrize(
+    ("body", "loaded"), [sheet[1:] for sheet in _MOMENT_SHEETS], ids=[sheet[0] for sheet in _MOMENT_SHEETS]
+)
+@pytest.mark.parametrize("field", _MOMENT_FIELDS.values(), ids=_MOMENT_FIELDS.keys())
+def test_a_sheet_s_moments_read_typed_are_its_grid_s_reading(
+    body: bytes,
+    loaded: bool,  # noqa: FBT001 (a parameter of the test's)
+    field: object,
+) -> None:
+    """A date's or a time's column read typed gives the grid's frame, or its error, whichever reads it.
+
+    Each of the grid's rules holds in the typed read, or the typed read leaves the grid to the finder and the engine:
+    Excel's day 60, a 1904 workbook's days, a date field's moment with a time of day, a text cell among moments and a
+    column of text, a field's Format and its zone, durations, ISO 8601 date cells (text, as calamine reads their
+    values) and the years a date holds.
+    """
+    row = msgspec.defstruct("Moment", [("when", field)], frozen=True)
+    direct = fr.Reader(row, fr.Sheet(sheet="S"))
+    by_grid = fr.Reader(row, fr.Sheet(sheet="S"))
+    by_grid._typed = None
+    assert direct._typed is not None
+    try:
+        grid = fr.Sheet(sheet="S").grid(io.BytesIO(body), fx.ReadContext(body=body))
+    except ReadError:  # a cell the grid refuses: Excel's day 60, an error, a date of no year
+        grid = None
+    assert (grid is not None and fr.Sheet(sheet="S").typed(grid, direct._typed, []) is not None) is loaded
+    try:
+        expected = by_grid.frame(body)
+    except ReadError as e:
+        with pytest.raises(type(e), match=re.escape(str(e))):
+            direct.frame(body)
+        return
+    assert direct.frame(body).equals(expected)
+
+
 # --- A text field's number cell, every digit ---
 
 
@@ -385,8 +506,14 @@ class _Code(msgspec.Struct, frozen=True, gc=False):
         (0.1234567891234, "0.1234567891234"),
         (12345.6789012345, "12345.6789012345"),
         (1.5e-10, "1.5e-10"),
+        (1.5e-07, "0.00000015"),
         (2.0, "2"),
+        (-0.0, "-0"),
         (1e20, "100000000000000000000"),
+        (1e23, "99999999999999991611392"),  # a whole number's every digit, as the double holds it
+        # Its shortest round-trip text, where fastexcel's text, rounded to nine decimals, wrote 123456789.123456791:
+        (123456789.12345679, "123456789.12345679"),
+        (99999999.99999999, "99999999.99999999"),
         ("0.10", "0.10"),
         ("1e3", "1e3"),
         ("0.1234567891234", "0.1234567891234"),
@@ -397,6 +524,244 @@ def test_an_as_written_fields_cell_reads_with_every_digit(cell: Cell, text: str)
     """A number or boolean cell is a text field's only marked ``AsWritten()``, which keeps a word for none too."""
     body = workbook({"S": [["Name", "Code"], ["a", cell], ["b", "."]]})
     assert fr.Reader(_Code, fr.Sheet(sheet="S"), null_values=["."]).rows(body) == [_Code("a", text), _Code("b", ".")]
+
+
+# --- An error cell is refused, or none where the reader's words for none name it ---
+
+
+def _erred(error: str) -> bytes:
+    """Return a sheet ``S`` of a header ``Name``, ``Share`` and two rows, its cell B3 the error cell *error*."""
+    body = workbook({"S": [["Name", "Share"], ["a", 1.5], ["b", 2.5]]})
+    return swapped(body, FIRST_SHEET, b'<c r="B3"><v>2.5</v></c>', f'<c r="B3" t="e"><v>{error}</v></c>'.encode())
+
+
+@pytest.mark.parametrize("error", ["#DIV/0!", "#N/A", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!"])
+def test_an_error_cell_is_refused_naming_its_cell_and_its_error(error: str) -> None:
+    """The old reader, on fastexcel, read an error cell as an empty one: a ``float | None`` field's ``None``, unsaid."""
+    with pytest.raises(
+        ReadError, match=rf"^the cell B3 holds the error {re.escape(error)}, which is no value"
+    ) as caught:
+        fr.Reader(_Share, fr.Sheet(sheet="S")).rows(_erred(error))
+    assert caught.value.row == 3
+
+
+@pytest.mark.parametrize("error", ["#DIV/0!", "#N/A"])
+def test_an_error_cell_a_word_for_none_names_holds_none(error: str) -> None:
+    for null_values in ([error], [error, "."]):
+        reader = fr.Reader(_Share, fr.Sheet(sheet="S"), null_values=null_values)
+        assert reader.rows(_erred(error)) == [_Share("a", 1.5), _Share("b", None)]
+    with pytest.raises(ReadError, match=r"^the cell B3 holds the error #DIV/0!"):
+        fr.Reader(_Share, fr.Sheet(sheet="S"), null_values=["#N/A"]).rows(_erred("#DIV/0!"))
+
+
+def test_an_error_cell_is_refused_wherever_the_sheet_holds_it() -> None:
+    """Outside the table too, as Excel's day 60 is: a cell of no value is no cell a sheet is read with."""
+    titled = workbook({"S": [["x"], ["Name", "Share"], ["a", 1.5]]})
+    erred = swapped(titled, FIRST_SHEET, b'<t xml:space="preserve">x</t></is></c>', b"</is></c>")
+    erred = swapped(erred, FIRST_SHEET, b'<c r="A1" t="inlineStr"><is></is></c>', b'<c r="A1" t="e"><v>#REF!</v></c>')
+    reader = fr.Reader(_Share, fr.Sheet(sheet="S"), table=fr.Cut(header_row=2))
+    assert reader.rows(titled) == [_Share("a", 1.5)]
+    with pytest.raises(ReadError, match=r"^the cell A1 holds the error #REF!"):
+        reader.rows(erred)
+
+
+# --- A moment cell's wall time is in its field's zone ---
+
+
+class _Zoned(msgspec.Struct, frozen=True, gc=False):
+    at: Annotated[dt.datetime, fr.Label("At"), fr.Format("%Y-%m-%d %H:%M", time_zone="America/New_York")]
+
+
+def test_a_moment_cells_wall_time_is_in_its_fields_zone_as_a_text_cells_is() -> None:
+    """Noon in a New York field is noon in New York: fastexcel's cell was read as noon UTC, 07:00 there."""
+    body = workbook({"S": [["At"], [dt.datetime(2026, 1, 2, 12)], ["2026-01-03 12:00"]]})
+    zone = zoneinfo.ZoneInfo("America/New_York")
+    expected = [_Zoned(dt.datetime(2026, 1, 2, 12, tzinfo=zone)), _Zoned(dt.datetime(2026, 1, 3, 12, tzinfo=zone))]
+    assert fr.Reader(_Zoned, fr.Sheet(sheet="S")).rows(body) == expected
+    assert fr.Reader(_Zoned, fr.Sheet(sheet="S"), null_values=["."]).rows(body) == expected  # the grid's reading too
+
+
+def test_a_moment_cell_no_one_moment_in_its_fields_zone_is_refused() -> None:
+    """2:30 on the day New York's clocks skip from 2:00 to 3:00, as a text cell of it is."""
+    message = r"^the 'At' column holds a time that is no one moment in its zone"
+    for cell in (dt.datetime(2026, 3, 8, 2, 30), "2026-03-08 02:30"):
+        body = workbook({"S": [["At"], [cell]]})
+        for null_values in ([], ["."]):
+            with pytest.raises(ReadError, match=message):
+                fr.Reader(_Zoned, fr.Sheet(sheet="S"), null_values=null_values).rows(body)
+
+
+# --- An Excel 97 workbook's compound document, read as calamine reads it ---
+
+#: An Excel 97 (BIFF8) workbook of boolean and error cells, made for these tests with xlwt 1.3.0 (BSD-licensed; the
+#: file holds no one else's data): its sheet ``S`` writes Name, Held, Share, then ("a", True, 1.5), ("b", False,
+#: #DIV/0!) and ("c", True, #N/A), each boolean and each error a BOOLERR record. Made by, in a scratch environment:
+#:
+#:     book = xlwt.Workbook(); sheet = book.add_sheet("S")
+#:     for at, label in enumerate(("Name", "Held", "Share")): sheet.write(0, at, label)
+#:     for row, (name, held, share) in enumerate((("a", True, 1.5), ("b", False, "#DIV/0!"), ("c", True, 0x2A)), 1):
+#:         sheet.write(row, 0, name); sheet.write(row, 1, held)
+#:         if isinstance(share, float): sheet.write(row, 2, share)
+#:         else: sheet.row(row).set_cell_error(2, share)  # #N/A by its code: xlwt's map misspells it "#N/A!"
+#:     book.save("booleans_and_errors.xls")
+_XLWT = (Path(__file__).parent / "support" / "booleans_and_errors.xls").read_bytes()
+#: Its workbook stream, 4,096 bytes of BIFF8 records and padding; and the records alone, under the mini cutoff.
+_STREAM = _excel._Compound(_XLWT).workbook() or b""
+_RECORDS = _STREAM[: _STREAM.rfind(b"\x0a\x00\x00\x00") + 4]
+#: Documents of it laid out as :func:`tests.support.compound.compound` lays them out: the FAT sector 0, the directory
+#: sector 1 (at offset 1,024, each entry 128 bytes); with a stream ``x`` of 4 bytes, the mini FAT sector 2.
+_OWN = compound({"Workbook": _STREAM})
+_TINY = compound({"Workbook": _STREAM, "x": b"tiny"})
+
+
+class _Flags(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, fr.Label("Name")]
+    held: Annotated[bool, fr.Label("Held")]
+    share: Annotated[float | None, fr.Label("Share")]
+
+
+def test_an_xls_workbooks_boolean_cells_read_and_its_error_cells_are_refused() -> None:
+    """Each a BOOLERR record, read as a boolean or as an error: the error refused unless a word for none names it."""
+    with pytest.raises(ReadError, match=r"^the cell C3 holds the error #DIV/0!, which is no value") as caught:
+        fr.Reader(_Flags, fr.Sheet(sheet="S")).rows(_XLWT)
+    assert caught.value.row == 3
+    reader = fr.Reader(_Flags, fr.Sheet(sheet="S"), null_values=["#DIV/0!", "#N/A"])
+    assert reader.rows(_XLWT) == [
+        _Flags("a", held=True, share=1.5),
+        _Flags("b", held=False, share=None),
+        _Flags("c", held=True, share=None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(compound({"Workbook": _STREAM}), id="in sectors of its own"),
+        pytest.param(compound({"Workbook": _RECORDS}), id="in the mini stream"),
+        pytest.param(compound({"Workbook": _STREAM, "x": b"tiny"}, shift=12), id="in sectors of 4,096 bytes"),
+        pytest.param(compound({"Workbook": _STREAM}, difat=True), id="its FAT listed in a DIFAT sector"),
+        pytest.param(compound({"Book": b"Excel 95's", "Workbook": _STREAM}), id="a Book listed before it"),
+    ],
+)
+def test_an_xls_workbook_stream_bounded_is_the_one_calamine_reads(body: bytes) -> None:
+    """Found as calamine finds it, the first of Workbook, Book, WORKBOOK and BOOK held: the stream bounded is read."""
+    assert _excel._Compound(body).workbook() in {_STREAM, _RECORDS}
+    assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).rows() == [
+        ("Name", "Held", "Share"),
+        ("a", "true", "1.5"),
+        ("b", "false", None),
+        ("c", "true", None),
+    ]
+
+
+def _big() -> bytes:
+    """Return a document whose FAT is two sectors, the second listed nowhere: its workbook stream runs past one."""
+    body = compound({"Workbook": _STREAM + bytes(68_000)})
+    return with_word(body, 76 + 4, FREE)
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        pytest.param(
+            _XLWT[:300], "its 300 bytes are no compound document of sectors of 512 or 4,096 bytes", id="short"
+        ),
+        pytest.param(compound({"Workbook": _STREAM, "x": b"tiny"}, shift=12)[:2048], "its header is cut", id="cut"),
+        pytest.param(compound({"Workbook": _STREAM}, shift=12), "its root directory is empty", id="no root"),
+        pytest.param(with_word(_OWN, 512 + 4 * 1, 10_000), "its sector 10000 is past its end", id="past its end"),
+        pytest.param(with_word(_OWN, 512 + 4 * 1, 1), "its chain of sectors loops at sector 1", id="a loop"),
+        pytest.param(_big(), r"its sector \d+ is past its allocation table", id="past the FAT"),
+        pytest.param(
+            with_word(_OWN, 1024 + 128 + 120, 100),
+            "its workbook stream lies in a mini stream it holds none of",
+            id="no mini stream",
+        ),
+        pytest.param(
+            with_word(with_word(_TINY, 64, 2), 512 + 4 * 2, 2),
+            "its chain of sectors loops at sector 2",
+            id="a looping mini FAT, read as the document opens",
+        ),
+    ],
+)
+def test_a_compound_document_calamine_cannot_read_or_would_loop_in_is_refused(body: bytes, why: str) -> None:
+    """Refused before calamine opens it: one calamine refuses or panics on, and a chain that loops.
+
+    calamine may follow a loop without end: a directory's, a DIFAT's, or one over a sector it reads as empty.
+    """
+    with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}"):
+        _grid(body)
+
+
+def test_a_compound_documents_looping_difat_or_cut_directory_is_refused() -> None:
+    """A DIFAT sector naming itself the next, and a directory chained to a last sector cut short of its 512 bytes."""
+    difat = compound({"Workbook": _STREAM}, difat=True)
+    last = len(difat) // 512 - 2  # the DIFAT sector, the last; its last word names the next
+    with pytest.raises(ReadError, match=rf"its DIFAT loops at sector {last}$"):
+        _grid(with_word(difat, 512 + 512 * last + 508, last))
+    final = len(_OWN) // 512 - 2  # the last sector, the workbook stream's
+    with pytest.raises(ReadError, match=r"its directory is no whole entries$"):
+        _grid(with_word(_OWN, 512 + 4 * 1, final)[:-10])
+
+
+# --- A BIFF3 or BIFF4 error cell, refused as an .xlsx one is ---
+
+
+class _Erred(msgspec.Struct, frozen=True, gc=False):
+    when: Annotated[str | None, fr.Label("When")]
+
+
+def test_a_biff_error_cell_is_refused_as_an_xlsx_or_xls_one_is() -> None:
+    """Read by xlrd as its code's text, ``#N/A``: refused as the native core refuses one, unless a word names it."""
+    body = _biff3(_record(0x0205, struct.pack("<HHHBB", 1, 0, 0, 0x2A, 1)))
+    with pytest.raises(ReadError, match=r"^the cell A2 holds the error #N/A, which is no value") as caught:
+        fr.Reader(_Erred, fr.Sheet()).rows(body)
+    assert caught.value.row == 2
+    xlsx = swapped(
+        workbook({"S": [["When"], [1.5]]}), FIRST_SHEET, b'<c r="A2"><v>1.5</v></c>', b'<c r="A2" t="e"><v>#N/A</v></c>'
+    )
+    with pytest.raises(ReadError, match=f"^{re.escape(str(caught.value))}$"):
+        fr.Reader(_Erred, fr.Sheet()).rows(xlsx)
+    assert _grid(body, nulls=frozenset({"#N/A"})).rows() == [("When",), (None,)]
+
+
+# --- A sheet bounded by the caps its reader holds it to ---
+
+
+@pytest.mark.parametrize(
+    ("cells", "columns", "refused"),
+    [
+        (6, 3, None),
+        (5, 3, "spans 2 rows by 3 columns, past the 5 cells and 3 columns"),
+        (6, 2, "spans 1 rows by 3 columns, past the 6 cells and 2 columns"),
+    ],
+    ids=["at the caps", "a cell past the cells", "a column past the columns"],
+)
+def test_a_sheet_is_held_to_the_caps_its_reader_bounds_it_by(
+    cells: int, columns: int, refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sheet of 2 rows by 3 columns, under caps of so many cells and columns: ``flatread._excel``'s, passed in."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", cells)
+    monkeypatch.setattr(_excel, "_COLUMNS_MAX", columns)
+    body = workbook({"S": [["a", "b", "c"], [1, 2, 3]]})
+    if refused is None:
+        assert _grid(body).shape == (2, 3)
+        return
+    with pytest.raises(ReadError, match=f"^a sheet of the workbook {refused} a sheet is read to$"):
+        _grid(body)
+
+
+def test_a_sheet_writing_more_cells_than_the_cap_or_an_xls_past_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cell written over and over, more writings than the span holds cells; and an .xls's span: at the cap, read."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    written = '<row r="1"><c r="A1"><v>1</v></c></row>'
+    assert _grid(_parts(_data(*[written] * 6))).rows() == [("1",)]
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook writes more than the 6 cells a sheet is read to$"):
+        _grid(_parts(_data(*[written] * 7)))
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 12)  # the xlwt sheet's 4 rows by 3 columns
+    assert _grid(_XLWT, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 11)  # its DIMENSIONS record declares them, before any cell
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 4 rows by 3"):
+        _grid(_XLWT, "S")
 
 
 # --- An Excel 97 sheet spanning past what calamine is let build ---
@@ -437,6 +802,180 @@ def test_an_xls_sheet_spanning_past_the_cap_is_refused_before_a_load(row: int, c
 
 def test_an_xls_sheet_spanning_under_the_cap_reads() -> None:
     assert _grid(_moved(1_000, 30), _EIA).shape == (1_001, 34)
+
+
+# --- An Excel 97 workbook's sheets, read for their bound where calamine reads them ---
+
+
+def _bof(kind: int) -> bytes:
+    """Return a BIFF8 BOF record: of a workbook's globals (5), or of a worksheet (0x10)."""
+    return _record(0x0809, struct.pack("<HHHHII", 0x0600, kind, 0, 0, 0, 0))
+
+
+_END = _record(0x000A, b"")
+
+
+def _globals(*places: int) -> bytes:
+    """Return an Excel 97 workbook stream's globals: a BOUNDSHEET for a sheet at each of *places*, named S, T, ..."""
+    sheets = (struct.pack("<IBBBB", at, 0, 0, 1, 0) + bytes([ord("S") + n]) for n, at in enumerate(places))
+    return _bof(0x0005) + b"".join(_record(0x0085, sheet) for sheet in sheets) + _END
+
+
+def _laid(places: list[int], *parts: bytes) -> bytes:
+    """Return a compound document of an Excel 97 workbook stream: its globals placing sheets at *places*, *parts*."""
+    return compound({"Workbook": _globals(*places) + b"".join(parts)})
+
+
+def _book(*sheets: bytes) -> bytes:
+    """Return a compound document of an Excel 97 workbook of *sheets*, each the records between its BOF and its EOF."""
+    parts, places, at = [_bof(0x0010) + sheet + _END for sheet in sheets], [], len(_globals(*[0] * len(sheets)))
+    for part in parts:
+        places.append(at)
+        at += len(part)
+    return _laid(places, *parts)
+
+
+def _number(row: int, column: int) -> bytes:
+    """Return a NUMBER record of 1 at *row* and *column*."""
+    return _record(0x0203, struct.pack("<HHHd", row, column, 0, 1.0))
+
+
+def _dimensions(first: int, last: int, low: int, high: int, *, wide: bool = True) -> bytes:
+    """Return a DIMENSIONS record: rows *first* to before *last*, columns *low* to before *high*; BIFF5's if narrow."""
+    return _record(0x0200, struct.pack("<IIHHH" if wide else "<HHHHH", first, last, low, high, 0))
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "refused"),
+    [
+        pytest.param(_dimensions(0, 2, 0, 3), None, id="at the caps"),
+        pytest.param(_dimensions(0, 7, 0, 1), "7 rows by 1 columns, past the 6 cells", id="a cell past"),
+        pytest.param(_dimensions(0, 1, 0, 4), "1 rows by 4 columns", id="a column past"),
+        pytest.param(_dimensions(0, 7, 0, 1, wide=False), "7 rows by 1 columns", id="BIFF5's 16-bit rows"),
+        pytest.param(_dimensions(5, 1, 0, 1), "4294967292 rows by 1 columns", id="its last row before its first"),
+        pytest.param(_dimensions(0, 1, 256, 260), "1 rows by 260 columns", id="a first column past 255"),
+        pytest.param(_dimensions(0, 3, 9, 3), "3 rows by 3 columns", id="a first column past the last"),
+        pytest.param(_dimensions(9, 0, 0, 9), None, id="no last row: one cell"),
+    ],
+)
+def test_a_dimensions_record_is_held_to_the_caps_as_calamine_reads_it(
+    dimensions: bytes, refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Room calamine reserves for the cells a sheet's DIMENSIONS declares, before it reads one: here caps of 6 and 3."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    monkeypatch.setattr(_excel, "_COLUMNS_MAX", 3)
+    body = _book(dimensions + _number(0, 0))
+    if refused is None:
+        assert _grid(body, "S").rows() == [("1",)]
+        return
+    with pytest.raises(ReadError, match=f"^a sheet of the workbook declares, in its DIMENSIONS record, {refused}"):
+        _grid(body, "S")
+
+
+def test_a_dimensions_record_past_the_cap_or_of_no_size_calamine_reads_is_refused() -> None:
+    """One a cell past 2^23 is refused before calamine reserves room for them; one of 12 bytes calamine refuses."""
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 8388609 rows"):
+        _grid(_book(_dimensions(0, 2**23 + 1, 0, 1) + _number(0, 0)), "S")
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+        _grid(_book(_record(0x0200, bytes(12)) + _number(0, 0)), "S")
+
+
+def test_a_sheet_is_bounded_where_its_boundsheet_places_it_inside_another_record() -> None:
+    """Read from the place its BOUNDSHEET gives, as calamine reads it: reading the records in turn missed it."""
+    first, hidden = _bof(0x0010) + _number(0, 0) + _END, _bof(0x0010) + _number(0, 0) + _number(65_535, 255) + _END
+    start = len(_globals(0, 0))
+    body = _laid([start, start + len(first) + 4], first, _record(0x0001, hidden))
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 65536 rows by 256 columns, past the 8388608"):
+        _grid(body, "S")
+
+
+_SHEET = _bof(0x0010) + _number(0, 0) + _END
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(_laid([len(_globals(0, 0))] * 2, _SHEET), id="two sheets in one place"),
+        pytest.param(_laid([0], _SHEET), id="a sheet in the globals"),
+        pytest.param(
+            _laid([len(_globals(0, 0)), len(_globals(0, 0)) + len(_SHEET) - 4], _SHEET[:-4], _SHEET),
+            id="a sheet with no EOF, running into the next",
+        ),
+        pytest.param(
+            compound({"Workbook": _globals(len(_globals(0)))[:-4] + _SHEET[:-4]}),
+            id="globals with no EOF, read on to the stream's end",
+        ),
+    ],
+)
+def test_sheets_whose_records_overlap_are_refused(body: bytes) -> None:
+    """Records calamine would read twice, building a sheet of them each time: a sheet's records are read once."""
+    with pytest.raises(ReadError, match=r"^the workbook's sheets overlap"):
+        _grid(body, "S")
+
+
+def test_a_sheet_ending_the_stream_with_no_eof_reads_and_a_record_cut_short_is_calamines_to_refuse() -> None:
+    """Read to the stream's end, as calamine reads it; a record cut short ends calamine's read with an error."""
+    start = len(_globals(0))
+    assert _grid(_laid([start], _SHEET[:-4]), "S").rows() == [("1",)]
+    for body in (_laid([start], _SHEET[:-4] + _number(5, 5)[:-3]), compound({"Workbook": _globals(start)[:-6]})):
+        with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+            _grid(body, "S")
+
+
+def test_an_xls_s_sheets_are_held_to_the_cap_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every sheet calamine builds as it opens the workbook: two of 2 rows by 2 columns, 8 cells in all."""
+    body = _book(*[_number(0, 0) + _number(1, 1)] * 2)
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 8)
+    assert _grid(body, "S").shape == (2, 2)
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 7)
+    with pytest.raises(ReadError, match=r"^the workbook's sheets span 8 cells in all, past the 7 cells"):
+        _grid(body, "S")
+
+
+def test_a_formulas_string_is_a_cell_at_the_formula_before_it_or_at_a1(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A STRING record's text is at the FORMULA's place before it, as calamine places it, and at A1 before any."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 35)
+    text = _record(0x0207, struct.pack("<HB", 1, 0) + b"x")
+    formula = _record(0x0006, struct.pack("<HHH", 5, 5, 0) + bytes([0] * 6 + [0xFF] * 2) + bytes(8))
+    assert _grid(_book(formula + text), "S").rows()[-1] == ("x",)
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 6 rows by 6 columns, past the 35 cells"):
+        _grid(_book(text + _number(5, 5)), "S")
+
+
+def test_a_mulrk_run_is_read_as_calamine_reads_it_and_one_it_refuses_places_no_more() -> None:
+    """Its run is checked against its size in 16-bit arithmetic: one from column 60,000 to column 0 is 5,537 cells."""
+    run = _record(0x00BD, struct.pack("<HH", 0, 60_000) + bytes(6 * 5_537) + struct.pack("<H", 0))
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 1 rows by 65537 columns, past the"):
+        _grid(_book(_number(0, 0) + run), "S")
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):  # 4 bytes, no last column
+        _grid(_book(_record(0x00BD, struct.pack("<HH", 0, 3))), "S")
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        pytest.param(with_word(_OWN, 44, 11), None, id="as many FAT sectors as sectors"),
+        pytest.param(
+            with_word(_OWN, 44, 12),
+            "its header counts 12 FAT sectors, more than the 11 sectors it holds",
+            id="one more",
+        ),
+        pytest.param(with_word(_TINY, 64, 128), None, id="2^23 DIFAT ids"),
+        pytest.param(
+            with_word(_TINY, 64, 129), "its header has calamine reserve 8454144 DIFAT ids, past 8388608", id="past them"
+        ),
+    ],
+)
+def test_a_compound_documents_header_is_held_to_what_calamine_reserves_room_for(body: bytes, why: str | None) -> None:
+    """Room calamine reserves for FAT ids, by its count of FAT sectors, and for DIFAT ids, by offset 62's 32 bits.
+
+    The 32 bits are half the mini FAT's first sector and half its count, which calamine reads as the DIFAT's count.
+    """
+    if why is None:
+        assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
+        return
+    with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}$"):
+        _grid(body, "S")
 
 
 # --- A text cell written as a number, and a word for none the strict load reads as none ---
@@ -527,13 +1066,6 @@ def _data(*rows: str) -> str:
     return f'<?xml version="1.0"?><worksheet {_NS}><sheetData>{"".join(rows)}</sheetData></worksheet>'
 
 
-def _loads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    calls: list[object] = []
-    load = fastexcel.ExcelReader.load_sheet
-    monkeypatch.setattr(fastexcel.ExcelReader, "load_sheet", lambda *a, **k: calls.append(a) or load(*a, **k))
-    return calls
-
-
 _A1 = '<row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row>'
 _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
 
@@ -551,7 +1083,7 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
         pytest.param(_data(_A1, '<row r="2"><c r="A2" r="J1000000"><v>1</v></c></row>'), "1000000", id="a second r"),
         pytest.param(_data(_A1, '<row r="2"><c r="A2"r="J1000000"><v>1</v></c></row>'), "1000000", id="a glued r"),
         pytest.param(
-            _data(_A1, '<row r="2"><c r="AA2"/></row>', '<row r="400000"><c r="A400000"><v>1</v></c></row>'),
+            _data(_A1, '<row r="2"><c r="AA2"><v>1</v></c></row>', '<row r="400000"><c r="A400000"><v>1</v></c></row>'),
             "400000 rows by 27",
             id="past Z and far down",
         ),
@@ -568,13 +1100,33 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
         ),
     ],
 )
-def test_a_sheet_spanning_past_the_cap_is_refused_before_a_load(
-    sheet: str, span: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls = _loads(monkeypatch)
+def test_a_sheet_spanning_past_the_cap_is_refused_before_a_load(sheet: str, span: str) -> None:
+    """Refused as its cells are read, the span they make found past the cap, before any grid of it is built."""
     with pytest.raises(ReadError, match=f"a sheet of the workbook spans {span}"):
         fr.Reader(_Note, fr.Sheet(sheet="S")).rows(_parts(sheet))
-    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        pytest.param(
+            _data(_A1, '<row r="2"><c r="AA2"/></row>', '<row r="400000"><c r="J400000" s="1"/></row>'),
+            id="empty cells",
+        ),
+        pytest.param(
+            f'<?xml version="1.0"?><worksheet {_NS}><dimension ref="A1:XFD1048576"/>'
+            f"<sheetData>{_A1}</sheetData></worksheet>",
+            id="a declared span",
+        ),
+    ],
+)
+def test_a_span_no_cell_holds_a_value_of_is_no_grid(sheet: str) -> None:
+    """A cell written empty (``<c r="AA2"/>``), or a span the sheet declares, holds no cell: the grid is the cells'.
+
+    The old reader's scan bounded a sheet by its every cell reference, an empty one's too, and refused this first sheet
+    as 400,000 rows by 27; calamine reads no value in an empty cell, so nothing is built for it.
+    """
+    assert _grid(_parts(sheet)).shape == (1, 1)
 
 
 @pytest.mark.parametrize(
@@ -614,36 +1166,19 @@ def _beside_a_far_sheet(far: str) -> bytes:
 
 
 @pytest.mark.parametrize("far", ["Far", "A & B <C>"], ids=["plain", "its name escaped"])
-def test_only_a_sheet_loaded_is_bounded(far: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_a_sheet_read_is_bounded(far: str) -> None:
+    """Each sheet is bounded as it is read, so a workbook's other sheet spanning past the cap is no sheet's matter."""
     body = _beside_a_far_sheet(far)
     assert _grid(body, "S")["0"][0] == "x"
-    spans: list[str] = []
-    span = _excel._xlsx_span
-    monkeypatch.setattr(
-        _excel, "_xlsx_span", lambda archive, name, text: spans.append(name) or span(archive, name, text)
-    )
     with pytest.raises(ReadError, match="spans 1000000 rows by 10 columns"):
         _grid(body, far)
-    assert spans == ["xl/worksheets/sheet2.xml"]
 
 
-def test_a_sheet_loaded_by_its_index_bounds_every_sheet(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _loads(monkeypatch)
+def test_a_sheet_read_by_its_place_is_bounded_as_it_is_read() -> None:
+    body = _beside_a_far_sheet("Far")
+    assert fr.Sheet(sheet=0).grid(io.BytesIO(body), fx.ReadContext(body=body)).text["0"][0] == "x"
     with pytest.raises(ReadError, match="spans 1000000 rows by 10 columns"):
-        _excel._workbook(_beside_a_far_sheet("Far")).load_sheet(0)
-    assert calls == []
-
-
-def test_a_sheet_loaded_again_is_bounded_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    spans: list[str] = []
-    span = _excel._xlsx_span
-    monkeypatch.setattr(
-        _excel, "_xlsx_span", lambda archive, name, text: spans.append(name) or span(archive, name, text)
-    )
-    reader = _excel._workbook(_beside_a_far_sheet("Far"))
-    for _ in range(2):
-        reader.load_sheet("S", header_row=None)
-    assert spans == ["xl/worksheets/sheet1.xml"]
+        fr.Sheet(sheet=1).grid(io.BytesIO(body), fx.ReadContext(body=body))
 
 
 class _Measure(msgspec.Struct, frozen=True, gc=False):
@@ -664,14 +1199,10 @@ _V1 = '<row r="1"><c r="A1" t="inlineStr"><is><t>V</t></is></c></row>'
         pytest.param('<c r="A2" t="n" t="str"><v>2</v></c>', id="a second t"),
     ],
 )
-def test_a_number_fields_text_cell_is_told_however_the_part_writes_it(
-    cell: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Told by the grid's loads: three of them."""
-    calls = _loads(monkeypatch)
+def test_a_number_fields_text_cell_is_told_however_the_part_writes_it(cell: str) -> None:
+    """Told by its kind, as calamine reads it."""
     with pytest.raises(ReadError, match=r"the 'V' cell '2' is not a number cell: row 2"):
         fr.Reader(_Measure, fr.Sheet(sheet="S"), null_values=["."]).rows(_parts(_data(_V1, f'<row r="2">{cell}</row>')))
-    assert len(calls) == 3  # the grid's text, float and boolean loads; the boolean load reads no text cell, so tells it
 
 
 @pytest.mark.parametrize(
@@ -724,40 +1255,20 @@ class _RequiredTotal(msgspec.Struct, frozen=True, gc=False):
 
 @pytest.mark.parametrize("row", [_Total, _RequiredTotal])
 @pytest.mark.parametrize("word", ["n/a", "N/A", "NA", "null", "NULL", "None", "#N/A"])
-def test_the_one_load_names_a_word_for_none_in_a_number_field(row: type[msgspec.Struct], word: str) -> None:
-    """The strict load reads these words as none, as an empty cell, so the grid reads the sheet and names the text cell.
-
-    The reader declares no null_values.
-    """
+def test_a_word_for_none_in_a_number_field_is_its_text_cell(row: type[msgspec.Struct], word: str) -> None:
+    """A text cell of a word for none (fastexcel's strict load read these as none), refused: no reader names it."""
     body = workbook({"S": [["K", "Total"], ["a", 1.5], ["b", word]]})
     with pytest.raises(ReadError, match=f"^the 'Total' cell '{re.escape(word)}' is not a number cell: row 3$"):
         fr.Reader(row, fr.Sheet(sheet="S")).rows(body)
 
 
-@pytest.mark.parametrize(
-    ("sheet", "span"),
-    [
-        (_data(_A1, '<row r="2"><c r="J1000000"><v>1</v></c></row>'), "1000000 rows by 10"),
-        (_data(_A1, f'<row r="900000">{_TEN}</row>'), "900000 rows by 10"),
-        (_data(_A1, f'<row r="2"><c r="B2" t="inlineStr"><is><t>{"y" * 100}</t></is></c></row>'), None),
-    ],
-)
-def test_a_sheet_part_is_scanned_in_chunks_no_tag_spans(
-    sheet: str, span: str | None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(_excel, "_CHUNK", 16)
-    if span is None:
-        assert _grid(_parts(sheet))["0"][0] == "x"
-        return
-    with pytest.raises(ReadError, match=f"spans {span}"):
-        _grid(_parts(sheet))
+def test_an_error_no_workbooks_failure_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A workbook's failure to open is a ReadError (a ValueError of the native core's); any other error passes."""
 
-
-def test_an_error_not_fastexcels_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(*_: object, **__: object) -> None:
         raise RuntimeError
 
-    monkeypatch.setattr(fastexcel, "read_excel", broken)
+    monkeypatch.setattr(_excel._native, "Workbook", broken)
     with pytest.raises(RuntimeError):
         fr.Reader(_Row, fr.Sheet(sheet="Data")).rows(_BOOK)
 
@@ -831,7 +1342,7 @@ def test_a_workbook_whose_zip_lists_a_name_twice_raises() -> None:
         fr.Reader(_Count, fr.Sheet(sheet="S")).rows(body)
 
 
-# --- How often a read opens the workbook and loads its sheet ---
+# --- How often a read opens the workbook and reads its sheet ---
 
 
 class _Item(msgspec.Struct, frozen=True, gc=False):
@@ -911,41 +1422,63 @@ _GROUPS = fr.Long(
 _READS: list[tuple[str, fr.Reader[typing.Any], bytes, int, int]] = [
     ("a header and its rows", fr.Reader(_Item, fr.Sheet(sheet="S")), workbook({"S": _TABLE}), 1, 1),
     (
+        "a header and its rows, dated",
+        fr.Reader(_Dated, fr.Sheet(sheet="S")),
+        workbook({"S": [["Day", "Value"], [_LOADS_DAY, 1.5], [dt.time(9, 30), 2.5]]}),
+        1,
+        1,
+    ),
+    (
+        "a header and its rows, dated in text",
+        fr.Reader(_Dated, fr.Sheet(sheet="S")),
+        workbook({"S": [["Day", "Value"], ["2026-01-02", 1.5]]}),
+        1,
+        1,
+    ),
+    (
+        "a header and its rows, dated on day 59",
+        fr.Reader(_Dated, fr.Sheet(sheet="S")),
+        # Serial 59, Excel's 1900-02-28: the support's serial for a day before March 1900 is Excel's for the next day.
+        workbook({"S": [["Day", "Value"], [dt.date(1900, 2, 27), 1.5]]}),
+        1,
+        1,
+    ),
+    (
         "a column of mixed kinds",
         fr.Reader(_WrittenItem, fr.Sheet(sheet="S")),
         workbook({"S": [*_TABLE, [2, 3]]}),
-        3,
-        3,
+        1,
+        1,
     ),
-    ("words for none", fr.Reader(_Item, fr.Sheet(sheet="S"), null_values=["."]), workbook({"S": _TABLE}), 3, 3),
+    ("words for none", fr.Reader(_Item, fr.Sheet(sheet="S"), null_values=["."]), workbook({"S": _TABLE}), 1, 1),
     (
         "Beside",
         fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Beside()),
         workbook({"S": [["Name", "Count", "x"], ["a", 1, "y"]]}),
-        3,
-        3,
+        1,
+        1,
     ),
-    ("Noted", fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Noted()), workbook({"S": [*_TABLE, ["Source: x"]]}), 3, 3),
+    ("Noted", fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Noted()), workbook({"S": [*_TABLE, ["Source: x"]]}), 1, 1),
     (
         "Noted, ending undated",
         fr.Reader(_Dated, fr.Sheet(sheet="S"), table=fr.Noted(ends="undated")),
         workbook({"S": [["Day", "Value"], [_LOADS_DAY, 1.5], ["note"]]}),
-        3,
-        4,
+        1,
+        1,
     ),
     (
         "Padded",
         fr.Reader(_Item, fr.Sheet(sheet="S"), cells=[fr.Padded()]),
         workbook({"S": [["Name", "Count"], [" a", 1]]}),
-        3,
-        3,
+        1,
+        1,
     ),
     (
         "text numbers",
         fr.Reader(_Item, fr.Sheet(sheet="S", text_numbers=True)),
         workbook({"S": [["Name", "Count"], ["a", "1"]]}),
-        4,
-        4,
+        1,
+        1,
     ),
     (
         "a stripped header",
@@ -958,23 +1491,23 @@ _READS: list[tuple[str, fr.Reader[typing.Any], bytes, int, int]] = [
         "Titled",
         fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Titled([re.compile("Title")])),
         workbook({"S": [["Title"], *_TABLE]}),
-        3,
-        3,
+        1,
+        1,
     ),
     (
         "Preamble",
         fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Preamble()),
         workbook({"S": [["banner"], ["link"], *_TABLE]}),
-        3,
-        3,
+        1,
+        1,
     ),
     ("the one sheet", fr.Reader(_Item, fr.Sheet()), workbook({"Any name": _TABLE}), 1, 1),
     (
         "groups over a header, read long",
         fr.Reader(_Answer, fr.Sheet(sheet="S"), table=fr.Cut(header_row=2, above=1), shape=_GROUPS),
         workbook({"S": [["a link", "One", None, "Two"], [None, "a", "b", "a"], [_LOADS_DAY, 1, None, 3]]}),
-        3,
-        4,
+        1,
+        1,
     ),
     (
         "every sheet, three",
@@ -987,61 +1520,67 @@ _READS: list[tuple[str, fr.Reader[typing.Any], bytes, int, int]] = [
         "Cell fields",
         fr.Reader(_Stated, fr.Sheet(sheet="S"), table=fr.Header(header_row=2)),
         workbook({"S": [["x", None, _LOADS_DAY], *_TABLE]}),
-        3,
-        4,
+        1,
+        1,
     ),
     (
         "a date Cell over a column of numbers",
         fr.Reader(_Over, fr.Sheet(sheet="S"), table=fr.Header(header_row=2)),
         workbook({"S": [[None, _LOADS_DAY], *_TABLE]}),
-        3,
-        4,
+        1,
+        1,
     ),
     (
         "a date and a time Cell over one column of numbers",
         fr.Reader(_Twice, fr.Sheet(sheet="S"), table=fr.Header(header_row=3)),
         workbook({"S": [[None, _LOADS_DAY], [None, dt.time(9, 30)], *_TABLE]}),
-        3,
-        4,
+        1,
+        1,
     ),
-    ("Cut", fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Cut()), workbook({"S": _TABLE}), 3, 3),
+    ("Cut", fr.Reader(_Item, fr.Sheet(sheet="S"), table=fr.Cut()), workbook({"S": _TABLE}), 1, 1),
     (
         "cells without references",
         fr.Reader(_Item, fr.Sheet(sheet="S"), cells=[fr.Padded()]),
         _unreferenced(workbook({"S": _TABLE})),
-        3,
-        3,
+        1,
+        1,
     ),
 ]
 
 
-def _counted[**P, R](calls: list[str], name: str, call: Callable[P, R]) -> Callable[P, R]:
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        calls.append(name)  # a list, not a Counter: the grid's loads run in threads of their own
-        return call(*args, **kwargs)
+class _Counted:
+    """A workbook that counts its sheets read, as the native core reads each: in one parse."""
 
-    return wrapper
+    def __init__(self, calls: list[str], book: _excel._native.Workbook) -> None:
+        calls.append("open")
+        self._calls, self._book = calls, book
+
+    @property
+    def sheet_names(self) -> list[str]:
+        return self._book.sheet_names
+
+    def read(self, name: str, nulls: list[str], cells: int, columns: int) -> object:
+        self._calls.append("read")
+        return self._book.read(name, nulls, cells, columns)
 
 
 @pytest.mark.parametrize(
-    ("reader", "body", "opens", "loads"), [read[1:] for read in _READS], ids=[read[0] for read in _READS]
+    ("reader", "body", "opens", "reads"), [read[1:] for read in _READS], ids=[read[0] for read in _READS]
 )
-def test_how_often_a_read_opens_the_workbook_and_loads_a_sheet(
-    reader: fr.Reader[typing.Any], body: bytes, opens: int, loads: int, monkeypatch: pytest.MonkeyPatch
+def test_how_often_a_read_opens_the_workbook_and_reads_a_sheet(
+    reader: fr.Reader[typing.Any], body: bytes, opens: int, reads: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A header and its rows of plain fields are read typed, one open and one load; any other read is its grid's.
+    """Every read opens the workbook once and reads each sheet it reads once, every cell's kind and value in one parse.
 
-    The grid loads the sheet's text, floats and booleans, the last two each from a workbook it opens for itself, so
-    three opens and three loads, and a column holding a moment is loaded once more; a typed read that is unsure first
-    costs one of each (text numbers). A workbook read sheet by sheet opens once, each sheet typed in one load.
+    A typed read that is unsure, or a finder that is no header, reads that one grid: fastexcel loaded a sheet three
+    times for its grid, four with a column of moments, five with a moment on day 59 or 60, and once more first for a
+    typed read. A workbook read sheet by sheet opens once, each sheet read once.
     """
     calls: list[str] = []
-    monkeypatch.setattr(fastexcel, "read_excel", _counted(calls, "read_excel", fastexcel.read_excel))
-    monkeypatch.setattr(
-        fastexcel.ExcelReader, "load_sheet", _counted(calls, "load_sheet", fastexcel.ExcelReader.load_sheet)
-    )
+    opened = _excel._native.Workbook
+    monkeypatch.setattr(_excel._native, "Workbook", lambda body: _Counted(calls, opened(body)))
     assert reader.rows(body)
-    assert collections.Counter(calls) == {"read_excel": opens, "load_sheet": loads}
+    assert collections.Counter(calls) == {"open": opens, "read": reads}
 
 
 # --- A workbook read sheet by sheet ---

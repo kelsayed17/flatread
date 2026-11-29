@@ -123,12 +123,12 @@ Each stage's docstring says what it reads and what it refuses. A zip too large t
 its download arrives: `stream_zip(chunks, member=...)` yields the member's bytes as they inflate and checks its CRC-32
 at its end, for a reader of the member or of its blocks of whole lines.
 
-A format imports its parsers when it reads, so a CSV-only install needs no extra and loads no HTML, PDF, XML or
-workbook library: `Sheet` needs the `excel` extra, `Xml`, `XmlRecords` and `Sdmx` the `xml` extra, `Html` and
-`HtmlRecords` the `html` extra, and `Pdf` the `pdf` extra. `Html` and `HtmlRecords` read through libxml2's HTML
-parser, so a page reads as the libxml2 inside lxml parses it. lxml's Windows wheels bundle libxml2 2.11, which keeps
-the text of a CDATA section in a cell and nests one level deeper before its 256-level limit. Elsewhere lxml bundles
-2.14.
+A format imports its parsers when it reads, so a CSV-only install needs no extra and loads no HTML, PDF, XML or workbook
+library: `Sheet` needs none for an `.xlsx` or an `.xls` and the `excel` extra for a BIFF3 or BIFF4 workbook (Excel 3 and
+4), `Xml`, `XmlRecords` and `Sdmx` the `xml` extra, `Html` and `HtmlRecords` the `html` extra, and `Pdf` the `pdf`
+extra. `Html` and `HtmlRecords` read through libxml2's HTML parser, so a page reads as the libxml2 inside lxml parses
+it. lxml's Windows wheels bundle libxml2 2.11, which keeps the text of a CDATA section in a cell and nests one level
+deeper before its 256-level limit. Elsewhere lxml bundles 2.14.
 
 ## Errors
 
@@ -215,10 +215,11 @@ assert REVISIONS.rows(b'Series,Value\nSales,"1,234*"\nStocks,5\n') == [
 uv add "flatread[excel,xml,html,pdf] @ git+https://github.com/kelsayed17/flatread@v1.0.0"
 ```
 
-Python 3.14; polars and msgspec, plus each extra's parsers: `excel` fastexcel and xlrd, `xml` lxml, `html` lxml and
-Scrapling, `pdf` pdfminer.six. flatread's native core is Rust, built on install: a git install needs a Rust toolchain
-(1.88 or later; `rustup` installs one). Each tag's GitHub release carries a wheel for Linux (glibc and musl, x86_64
-and aarch64), macOS (arm64 and x86_64) and Windows (x86_64), which installs with no toolchain.
+Python 3.14; polars and msgspec, plus each extra's parsers: `excel` xlrd, `xml` lxml, `html` lxml and Scrapling, `pdf`
+pdfminer.six. flatread's native core is Rust, built on install, and reads an `.xlsx` and an `.xls` itself, through
+calamine, with no extra; xlrd, the `excel` extra, reads a BIFF3 or BIFF4 workbook alone. A git install needs a Rust
+toolchain (1.88 or later; `rustup` installs one). Each tag's GitHub release carries a wheel for Linux (glibc and musl,
+x86_64 and aarch64), macOS (arm64 and x86_64) and Windows (x86_64), which installs with no toolchain.
 
 ## Versions
 

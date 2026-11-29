@@ -277,7 +277,11 @@ class Parser(typing.Protocol):
       could never read (``Fixed``'s spans); *columns* are the struct's but a ``Numbered`` field's and those a part's
       name states, *table* the reader's table finder;
     * ``every``, ``stated`` and ``each(data)``: a format that reads a file part by part (``Sheet(every=True)``), as a
-      source does, ``each`` yielding each part's match and the format that reads that part alone.
+      source does, ``each`` yielding each part's match and the format that reads that part alone;
+    * ``typed(grid, dtypes, null_values)``, a ``Sheet``'s alone (a subclass's too): where the reader reads a header in
+      row 1 and its rows, each field plain, it reads the table this returns of the *grid* the format read, each column
+      already of its label's dtype in *dtypes*, *null_values* the reader's words for no value; ``None`` leaves the grid
+      to the finder and the engine.
     """
 
     def grid(self, stream: Stream, read: ReadContext) -> Grid:

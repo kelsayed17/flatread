@@ -40,6 +40,7 @@ from flatread._columns import (
     _refused,
     _scalar_type,
     _second,
+    _stored_moments,
     _temporal,
     _typed,
 )
@@ -413,14 +414,7 @@ class Engine[RowT: msgspec.Struct]:
         dtype = _temporal(column.scalar, written)
         spelled = text.zip_with(~stored, _nulls(text))
         parsed = _moment(spelled.alias(_shown(column.label)), dtype, written, numbers)
-        native = (
-            moments.dt.date()
-            if column.scalar is dt.date
-            else moments.dt.time()
-            if column.scalar is dt.time
-            else moments
-        )
-        return parsed.zip_with(~stored, native.cast(dtype)).alias(column.field)
+        return parsed.zip_with(~stored, _stored_moments(moments, dtype)).alias(column.field)
 
     def _number(
         self, column: Column, text: pl.Series, kinds: pl.Series, floats: pl.Series, numbers: pl.Series

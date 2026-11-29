@@ -5,6 +5,19 @@ from typing import Any
 # cell, "misquoted", or "unclosed" by its closing separator.
 class SplitError(ValueError): ...
 
+# A sheet's cell no reading takes, or a span past the bounds a sheet is read to: args are the message, and the cell's
+# row (from 1), or None.
+class SheetError(ValueError): ...
+
+# A workbook open in calamine (rust/sheet.rs), read a sheet at a time: an .xlsx, or an .xls (BIFF5 or BIFF8).
+class Workbook:
+    def __init__(self, body: bytes) -> None: ...
+    @property
+    def sheet_names(self) -> list[str]: ...
+    def read(
+        self, name: str, nulls: list[str], cells: int, columns: int
+    ) -> tuple[Stream, Stream, Stream, Stream, int]: ...
+
 # Arrow record batches of one schema, read once through the PyCapsule interface (pl.DataFrame(stream)).
 class Stream:
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> Any: ...  # noqa: ANN401 (a capsule)

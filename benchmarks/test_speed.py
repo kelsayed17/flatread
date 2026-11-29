@@ -85,6 +85,23 @@ _SHEET_TOKENS = workbook({
 })  # fmt: skip
 
 
+class DatedRate(msgspec.Struct, frozen=True):
+    day: Annotated[dt.date, Label("Day")]
+    name: Annotated[str, Label("Name")]
+    rate: Annotated[float | None, Label("Rate")]
+    count: Annotated[int, Label("Count")]
+
+
+DATED_RATES = fr.Reader(DatedRate, fr.Sheet(sheet="S"))
+
+_SHEET_DATES = workbook({
+    "S": [
+        ["Day", "Name", "Rate", "Count"],
+        *([dt.date(2000, 1, 1) + dt.timedelta(days=i), f"n{i}", i / 7, i] for i in range(10_000)),
+    ]
+})  # fmt: skip
+
+
 class Station(msgspec.Struct, frozen=True):
     station: Annotated[str, Span(0, 11)]
     year: Annotated[int, Span(11, 15)]
@@ -232,6 +249,7 @@ CASES: dict[str, tuple[Callable[[bytes], object], bytes]] = {
     "csv_long": (TENORS.frame, _WIDE),
     "sheet": (RATES.frame, _SHEET),
     "sheet_tokens": (RATES_WITH_TOKENS.frame, _SHEET_TOKENS),
+    "sheet_dates": (DATED_RATES.frame, _SHEET_DATES),
     "fixed_width": (STATIONS.frame, _FIXED),
     "csv_rows": (HPI.rows, _CSV),
     "zip_csv": (ZIPPED_HPI.frame, _ZIPPED),

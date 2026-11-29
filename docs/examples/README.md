@@ -244,7 +244,7 @@ Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). `t
 
 [`biff_sheet.txt`](biff_sheet.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes (sheet `Sheet 1`). Read by `Reader(Row, fr.Sheet(sheet="Sheet 1"), shape=fr.Long(keys=...), null_values=["#N/A"])` ([`Sheet`](../../src/flatread/_stages.py)).
 
-A BIFF3 workbook, which calamine cannot open: `Sheet` knows it by the record it opens with and reads it through xlrd, so no option asks for it. Each cell is of the kind xlrd reads, a number to every digit, an error cell its code as text (`#N/A`), here one of the reader's words for no value.
+A BIFF3 workbook, which calamine cannot open: `Sheet` knows it by the record it opens with and reads it through xlrd, the `excel` extra, so no option asks for it. Each cell is of the kind xlrd reads, a number to every digit; an error cell (`#N/A`) is refused, as an `.xlsx`'s is, unless one of the reader's words for no value is its text, as `#N/A` is here.
 
 ```
 # sheet: Sheet 1

@@ -10,7 +10,7 @@ from collections.abc import Set as AbstractSet
 import msgspec
 import polars as pl
 
-from flatread._columns import Column, _panicked
+from flatread._columns import _panicked
 from flatread._engine import Engine
 from flatread._model import (
     Cleaner,
@@ -25,6 +25,10 @@ from flatread._model import (
     _check_stage,
 )
 from flatread.errors import EmptyBodyError, LayoutError, ReadError
+
+if typing.TYPE_CHECKING:
+    from flatread._model import Cells
+    from flatread._stages import Sheet
 
 __all__ = ["Reader", "frame_and_context"]
 
@@ -120,14 +124,16 @@ class Reader[RowT: msgspec.Struct]:
         _check_given(self._table, self._engine, cleaners)
         _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
-        # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
-        # refused. Its every field is a plain one, as a column's kind then says all its cells are: a text column of a
-        # date's, a flag's or a Joined field's is the grid's to read, as is a Cell's, which no column holds. A CSV's
-        # grid is native and as fast (Csv.grid). A part's name states its own fields, which its sheet's header lacks,
-        # and a numbered field is no column of it.
+        # each column of its grid that holds its field's kind alone is its values, and the finder and the engine read
+        # the grid only where a column holds another. A column's kind then says what each of its cells is, but for a
+        # flag's (its words are text) and a Joined field's: their text columns are the grid's to read, as is a Cell's,
+        # which no column holds, and a carried field's, whose empty cells are the ones above. A CSV's grid is typed as
+        # fast (Csv.grid). A part's name states its own fields, which its sheet's header lacks, and a numbered field is
+        # no column of it.
         direct = (
             isinstance(format, Sheet)
-            and all(_plain(column) for column in self._engine.held)
+            and all(column.flag is None for column in self._engine.held)
+            and not self._engine.carried
             and isinstance(self._table, Header)
             and self._table.header is None
             and self._table.header_row == 1  # the one load reads the sheet's first row as its header
@@ -139,7 +145,7 @@ class Reader[RowT: msgspec.Struct]:
         )
         self._typed = (
             {
-                column.label: _PARSED.get(column.scalar, pl.String)
+                column.label: self._engine.dtypes[column.field]
                 for column in self._engine.held
                 if column.field not in by_name
             }
@@ -246,27 +252,15 @@ class Reader[RowT: msgspec.Struct]:
     ) -> tuple[pl.DataFrame, int]:
         """Return the typed frame, and the count of rows of the table the finder found, before any shape."""
         with opened as stream:
-            if self._typed is None:
-                grid = format.grid(stream, read)
-            else:
-                data = stream.read()
-                if (typed := self._direct(data, read, format)) is not None:
-                    return typed, typed.height  # a header and its rows, unshaped
-                grid = format.grid(io.BytesIO(data), read)
+            grid = format.grid(stream, read)
+        if self._typed is not None:  # a sheet's header and its rows, each column of its field's kind: its values
+            sheet, cells = typing.cast("Sheet", format), typing.cast("Cells", grid)  # set for a Sheet alone
+            if (table := sheet.typed(cells, self._typed, self._null_values)) is not None:
+                with contextlib.suppress(ReadError):  # the grid's reading raises it, naming the cell by its line
+                    return self._engine.frame(table, read), table.cells.height  # a header and its rows, unshaped
         found = self._table.find(grid, read)
         table = found if self._shape is None else self._shape.shape(found, self._engine.held, read)
         return self._engine.frame(table, read, self._cells, found.numbers), found.cells.height
-
-    def _direct(self, data: bytes, read: ReadContext, format: Parser) -> pl.DataFrame | None:  # noqa: A002
-        """Return *data* read by *format*'s typed read, where it reads it and the engine takes its table."""
-        assert self._typed is not None  # noqa: S101 (a reader that reads directly)
-        table = format.typed(data, self._typed, self._null_values)  # ty: ignore[unresolved-attribute] (a Sheet)
-        if table is None:
-            return None
-        try:
-            return self._engine.frame(table, read)
-        except ReadError:  # the grid's reading raises it, naming the cell by its line
-            return None
 
     @contextlib.contextmanager
     def _opened(self, body: bytes, read: ReadContext) -> Generator[Stream]:
@@ -502,12 +496,3 @@ def _check_empty(found: int, *, empty: bool) -> None:
     if not empty and not found:
         msg = "the body is a header and no rows"
         raise EmptyBodyError(msg)
-
-
-#: The dtype a sheet's typed read reads a plain field of each scalar as; a text's is text.
-_PARSED: dict[object, type[pl.DataType]] = {int: pl.Int64, float: pl.Float64, bool: pl.Boolean}
-
-
-def _plain(column: Column) -> bool:
-    """Return whether *column* is a plain one: text, a number or a boolean, read with no format and no flag."""
-    return column.written is None and column.flag is None and column.scalar in (str, int, float, bool)

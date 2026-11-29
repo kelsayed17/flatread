@@ -256,6 +256,37 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   source=Zip(...))` decodes the member), and a format that decodes its own bytes refuses a `Transcoded` anywhere in
   its source chain, not only as its source.
 
+**A sheet is read in one parse, by flatread's native core.** calamine, in Rust (`rust/sheet.rs`), reads each cell's
+kind, text and value at once, where fastexcel loaded a sheet three times for its grid (its text, floats and booleans),
+four with a column of dates, and once more first for a typed read of a header and its rows. On a 50,000-row sheet the
+grid reads in 44 ms where it took 82, 56 ms where it took 151 with a date column, and a header and its rows with a date
+column read in 59 ms where they took 158, an empty cell among them or not. A `Sheet` reads an `.xlsx` and an `.xls` with
+no extra installed: the `excel` extra is xlrd alone, imported only to read a BIFF3 or BIFF4 workbook, and fastexcel and
+`polars[calamine]` are gone. `Sheet.typed` reads the grid a reader read (`Sheet.typed(grid, dtypes, null_values)`), not
+the body. A sheet reads as it did, but for these:
+
+- **An error cell** (`#DIV/0!`, `#N/A`) is refused, naming its cell, its error and its row (`ReadError.row`), unless
+  one of the reader's `null_values` is its text, which reads it as none, wherever the sheet holds it. It read as an
+  empty cell: a `float | None` field's `None`, without a word. A BIFF3 or BIFF4 workbook's is refused alike, by the
+  same message, where it read as its error's text (`#N/A`).
+- **A number cell's text** (an `AsWritten` field's) is its shortest round-trip text, `123456789.12345679`, where
+  fastexcel's text of nine decimals was kept when it read back exactly, though longer (`123456789.123456791`).
+- **A date or time cell under a zoned field** (`Format(..., time_zone="America/New_York")`) is its wall time in that
+  zone, as a text cell's is: noon reads as noon in New York, where it read as noon UTC, 07:00 there. A wall time a clock
+  change skips or repeats raises `ReadError`, as a text cell's does.
+- **A date cell of no date** (a year past 9999 or before the year 1, a serial of NaN) is refused, naming its cell, as
+  xlrd's reading of a BIFF3 or BIFF4 one is, wherever the sheet holds it: one past 9999 read as its text
+  (`+10113-09-19 00:00:00`), and one far out of range made calamine panic.
+- **A cell written empty** (`<c r="AA2"/>`) is no cell of a sheet's span: the span bound is the cells', so a sheet is no
+  longer refused for an empty cell far past its others.
+- **An `.xls` is bounded by the records calamine reads.** Each sheet is read for its bound from the place its
+  BOUNDSHEET record gives, where the records were read in turn, which missed a sheet placed inside another record, and
+  a MULRK's run and a formula's STRING are placed as calamine places them. A DIMENSIONS record declaring past 2^23
+  cells or 16,384 columns, which calamine reserves room for before it reads a cell, is refused, as are sheets spanning
+  past 2^23 cells in all (calamine builds every one as it opens the workbook), sheets whose records overlap, and a
+  compound document whose header has calamine reserve room for more FAT or DIFAT ids than it could hold. Each let a
+  small crafted file make calamine reserve or build gigabytes.
+
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
 from `pyproject.toml`'s version, releases nothing.
@@ -347,8 +378,8 @@ format both read in parts.
 `flatread.next`'s `Sheet` reads a BIFF3 or BIFF4 workbook (Excel 3 and 4), which calamine cannot open, through xlrd,
 as 7.x's `BiffSheet` does: it is known by the record it opens with, so no option asks for it, and a zip of workbooks of
 both kinds reads each by its own library. Each cell is of the kind xlrd reads (a number, a date, a boolean, text; an
-error cell is its code as text, `#N/A`), its text as fastexcel would write it, under every table finder: `Cut` is
-7.x's `BiffSheet`'s cut. xlrd stays in the `excel` extra.
+error cell is refused, as an `.xlsx`'s is, above), its text as fastexcel would write it, under every table finder:
+`Cut` is 7.x's `BiffSheet`'s cut. xlrd stays in the `excel` extra.
 
 `flatread.next`'s `Sheet` says what an empty row inside its table is with `blank_rows`, as 7.x's `_blank_rows` does:
 `"refuse"` (the default, as before) raises; `"drop"` reads it as no row; `"keep"`, a row of no values. It holds under

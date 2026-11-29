@@ -4,6 +4,7 @@ import importlib
 import inspect
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -25,7 +26,7 @@ def test_a_module_naming_markers_alone_imports_no_polars_and_a_stage_s_first_use
 def test_flatread_extend_loads_no_parser_and_its_html_helpers_load_on_their_first_use() -> None:
     code = (
         "import sys, flatread as fr, flatread.extend as fx\n"
-        "parsers = {'lxml', 'scrapling', 'pdfminer', 'fastexcel', 'xlrd'}\n"
+        "parsers = {'lxml', 'scrapling', 'pdfminer', 'xlrd'}\n"
         "[getattr(fr, name) for name in fr.__all__], fx.Root, fx.Element\n"
         "assert not parsers & {name.partition('.')[0] for name in sys.modules}, 'extend loaded a parser'\n"
         "fx.cell_text\n"
@@ -66,3 +67,25 @@ def test_a_name_the_package_lacks_is_an_attribute_error_and_dir_lists_every_stag
     with pytest.raises(AttributeError, match=r"^module 'flatread' has no attribute 'Nope'$"):
         fr.Nope  # noqa: B018 (the attribute lookup is the test)
     assert set(fr.__all__) <= set(dir(fr))
+
+
+def test_a_sheet_of_an_xlsx_or_an_xls_reads_with_no_xlrd_and_a_biff3_one_loads_it() -> None:
+    """The native core reads an .xlsx and an .xls: the excel extra, xlrd, serves BIFF3 and BIFF4 alone."""
+    code = (
+        "import io, sys\n"
+        "from pathlib import Path\n"
+        "import flatread as fr\n"
+        "from flatread import extend as fx\n"
+        "for name in sys.argv[1:3]:\n"
+        "    body = Path(name).read_bytes()\n"
+        "    assert fr.Sheet(sheet=0).grid(io.BytesIO(body), fx.ReadContext(body=body)).height, name\n"
+        "assert 'xlrd' not in sys.modules, 'a workbook of no BIFF3 or BIFF4 loaded xlrd'\n"
+        "body = Path(sys.argv[3]).read_bytes()\n"  # its gaps #N/A error cells
+        "read = fx.ReadContext(body=body, null_values=frozenset({'#N/A'}))\n"
+        "assert fr.Sheet(sheet=0).grid(io.BytesIO(body), read).height\n"
+        "assert 'xlrd' in sys.modules\n"
+    )
+    fixtures = Path(__file__).parent / "fixtures"
+    names = ["eia_wpsr_errata.xlsx", "eia_ngsstats.xls", "philadelphia_fed_spf_error_statistics_cpi.xls"]
+    paths = [str(fixtures / name) for name in names]
+    subprocess.run([sys.executable, "-c", code, *paths], check=True)  # noqa: S603 (this interpreter, on this file's code)

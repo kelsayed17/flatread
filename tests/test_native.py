@@ -17,9 +17,14 @@ dense in spaces and in characters of one to four bytes, cut at generated spans, 
 ``read_moments`` against ``flatread._columns._polars_moments``, how ``_moment`` read dates and times in polars before
 it: generated formats of every directive the core reads (and periods, alternatives, a period's end), cells written in
 them beside cells near them, blank ones and words for no value, each value and each refusal alike.
+
+``Workbook`` against what a sheet holds: each cell's kind, text and value in one read, and the cells it refuses. Its
+oracle, the grid fastexcel's loads made before it, is the sheet tests' (``tests/test_hardening_sheets.py``): their
+outcomes are that grid's.
 """
 
 import csv
+import datetime as dt
 import math
 import re
 import typing
@@ -33,9 +38,8 @@ from hypothesis import strategies as st
 import flatread as fr
 from flatread import _columns, _native
 from flatread.fields import Format
-
-if typing.TYPE_CHECKING:
-    import datetime as dt
+from tests.support.workbooks import FIRST_SHEET, swapped
+from tests.support.xlsx import workbook
 
 _LONE_CR = re.compile(r"\r(?!\n)")
 
@@ -544,3 +548,64 @@ def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
     assert not _columns._reads_natively(Format("%j/%Y"), pl.Date())
     assert not _columns._reads_natively(Format("%H:%M:%S.%f"), pl.Time())  # Python's %f, which polars reads as %6f
     assert _columns._reads_natively(Format("%m/%d/%Y", alternatives=("%Y-%m",)), pl.Date())
+
+
+# --- Workbook: a sheet's every cell, its kind, text and value, in one read ---
+
+
+def _read(body: bytes, nulls: list[str] | None = None) -> tuple[list[pl.DataFrame], int]:
+    *frames, first = _native.Workbook(body).read("S", nulls or [], 1 << 23, 16_384)
+    return [pl.DataFrame(frame) for frame in frames], first
+
+
+def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
+    """From row 1 and the first column holding a cell (``B``), a cell of spaces holding nothing, as an empty one."""
+    body = workbook(
+        {"S": [[None, "Name", "N"], [None, "a", 1.5], [None, True, dt.datetime(2026, 1, 2, 3, 4, 5)], [None, "  ", 7]]}
+    )
+    assert _native.Workbook(body).sheet_names == ["S"]
+    (text, kinds, floats, moments), first = _read(body)
+    assert first == 1
+    assert text.rows() == [("Name", "N"), ("a", "1.5"), ("true", "2026-01-02 03:04:05"), (None, "7")]
+    assert kinds.rows() == [("text", "text"), ("text", "number"), ("bool", "moment"), (None, "number")]
+    assert floats["1"].to_list() == [None, 1.5, None, 7.0]
+    assert moments["1"].to_list() == [None, None, dt.datetime(2026, 1, 2, 3, 4, 5), None]
+
+
+@pytest.mark.parametrize(
+    ("number", "text"),
+    [
+        (0.1234567891234, "0.1234567891234"),
+        (123456789.12345679, "123456789.12345679"),
+        (-2.5, "-2.5"),
+        (1.5e-7, "0.00000015"),
+        (1.234567e-6, "1.234567e-6"),
+        (5e-324, "5e-324"),
+        (2.0, "2"),
+        (-0.0, "-0"),
+        (1e23, "99999999999999991611392"),
+    ],
+)
+def test_a_number_cells_text_is_its_shortest_round_trip(number: float, text: str) -> None:
+    """Every digit, the shortest text that reads back as its double.
+
+    In plain notation, but past nine decimals of a number under 1e-5.
+    """
+    (texts, *_), _ = _read(workbook({"S": [["n"], [number]]}))
+    assert texts["0"][1] == text
+    assert float(text) == number
+
+
+def test_a_workbooks_refusals_name_the_cell_and_carry_its_row() -> None:
+    erred = swapped(workbook({"S": [["n"], [1.5], [2.5]]}), FIRST_SHEET, b"<v>2.5</v>", b"<v>#N/A</v>")
+    erred = swapped(erred, FIRST_SHEET, b'<c r="A3">', b'<c r="A3" t="e">')
+    with pytest.raises(_native.SheetError) as caught:
+        _read(erred)
+    message, row = caught.value.args
+    assert (message.startswith("the cell A3 holds the error #N/A, which is no value"), row) == (True, 3)
+    (text, kinds, *_), _ = _read(erred, ["#N/A"])
+    assert (text["0"].to_list(), kinds["0"].to_list()) == (["n", "1.5", None], ["text", "number", None])
+    day_60 = swapped(workbook({"S": [["d"], [dt.date(2026, 1, 2)]]}), FIRST_SHEET, b"<v>46024</v>", b"<v>60</v>")
+    with pytest.raises(_native.SheetError) as caught:
+        _read(day_60)
+    assert caught.value.args == ("the cell A2 is Excel's day 60, 1900-02-29, which no calendar has", 2)
