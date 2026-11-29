@@ -120,7 +120,7 @@ _SDMX = fr.Sdmx(
 
 def _observations(source: fx.Source | None = None) -> fr.Reader[_Obs]:
     """Return a reader of the D data set's observations: the bare body's, or the message *source* opens."""
-    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
+    shape = fr.Observations(statuses=("A", "M"), absent=("",))
     return fr.Reader(_Obs, _SDMX, shape=shape, source=source)
 
 
@@ -1250,7 +1250,7 @@ def _exactly(message: str) -> str:
             "the Long's beside is 'day', not a collection of str",
         ),
         (
-            lambda: fr.Reader(_Obs, _SDMX, shape=fr.Observations(statuses="AM", absent=("",), date_format="%Y-%m")),
+            lambda: fr.Reader(_Obs, _SDMX, shape=fr.Observations(statuses="AM", absent=("",))),
             "the Observations' statuses is 'AM', not a collection of str",
         ),
         (
@@ -1573,7 +1573,7 @@ def test_as_written_reads_a_number_field_s_cells_as_written_too() -> None:
         (fr.Titled, [re.compile("Daily")]),
         (lambda given: fr.Report(line=re.compile("x"), header_lines=given, framing=given), [re.compile("y")]),
         (lambda given: fr.Long(keys=re.compile("[A-Z]"), beside=given), ["day"]),
-        (lambda given: fr.Observations(statuses=given, absent=given, date_format="%Y"), ["A"]),
+        (lambda given: fr.Observations(statuses=given, absent=given), ["A"]),
         (fr.Transcoded, ["cp1252"]),
         (lambda given: fr.Headerless(fields=given), ["name"]),
         (lambda given: fr.Beside(at=given), [0]),

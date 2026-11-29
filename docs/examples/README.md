@@ -1477,9 +1477,9 @@ The data in this table are collected primarily from U.S.-based custodians and br
 
 ### `Observations`
 
-[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip("G20_data.xml"), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"], date_format="%Y-%m-%d"))` ([`Observations`](../../src/flatread/_stages.py)).
+[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip("G20_data.xml"), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"]))` ([`Observations`](../../src/flatread/_stages.py)).
 
-The zip's `G20_data.xml` cut to one TERMS series: five `frb:Obs`, three `ND` with the `-9999` sentinel, closing tags kept. `Sdmx` reads a row per observation, its series' key first, and `Observations` checks each: a number under the normal status `A`, one of `absent` under another, read as no value, and a period written `date_format` exactly.
+The zip's `G20_data.xml` cut to one TERMS series: five `frb:Obs`, three `ND` with the `-9999` sentinel, closing tags kept. `Sdmx` reads a row per observation, its series' key first, and `Observations` checks each: a number under the normal status `A`, one of `absent` under another, read as no value. The period is its field's to read, a date by its `Format` (`%q` writes a quarter's number).
 
 Its twin: [`Sdmx(rows="series")`](#sdmxrowsseries) reads a row per series.
 

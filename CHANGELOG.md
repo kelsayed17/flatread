@@ -163,6 +163,10 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   rows" is true wherever it is raised. A header and no rows under `Long` is refused unless the reader takes a table
   of none, as `needs_rows=True` refused it; a wide table of rows whose every value `Long(empty_cells="drop")` drops is
   an answer of no rows, where a reader that takes none refused it as a header and no rows.
+- **`Observations(date_format=...)` is gone**: the period field's own type and `Format` read the period, as any
+  field's do, `%q` included, where `date_format` restated the field's `Format` and read no quarter. A period its
+  field refuses raises the engine's error, naming its cell and row; a status, a number or a no-value marker
+  `Observations` refuses still names the observation.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
@@ -357,7 +361,7 @@ table of fewer plain columns than the machine has threads has them typed in piec
 so a long table's few tall columns take every core, as a wide table's many do a column a thread. `Long` gathers each long column from the wide table, where it unpivoted
 the table and then put its rows in record order. `Fixed` cuts its lines at their spans in the native core
 (`tests/test_native.py` holds it to the polars expressions it replaces). `Sdmx` counts a series' observations in
-libxml2, and `Observations` checks its four rules in one pass. A long table whose header writes `_row` or `_key`,
+libxml2, and `Observations` checks its rules in one pass. A long table whose header writes `_row` or `_key`,
 the names its own columns took, or a key heading polars reads as a pattern (`*`, `^a$`), reads as any other, where
 polars raised its own error or, read key by key, dropped that key's rows.
 

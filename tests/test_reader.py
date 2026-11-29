@@ -490,7 +490,7 @@ _SDMX_FORMAT = fr.Sdmx(
     annotations="x:Annotations",
     namespaces={"x": "urn:x"},
 )
-_OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
+_OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",))
 _SDMX = fr.Reader(_Observation, _SDMX_FORMAT, shape=_OBSERVATIONS)
 
 
@@ -554,7 +554,7 @@ def test_a_reader_s_words_for_no_value_may_repeat_one_or_name_the_empty_cell(
     ("body", "words"),
     [
         (_message(_obs(status=b"X")), "status"),
-        (_message(_obs(period=b"2026-1")), "a day written"),
+        (_message(_obs(period=b"2026-1")), r"^the 'time_period' cell '2026-1' is not a date written %Y-%m: row 1$"),
         (_message(_obs(value=b"1e5")), "not a number"),
         (_message(_obs(value=b"1", status=b"M")), "no-value marker"),
         (_message(_obs(), name=b'NAME="S1"'), "carries no SERIES_NAME"),
@@ -576,14 +576,13 @@ class _Observed(msgspec.Struct, frozen=True, gc=False):
     ("row", "message", "label"),
     [
         (b"2026-01-03,NaN,X", "has no status of its code list", "obs_status"),
-        (b"2026-1-3,NaN,M", "is not a day written %Y-%m-%d", "time_period"),
         (b"2026-01-03,1e5,A", "is not a number", "obs_value"),
         (b"2026-01-03,1,M", "is not the format's no-value marker", "obs_value"),
     ],
-    ids=["status", "period", "number", "marker"],
+    ids=["status", "number", "marker"],
 )
 def test_an_observation_out_of_its_form_names_its_body_row_and_column(row: bytes, message: str, label: str) -> None:
-    observations = fr.Observations(statuses=["A", "M"], absent=["NaN"], date_format="%Y-%m-%d")
+    observations = fr.Observations(statuses=["A", "M"], absent=["NaN"])
     reader = fr.Reader(_Observed, fr.Csv(), shape=observations)
     body = b"time_period,obs_value,obs_status\n2026-01-02,1.5,A\n" + row + b"\n"
     with pytest.raises(ReadError) as caught:
@@ -1001,16 +1000,23 @@ def test_an_sdmx_message_out_of_its_layout_raises(body: bytes, error: type[ReadE
         _SDMX.frame(body)
 
 
-def test_an_observation_s_status_is_refused_before_a_format_polars_cannot_check() -> None:
-    # The four rules are checked in one pass; a format polars cannot read (one with no directive of its) is checked in
-    # turn, so the rule before it still names the observation first.
-    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m-%Q")
-    with pytest.raises(ReadError, match="has no status of its code list"):
-        fr.Reader(_Observation, _SDMX_FORMAT, shape=shape).frame(_message(_obs(status=b"Z")))
+def test_an_observation_s_period_is_its_field_s_to_read_a_quarter_too() -> None:
+    class Quarterly(msgspec.Struct, frozen=True):
+        series_name: str
+        time_period: Annotated[dt.date, Format("%YQ%q")]
+        obs_value: float | None
+        obs_status: str
+
+    reader = fr.Reader(Quarterly, _SDMX_FORMAT, shape=_OBSERVATIONS)
+    assert reader.rows(_message(_obs(period=b"2026Q2"))) == [Quarterly("S1", dt.date(2026, 4, 1), 1.5, "A")]
+    with pytest.raises(ReadError, match=r"^the 'time_period' cell '2026Q5' is not a date written %YQ%q: row 1$"):
+        reader.rows(_message(_obs(period=b"2026Q5")))
+    with pytest.raises(ReadError, match=r"^the observation .* has no status of its code list: row 1$"):
+        reader.rows(_message(_obs(period=b"2026Q5", status=b"Z")))  # the observation's own rule, before its period
 
 
 def test_an_observation_s_number_is_a_pattern_polars_fullmatches() -> None:
-    shape = fr.Observations(statuses=("A",), absent=("",), date_format="%Y-%m", number=re.compile(r"[0-9]+"))
+    shape = fr.Observations(statuses=("A",), absent=("",), number=re.compile(r"[0-9]+"))
     reader = fr.Reader(_Observation, _SDMX_FORMAT, shape=shape)
     assert reader.rows(_message(_obs(value=b"15"))) == [_Observation("S1", dt.date(2026, 1, 1), 15.0, "A")]
     with pytest.raises(ReadError, match=r"is not a number: row 1$"):
@@ -1028,7 +1034,7 @@ def test_an_observation_s_number_is_a_pattern_polars_fullmatches() -> None:
 )
 def test_an_observation_s_number_polars_cannot_read_is_refused_when_built(number: object, words: str) -> None:
     with pytest.raises(LayoutError, match=words):
-        fr.Observations(statuses=("A",), absent=("",), date_format="%Y-%m", number=typing.cast("typing.Any", number))
+        fr.Observations(statuses=("A",), absent=("",), number=typing.cast("typing.Any", number))
 
 
 def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_built() -> None:
@@ -5786,7 +5792,7 @@ class TestAnSdmxDataSetsSeries:
 
     def test_a_shape_of_observations_over_series_is_refused_when_built(self) -> None:
         series = dataclasses.replace(_SDMX_FORMAT, rows="series")
-        shape = fr.Observations(statuses=["A"], absent=[""], date_format="%Y-%m")
+        shape = fr.Observations(statuses=["A"], absent=[""])
         with pytest.raises(
             LayoutError, match=r"^Observations reads the columns \['time_period', 'obs_value', 'obs_status'\]"
         ):

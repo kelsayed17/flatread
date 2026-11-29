@@ -2505,17 +2505,16 @@ class Long:
 class Observations:
     """Observations whose value hangs on their status: a number under *normal*, one of *absent* (no value) otherwise.
 
-    The table's columns are named by *period*, *value* and *status*. A status not one of *statuses*, a period not a day
-    written *date_format* exactly, a value under *normal* not fullmatching *number*, or one under any other status not
-    one of *absent*, raises ``ReadError`` naming the observation, its row and its column. Each value under another
-    status becomes no value. polars' regex engine fullmatches *number*, so it is one that engine reads (no look-around),
-    its flags among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``, as :class:`Keyed`'s are; another raises
-    ``LayoutError`` when built.
+    The table's columns are named by *period*, *value* and *status*; the period is its field's to read, as any field's
+    is (a date by its ``Format``, ``%q`` a quarter's number). A status not one of *statuses*, a value under *normal* not
+    fullmatching *number*, or one under any other status not one of *absent*, raises ``ReadError`` naming the
+    observation, its row and its column. Each value under another status becomes no value. polars' regex engine
+    fullmatches *number*, so it is one that engine reads (no look-around), its flags among ``IGNORECASE``,
+    ``MULTILINE``, ``DOTALL`` and ``VERBOSE``, as :class:`Keyed`'s are; another raises ``LayoutError`` when built.
     """
 
     statuses: Collection[str]
     absent: Collection[str]
-    date_format: str
     normal: str = "A"
     number: re.Pattern[str] = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
     period: str = "time_period"
@@ -2536,34 +2535,19 @@ class Observations:
             raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* checked, each value under another status no value."""
+        """Return *table* checked, each value under another status no value: the period is its field's to read."""
         del columns
         cells = table.cells
         status, value = cs.by_name(self.status), cs.by_name(self.value)  # by name as written, not as patterns
         normal = status == self.normal
-        period = cs.by_name(self.period).str.to_date(self.date_format, strict=False)
+        number = _polars_regex(self.number, "number")
         checks = (
             (~status.is_in(list(self.statuses)), "has no status of its code list", self.status),
-            (
-                period.is_null() | (period.dt.strftime(self.date_format) != cs.by_name(self.period)),
-                f"is not a day written {self.date_format}",
-                self.period,
-            ),
-            (
-                normal & ~value.str.contains(f"^(?:{_polars_regex(self.number, 'number')})$"),
-                "is not a number",
-                self.value,
-            ),
+            (normal & ~value.str.contains(f"^(?:{number})$"), "is not a number", self.value),
             (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker", self.value),
         )
-        try:  # the four in one pass
-            wrong: list[pl.Series] | None = list(
-                cells.select(condition.alias(str(at)) for at, (condition, _, _) in enumerate(checks)).iter_columns()
-            )
-        except pl.exceptions.PolarsError:  # a pattern or format polars refuses: a check before it still raises first
-            wrong = None
-        for at, (condition, what, label) in enumerate(checks):
-            refused = cells.select(condition).to_series() if wrong is None else wrong[at]
+        wrong = cells.select(condition.alias(str(at)) for at, (condition, _, _) in enumerate(checks))  # in one pass
+        for (_, what, label), refused in zip(checks, wrong.iter_columns(), strict=True):
             if refused.any():
                 place = int(refused.arg_true()[0])
                 row = int(table.numbers[place])

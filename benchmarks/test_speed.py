@@ -134,7 +134,7 @@ OBSERVATIONS = fr.Reader(
         annotations=_SDMX_ELEMENTS["annotations"],
         namespaces={"x": "urn:x"},
     ),
-    shape=fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m"),
+    shape=fr.Observations(statuses=("A", "M"), absent=("",)),
 )
 
 
