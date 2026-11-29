@@ -125,7 +125,7 @@ def _found(mask: pl.Series, row_one: int | pl.Series = 1) -> tuple[int, int] | N
     """Return the place (from 0) where *mask* is first true and the number an error names its row by, or ``None``.
 
     *row_one* numbers the rows: the first row's number, the rest after it, or each row's own (a grid's, whose blank
-    rows are skipped), as :meth:`File._rows_of` gives them.
+    rows are skipped).
     """
     at = mask.arg_true()
     if not at.len():

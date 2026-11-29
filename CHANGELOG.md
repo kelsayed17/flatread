@@ -23,6 +23,8 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | a `_header = False` reader | `Headerless()`, and `Headerless(skip=n)` below rows it does not read |
 | `HeadersCsv`, `NamedCsv` | `Header(header=Headers(...))`, `Header(header=Named(...))` |
 | `File._blank_columns`, `File._unread` | `Headers(blank=...)`, `Headers(unread=...)` |
+| `core.File` | `Reader(row, format, ...)`, built from stages, where each reader subclassed `File`: what a format of its own read in `_read` is a stage of one's own, of a protocol in `flatread.extend` (a `Parser` reads a body into a grid) |
+| `core.Column` | `Column` (in `flatread.extend`), what a header rule, a shaper and a cleaner are handed, its `shape` gone with the `Shape` marker |
 | `PreambleCsv`, `PreambleSheet` | `Preamble()` |
 | `TitledCsv`, `TitledSheet` | `Titled([...])` |
 | `TrailerCsv` | `Trailer(pattern)`, over the finder of the table above its trailer (`table=Header()` by default) |
@@ -44,6 +46,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
 | `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
 | `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
+| `pages.Element` | `Element` (in `flatread.extend`), scrapling's `Selector`, which an `Html` or `HtmlRecords` subclass's methods take |
 | `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
 | `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as `HtmlFile._grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
 | `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as they did; `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` refused it |
@@ -52,6 +55,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); a document that is no table is lxml's to parse, by the parser it built (`etree.XMLParser(resolve_entities=False, no_network=True, recover=False)`) |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
 | `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
+| `pdf.PdfLine` | `PdfLine` (in `flatread.extend`), one line of a page's text layer, which a `Records` stage reads |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
 | `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |

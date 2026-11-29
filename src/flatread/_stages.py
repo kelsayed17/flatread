@@ -1852,7 +1852,7 @@ class Given:
     @property
     def stated(self) -> frozenset[str]:
         """The given fields, and those the table's own finder states."""
-        return self.table.stated | self.values.keys()
+        return self.table.stated | frozenset(self.values)
 
     @property
     def vouches(self) -> bool:

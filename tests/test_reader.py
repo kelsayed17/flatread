@@ -1162,7 +1162,7 @@ class _GivenAt(msgspec.Struct, frozen=True, gc=False):
 
 def test_a_headerless_sheet_s_columns_are_its_fields_no_stage_states() -> None:
     given = fr.Given({"at": None}, table=fr.Headerless())
-    assert given.stated == frozenset({"at"})
+    assert (type(given.stated), given.stated) == (frozenset, frozenset({"at"}))  # its annotation's kind, no set
     reader = fr.Reader(_GivenAt, fr.Sheet(), table=given)
     rows = [_GivenAt(None, "FL1", None), _GivenAt(None, "FL2", None)]
     assert reader.rows(workbook({"S": [["FL1"], ["FL2"]]})) == rows
@@ -3478,6 +3478,10 @@ class TestHtml:
         assert reader.rows(body) == [Dated(dt.date(2025, 4, 24), "Acme", 4.5)]
         with pytest.raises(ReadError, match=r"^row 1: its 'Rate' cell '4\.5' is no percent$"):
             reader.rows(body.replace(b"4.5%", b"4.5"))
+        stated = fx.HtmlRows([], [], []).stated  # by default none, read-only and shown as a dict
+        assert (repr(stated), dict(stated)) == ("{}", {})
+        with pytest.raises(TypeError):
+            typing.cast("dict[str, str]", stated)["day"] = "04/24/2025"
 
     def test_a_cell_read_as_no_text_names_no_label_when_it_has_none(self) -> None:
         class Bare(msgspec.Struct, frozen=True, gc=False):

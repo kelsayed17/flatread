@@ -11,7 +11,6 @@ by subclassing: :meth:`Html.tables`, :meth:`Html.rows` and either format's ``val
 import dataclasses
 import functools
 import re
-import types
 import typing
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -21,7 +20,7 @@ import polars as pl
 
 from flatread._columns import Column
 from flatread._headers import _label
-from flatread._model import Cells, ReadContext, Stream
+from flatread._model import Cells, ReadContext, Stream, _FrozenMapping
 from flatread._stages import _check_header, _unique, records_of
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import Link
@@ -44,7 +43,7 @@ class HtmlRows(typing.NamedTuple):
     header: list[str]
     rows: list[list[Element]]
     numbers: list[int]
-    stated: Mapping[str, str | None] = types.MappingProxyType({})
+    stated: Mapping[str, str | None] = _FrozenMapping({})
 
 
 @functools.cache
