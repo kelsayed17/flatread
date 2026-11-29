@@ -200,7 +200,8 @@ take every core, as a wide table's many did. `Long` gathers each long column fro
 the table and then put its rows in record order. `Fixed` cuts its lines at their spans in the native core
 (`tests/test_native.py` holds it to the polars expressions it replaces). `Sdmx` counts a series' observations in
 libxml2, and `Observations` checks its four rules in one pass. A long table whose header writes `_row` or `_key`,
-the names its own columns took, reads as any other, where polars raised its own `DuplicateError`.
+the names its own columns took, or a key heading polars reads as a pattern (`*`, `^a$`), reads as any other, where
+polars raised its own error or, read key by key, dropped that key's rows.
 
 A date or time cell is read in the native core too, in `flatread.next` and in 7.x alike, where the core reads its
 field's formats: `%Y`, `%y`, `%m`, `%d`, `%H`, `%M` and `%S` (the last five unpadded too, as `%-m` writes them), `%b`

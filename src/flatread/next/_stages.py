@@ -2286,7 +2286,6 @@ class Long:
         A value cell blank or one of *nulls*, the reader's words for no value, is empty.
         """
         by_label = {label: name for name, label in record} | dict(besides)
-        index = [by_label[column.label] for column in fields if column.label in by_label]
         lacked = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
         # Long row i is record row i // width's key i % width (key by key: key i // height's row i % height). Each
         # column gathers the wide one by it: no unpivot, nor a second pass to put its rows in record order, and no
@@ -2302,20 +2301,21 @@ class Long:
                 return None
             if keyed:
                 return stacked(frame, kind, text=text)
-            cells = frame.select(index).clear().with_columns(pl.lit(None, kind).alias(value.label))
-            out = [
-                pl.col(by_label[column.label]).alias(column.label)
-                if column.label in by_label
-                else pl.lit(None, kind).alias(column.label)
+            # No key, so no long row: the columns alone, of the record's kinds. Every column of the wide table is taken
+            # by its name as written (frame[name]), so a heading polars reads as a pattern (`*`, `^a$`) is a heading.
+            empty = [
+                (frame[by_label[column.label]].clear() if column.label in by_label else pl.Series(dtype=kind))
                 for column in fields
             ]
-            out.extend(pl.lit(None, pl.String if text else kind).alias(key.label) for key in keys)
-            return cells.select(*out, value.label)
+            empty.extend(pl.Series(dtype=pl.String if text else kind) for _ in keys)
+            empty.append(pl.Series(dtype=kind))
+            labels = [*(column.label for column in fields), *(key.label for key in keys), value.label]
+            return pl.select(pl.lit(series).alias(label) for series, label in zip(empty, labels, strict=True))
 
         def stacked(frame: pl.DataFrame, kind: pl.DataType | type[pl.DataType], *, text: bool) -> pl.DataFrame:
             # Key by key in one chunk (a gather from many costs some three times one from one), in the keyed columns'
             # supertype, as unpivot wrote them: a format's typed columns (a Derived one's) may be of several types.
-            stacked_values = [frame.select(pl.col(name).alias(value.label)) for name in keyed]
+            stacked_values = [frame[name].alias(value.label).to_frame() for name in keyed]
             values = pl.lit(pl.concat(stacked_values, how="vertical_relaxed", rechunk=True)[value.label])
             columns = []
             for column in fields:
