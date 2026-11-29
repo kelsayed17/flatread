@@ -11,7 +11,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema};
@@ -83,10 +83,15 @@ fn pieces(batches: &[RecordBatch]) -> Vec<RecordBatch> {
         .collect()
 }
 
+/// The threads the machine runs at once.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
 /// *work* done on each of `0..units`, in order: on a thread a core where the table holds *cells* enough, each thread
 /// taking the next unit left as it finishes one, so no thread waits on another's slow column.
 fn parallel<T: Send>(units: usize, cells: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(units);
+    let threads = cores().min(units);
     if threads < 2 || cells < PARALLEL {
         return (0..units).map(work).collect();
     }
@@ -150,13 +155,25 @@ fn type_plain(
         })
         .collect::<PyResult<Vec<_>>>()?;
     let count = rules.len();
-    let pieces = pieces(&batches);
+    // A table of fewer columns than threads (a long table's few tall ones) is cut in pieces of rows, so it takes every
+    // thread; a wider one keeps each thread busy a column whole, each column one chunk, as read.
+    let pieces = if count < cores() { pieces(&batches) } else { batches.clone() };
     let cells: usize = batches.iter().map(RecordBatch::num_rows).sum::<usize>() * count;
     // A unit is one column of one piece, the piece's columns in turn: none reads another's, and a table thousands of
-    // columns wide asks the OS for no more threads than a narrow one.
+    // columns wide asks the OS for no more threads than a narrow one. A column refused in one piece is typed no
+    // further: the engine reads it again, to name the cell.
+    let refused: Vec<AtomicBool> = (0..count).map(|_| AtomicBool::new(false)).collect();
     let typed = py.detach(|| {
         parallel(pieces.len() * count, cells, |unit| {
-            typing::type_column(pieces[unit / count].column(unit % count), &rules[unit % count])
+            let at = unit % count;
+            if refused[at].load(Ordering::Relaxed) {
+                return None;
+            }
+            let typed = typing::type_column(pieces[unit / count].column(at), &rules[at]);
+            if typed.is_none() {
+                refused[at].store(true, Ordering::Relaxed);
+            }
+            typed
         })
     });
     let mut columns: Vec<Vec<Option<ArrayRef>>> = vec![Vec::with_capacity(pieces.len()); count];
