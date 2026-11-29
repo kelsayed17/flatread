@@ -137,6 +137,11 @@ of these; a body read before to the right rows reads to the same rows:
 - **A label two fields share** (a header writing `%` twice) is shown as written in a date's or a flag's error, in
   `ReadError.label` and in the `Column` a cleaner is handed, where its later column's internal name (`%\x001`)
   leaked.
+- **A heading over a record column** (a link, a title) is no group of the keys right of it, under a `Long` of several
+  keys: a key column with no heading of its own, which `Cut(above=...)` stacks under the record's, is its label alone,
+  so a pattern of the key's group refuses it (`the header's columns ['a'] are not keys`), as 7.x's `GroupedSheet`
+  refused it, where the record's heading was read as the key's group. A `Long` of one key reads its whole header as
+  stacked, as before.
 - **A message counts one in the singular**: `row 2 has 1 field`, `not 1 member`, `the body has 1 row`.
 - **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses, names
   the trailer's or the title's row, where it named row 1. One no row states, a part's name's, is named by what states

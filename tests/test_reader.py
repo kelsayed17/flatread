@@ -2438,6 +2438,42 @@ class TestCut:
         with pytest.raises(UnknownLayoutError, match="heads two columns alike"):
             reader.rows(b",Rates,\nName,2024,2024\na,1,2\n")
 
+    def test_a_heading_over_a_record_column_is_no_group_of_the_keys_right_of_it(self) -> None:
+        # As 7.x's GroupedSheet read one: a heading over the record (a link, a title) heads no key, though it stacks
+        # over the columns right of it with no heading of their own; a key's own heading, or the next, does.
+        class Answer(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name")]
+            question: str
+            answer: str
+            share: float
+
+        reader = fr.Reader(
+            Answer,
+            fr.Csv(),
+            table=fr.Cut(header_row=2, above=1),
+            shape=fr.Long(keys=re.compile(r"(?P<question>[^\x1f]+)\x1f(?P<answer>[^\x1f]+)"), key_count=2),
+        )
+        assert reader.rows(b"a link,One,Two\nName,a,a\nx,1,2\n") == [
+            Answer("x", "One", "a", 1.0),
+            Answer("x", "Two", "a", 2.0),
+        ]
+        for body in (b"a link,,Two\nName,a,a\nx,1,2\n", b",,Two\nName,a,a\nx,1,2\n"):  # the record's heading, or none
+            with pytest.raises(UnknownLayoutError, match=r"^the header's columns \['a'\] are not keys, which match "):
+                reader.rows(body)
+
+        class Rate(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name")]
+            key: str
+            value: float
+
+        # A key of one pattern is its whole header as stacked, the record's heading over it too: no group is read.
+        long = fr.Long(keys=re.compile(r"Rates\x1f\d{4}"))
+        rates = fr.Reader(Rate, fr.Csv(), table=fr.Cut(header_row=2, above=1), shape=long)
+        assert rates.rows(b"Rates,,\nName,2024,2025\na,1,2\n") == [
+            Rate("a", "Rates\x1f2024", 1.0),
+            Rate("a", "Rates\x1f2025", 2.0),
+        ]
+
     def test_a_header_rule_reads_a_cut_header(self) -> None:
         cut = fr.Cut(header=fr.Headers(unread=["notes"]))
         assert fr.Reader(self.Count, fr.Csv(), table=cut).rows(b"Name,notes,N\na,x,1\n") == [self.Count("a", 1)]

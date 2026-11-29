@@ -2488,10 +2488,11 @@ class Long:
         rest = [at for at, name in enumerate(names) if name not in taken]
         spacers = [names[at] for at in rest if self.spacers and not tails[at]]
         keyed = [at for at in rest if names[at] not in spacers]
-        if stray_keys := [header[at] for at in keyed if not self.keys.fullmatch(header[at])]:
+        named = _ungrouped(header, tails, places) if self.key_count > 1 else header
+        if stray_keys := [named[at] for at in keyed if not self.keys.fullmatch(named[at])]:
             msg = f"the header's columns {stray_keys!r} are not keys, which match {self.keys.pattern!r}"
             raise UnknownLayoutError(msg)
-        headings = [header[at] for at in keyed]
+        headings = [named[at] for at in keyed]
         if not self.repeats and len(set(headings)) != len(headings):
             msg = f"the header names a key twice: {headings!r}"
             raise UnknownLayoutError(msg)
@@ -2632,6 +2633,27 @@ class Long:
         numbers = table.numbers.gather(rows) if keyed else table.numbers.clear()
         table = dataclasses.replace(table, written=frozenset(key.label for key in keys))
         return table.with_frames(frames, numbers)
+
+
+def _ungrouped(header: Sequence[str], tails: Sequence[str], records: Collection[int]) -> list[str]:
+    """Return *header*, a column a record column's heading heads by stacking alone read as its own label alone.
+
+    ``Cut(above=...)`` stacks a heading over the columns right of it with none of their own, so one over a record column
+    (a link, a title) heads the key columns after it that have no heading of their own: they have no group, as 7.x's
+    ``GroupedSheet`` read them, so a pattern of a key's group refuses each, where the record's heading was its group.
+    """
+    # shortcut: a key's own heading written as the record column's heading, right of it, reads as stacked over it, as
+    # the joined header keeps no mark of whose cell it is; Cut would have to mark a stacked cell to tell the two apart.
+    named, carried = list(header), None
+    for at, heading in enumerate(header):
+        heads = heading.rpartition(_UNIT)[0]
+        if at in records:
+            carried = heads
+        elif heads == carried:
+            named[at] = tails[at]
+        else:
+            carried = None
+    return named
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
