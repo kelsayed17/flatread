@@ -37,6 +37,7 @@ from flatread._columns import (
     _moment,
     _parts,
     _reads_natively,
+    _refused,
     _scalar_type,
     _second,
     _temporal,
@@ -218,8 +219,9 @@ class Engine[RowT: msgspec.Struct]:
                     value = self._typed(column, cell, cleaners, cell.numbers)
                 else:
                     text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                    row = read.stated_rows.get(column.field, 1)  # the row stating it, where one of the file's does
-                    value = self._from_text(column, self._blanked(column, text, cleaners), row)
+                    # The row stating it, where one of the file's does; else what states it (the given values).
+                    where = read.stated_rows.get(column.field, read.stated_by.get(column.field, "the stated values"))
+                    value = self._from_text(column, self._blanked(column, text, cleaners), where)
                 typed.append(value.new_from_index(0, table.cells.height))
         frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
@@ -349,10 +351,11 @@ class Engine[RowT: msgspec.Struct]:
         )
         return joined["value"].alias(values.name)
 
-    def _from_text(self, column: Column, text: pl.Series, numbers: int | pl.Series) -> pl.Series:
+    def _from_text(self, column: Column, text: pl.Series, numbers: int | pl.Series | str) -> pl.Series:
         """Return *column*'s values from its text cells: the rules every text format shares.
 
         In an exact format a number cell padded with whitespace is refused; in any, a float that underflows to 0.0.
+        *numbers* numbers the rows, or says what states a value no row does (:func:`~flatread._columns._refused`).
         """
         if column.written is None and column.scalar in _MOMENTS - {dt.date}:  # a sheet's moment field, as text here
             _refuse(text.is_not_null(), text, column, "date cell: its field names no Format for text", numbers)
@@ -361,7 +364,7 @@ class Engine[RowT: msgspec.Struct]:
         what = "whole number" if column.scalar is int else "number"
         if number and self._exact:
             _refuse(text.is_not_null() & (text != text.str.strip_chars()), text, column, what, numbers)
-        values = _typed(column._replace(label=_shown(column.label)), text, f"{_shown(column.label)!r} cell", numbers)
+        values = _typed(column._replace(label=_shown(column.label)), text, numbers)
         if number and column.scalar is float and pl.select(_any_underflowed(pl.lit(text), pl.lit(values))).item():
             under = (values == 0) & text.str.contains(_DIGIT)
             _refuse(under, text, column, "number a float holds: it underflows to 0.0", numbers)
@@ -742,12 +745,9 @@ def _any_underflowed(text: pl.Expr, value: pl.Expr) -> pl.Expr:
     return text.filter(value == 0).str.contains(_DIGIT).any()
 
 
-def _refuse(wrong: pl.Series, text: pl.Series, column: Column, what: str, numbers: int | pl.Series) -> None:
+def _refuse(wrong: pl.Series, text: pl.Series, column: Column, what: str, numbers: int | pl.Series | str) -> None:
     """Raise ``ReadError`` naming the first cell of *text* where *wrong* holds, which is not *what*."""
-    if (found := _found(wrong.fill_null(value=False), numbers)) is not None:
-        place, row = found
-        msg = f"the {_shown(column.label)!r} cell {text[place]!r} is not a {what}: row {row}"
-        raise ReadError(msg, row=row, label=_shown(column.label))
+    _refused(wrong.fill_null(value=False), text, _shown(column.label), f"a {what}", numbers)
 
 
 def _refuse_values(values: pl.Series, wrong: pl.Series, column: Column, what: str, numbers: pl.Series) -> None:

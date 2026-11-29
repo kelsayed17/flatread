@@ -134,6 +134,22 @@ def _found(mask: pl.Series, row_one: int | pl.Series = 1) -> tuple[int, int] | N
     return place, place + row_one if isinstance(row_one, int) else int(row_one[place])
 
 
+def _refused(wrong: pl.Series, cells: pl.Series, label: str, what: str, row_one: int | pl.Series | str = 1) -> None:
+    """Raise ``ReadError`` for the first of *cells* where *wrong* holds, which is not *what*, naming where it stands.
+
+    *row_one* numbers the rows, as :func:`_found` takes it; for a value no row of the file states, it is what states
+    it (``the given values``, ``the part's name``), which the error names it by, with no row. *label* is its column's.
+    """
+    if (found := _found(wrong, 1 if isinstance(row_one, str) else row_one)) is None:
+        return
+    place, row = found
+    if isinstance(row_one, str):
+        msg = f"the {label!r} value {cells[place]!r} of {row_one} is not {what}"
+        raise ReadError(msg, label=label)
+    msg = f"the {label!r} cell {cells[place]!r} is not {what}: row {row}"
+    raise ReadError(msg, row=row, label=label)
+
+
 #: The scalars a column reads: a field of any other type has no column.
 _SCALARS: Final = frozenset({str, int, float, bool, dt.date, dt.datetime, dt.time})
 
@@ -291,10 +307,11 @@ _THOUSANDS: Final = r"^[+-]?[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]+)?$"
 _BOOLEANS: Final = {"true": True, "false": False}
 
 
-def _typed(column: Column, text: pl.Series, what_cell: str, row_one: int | pl.Series = 1) -> pl.Series:
+def _typed(column: Column, text: pl.Series, row_one: int | pl.Series | str = 1) -> pl.Series:
     """Return *column*'s values from its cells' *text*, strictly, refusing one that is not its type, naming its row.
 
-    *row_one* numbers the rows, as :func:`_found` takes it. A date's or a flag's error names *column*'s label.
+    *row_one* numbers the rows, or says what states a value no row does, as :func:`_refused` takes it. Each error
+    names *column*'s label.
     """
     if column.written is not None:
         dtype = _temporal(column.scalar, column.written)
@@ -309,10 +326,7 @@ def _typed(column: Column, text: pl.Series, what_cell: str, row_one: int | pl.Se
     else:
         values = text.str.strip_chars().cast(_DTYPES[column.scalar], strict=False)
         what = "whole number" if column.scalar is int else "number"
-    if (found := _found(text.is_not_null() & values.is_null(), row_one)) is not None:
-        place, row = found
-        msg = f"the {what_cell} {text[place]!r} is not a {what}: row {row}"
-        raise ReadError(msg, row=row, label=column.label)
+    _refused(text.is_not_null() & values.is_null(), text, column.label, f"a {what}", row_one)
     return values.alias(column.field)
 
 
@@ -378,13 +392,10 @@ def _lines(body: bytes) -> pl.Series:
     return lines
 
 
-def _flagged(cells: pl.Series, flag: Flag, row_one: int | pl.Series = 1) -> pl.Series:
-    """Read *cells* as booleans by *flag*'s words, refusing a cell that is neither, its row numbered by *row_one*."""
+def _flagged(cells: pl.Series, flag: Flag, row_one: int | pl.Series | str = 1) -> pl.Series:
+    """Read *cells* as booleans by *flag*'s words, refusing a cell that is neither where *row_one* says it stands."""
     values = cells.replace_strict({flag.true: True, flag.false: False}, default=None, return_dtype=pl.Boolean)
-    if (found := _found(cells.is_not_null() & values.is_null(), row_one)) is not None:
-        place, row = found
-        msg = f"the {cells.name!r} cell {cells[place]!r} is not {flag.true!r} or {flag.false!r}: row {row}"
-        raise ReadError(msg, row=row, label=cells.name)
+    _refused(cells.is_not_null() & values.is_null(), cells, cells.name, f"{flag.true!r} or {flag.false!r}", row_one)
     return values
 
 
@@ -503,7 +514,7 @@ def _moment(
     cells: pl.Series,
     dtype: pl.Date | pl.Datetime | pl.Time,
     written: Format,
-    row_one: int | pl.Series = 1,
+    row_one: int | pl.Series | str = 1,
     *,
     nulls: Collection[str] | None = None,
 ) -> pl.Series:
@@ -515,7 +526,8 @@ def _moment(
     day writes a period, read as its first day by the pattern :func:`_period` gives it (``%YQ%q`` is ``2026Q1``,
     ``%Ym%-m`` ``2011m9``). A two-digit year, ``%y``, is read as ``strptime`` reads it (``69`` to ``99`` the 1900s,
     the rest the 2000s), a period's as a date's. A cell takes the first of the formats it is written in. A time in a
-    zone is read as an aware time in it, and written back in it. A row is numbered by *row_one* (:func:`_found`).
+    zone is read as an aware time in it, and written back in it. A refused cell stands where *row_one* says
+    (:func:`_refused`).
 
     *nulls*, where given, are a text table's words for no value, *cells* its cells as written: one blank, or one of
     them, holds none, as the engine blanks a date field's cells. The native core reads the formats it can
@@ -527,11 +539,8 @@ def _moment(
     if read is None:
         read = _polars_moments(cells if nulls is None else _blank(cells, nulls), dtype, written, periods)
     values, wrong = read
-    if (found := _found(wrong, row_one)) is not None:
-        place, row = found
-        what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
-        msg = f"the {cells.name!r} cell {cells[place]!r} is not a {what} written {' or '.join(formats)}: row {row}"
-        raise ReadError(msg, row=row, label=cells.name)
+    what = "date" if dtype == pl.Date else "time of day" if dtype == pl.Time else "time"
+    _refused(wrong, cells, cells.name, f"a {what} written {' or '.join(formats)}", row_one)
     return values.alias(cells.name)
 
 

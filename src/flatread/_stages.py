@@ -1849,6 +1849,7 @@ class Given:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
         read.stated.update(self.values)  # each a field of the row's: the reader refuses another when it is built
+        read.stated_by.update(dict.fromkeys(self.values, "the given values"))
         return self.table.find(grid, read)
 
 

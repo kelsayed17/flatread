@@ -127,6 +127,39 @@ def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
         )
 
 
+def test_a_stated_value_no_row_states_is_named_by_what_states_it() -> None:
+    class Stamping:  # a finder of one's own, which notes no row and nothing that states its value
+        stated: typing.ClassVar[frozenset[str]] = frozenset({"stamp"})
+        vouches: typing.ClassVar[bool] = False
+
+        def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+            read.stated["stamp"] = "20261340"
+            return fr.Header().find(grid, read)
+
+    named = re.compile(r"prices(?P<stamp>\d+)")
+    for reader, body, where in (
+        (fr.Reader(_Stamped, fr.Csv(), table=fr.Given({"stamp": "20261340"})), b"symbol\nACME\n", "the given values"),
+        (
+            fr.Reader(_Stamped, fr.Csv(), source=fr.Zip(named, every=True)),
+            _zipped({"prices20261340": b"symbol\nACME\n"}),
+            "the part's name",
+        ),
+        (
+            fr.Reader(_Stamped, fr.Sheet(sheet=named, every=True)),
+            workbook({"prices20261340": [["symbol"], ["ACME"]]}),
+            "the part's name",
+        ),
+        (fr.Reader(_Stamped, fr.Csv(), table=Stamping()), b"symbol\nACME\n", "the stated values"),
+    ):
+        with pytest.raises(ReadError) as caught:
+            reader.rows(body)
+        assert (str(caught.value), caught.value.row, caught.value.label) == (
+            f"the 'stamp' value '20261340' of {where} is not a date written %Y%m%d",
+            None,
+            "stamp",
+        )
+
+
 def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:
     reader = fr.Reader(
         _Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
@@ -5136,10 +5169,10 @@ class TestAZipOfParts:
         body = self._zip(**{"NASDAQsh20261301.txt": b"Name\na\n"})
         reader = fr.Reader(self.Daily, fr.Csv(separator="|"), source=fr.Zip(self._DAYS, every=True))
         with pytest.raises(
-            ReadError, match=r"^the 'day' cell '20261301' is not a date written %Y%m%d: row 1$"
+            ReadError, match=r"^the 'day' value '20261301' of the part's name is not a date written %Y%m%d$"
         ) as caught:
             reader.rows(body)
-        assert caught.value.member == "NASDAQsh20261301.txt"
+        assert (caught.value.row, caught.value.member) == (None, "NASDAQsh20261301.txt")
 
     @pytest.mark.parametrize(
         ("empty", "expected"),

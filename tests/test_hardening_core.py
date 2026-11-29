@@ -855,7 +855,7 @@ def test_a_given_value_is_typed_as_its_field_not_coerced() -> None:
         name: Annotated[str, Label("Name")]
 
     assert fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3"})).rows(b"Name\na\n") == [Coded(3, "a")]
-    with pytest.raises(ReadError, match=r"^the 'code' cell '3\.7' is not a whole number: row 1$"):
+    with pytest.raises(ReadError, match=r"^the 'code' value '3\.7' of the given values is not a whole number$"):
         fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3.7"})).rows(b"Name\na\n")
 
 
