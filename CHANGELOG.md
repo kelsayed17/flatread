@@ -241,6 +241,8 @@ of one's own imported from `flatread.core` and `flatread.pdf`. Nothing reads dif
   when the reader is built, and a `Given` value that is no text when it is built.
 - A trailer's or a title's count that is no number of rows (`1,000`, a group that takes no part) is a `ReadError`,
   where Python's `ValueError` or `TypeError` escaped.
+- A keyed report's row of no keys and no values is one row of empty cells, which its fields refuse as a `ReadError`,
+  where polars' `ShapeError` escaped.
 - An `.xlsx` date cell on Excel's day 60, 1900-02-29, which no calendar has, is refused wherever its sheet holds it, as
   a BIFF3 or BIFF4 one is; fastexcel reads it as 1900-02-28, and `next` did.
 - A fixed-width part of a zip read part by part (`Zip(every=True)`) reads the field its name states, which takes no

@@ -264,5 +264,7 @@ class Keyed:
         # Each row's number goes with it, the explode repeating it once per key (a row of no keys keeps one, null).
         # A column of a name no heading takes (a NUL opens it), so no label can be it.
         number = f"{_NUL}number"
-        long = found.with_columns(pl.Series(number, table.numbers)).explode(cs.by_name(*split))
+        # An empty run explodes to no row and a null to one, so a row of no keys and no values holds nulls alone.
+        emptied = [pl.when(cs.by_name(label).list.len() > 0).then(cs.by_name(label)) for label in split]
+        long = found.with_columns(*emptied, pl.Series(number, table.numbers)).explode(cs.by_name(*split))
         return Table(long.drop(number), long[number].alias("number"))
