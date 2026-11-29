@@ -11,6 +11,7 @@ import zipfile
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Collection, Generator, Iterator, Mapping, Sequence
 
 import polars as pl
+import polars.selectors as cs
 
 from flatread import _native
 from flatread.archives import _INFLATED_MAX, _UNZIP_ERRORS, _Inflating, _Streamed, _unzipped
@@ -1022,7 +1023,7 @@ class Sdmx:
             for cells, column in zip(held, columns, strict=True):
                 cells.append(next(described) if column.annotation is not None else series.get(self.names(column.label)))
         frame = pl.DataFrame(dict(zip(labels, held, strict=True)), schema=dict.fromkeys(labels, pl.String))
-        if len(twice := frame.filter(pl.col(labels[0]).is_duplicated())[labels[0]]):
+        if len(twice := frame.filter(cs.by_name(labels[0]).is_duplicated())[labels[0]]):
             msg = f"the {self.data_set} data set of {name} lists the series {twice[0]!r} twice"
             raise ReadError(msg)
         return records_of(frame)
@@ -2375,13 +2376,13 @@ class Observations:
         """Return *table* checked, each value under another status no value."""
         del columns
         cells = table.cells
-        status, value = pl.col(self.status), pl.col(self.value)
+        status, value = cs.by_name(self.status), cs.by_name(self.value)  # by name as written, not as patterns
         normal = status == self.normal
-        period = pl.col(self.period).str.to_date(self.date_format, strict=False)
+        period = cs.by_name(self.period).str.to_date(self.date_format, strict=False)
         checks = (
             (~status.is_in(list(self.statuses)), "has no status of its code list"),
             (
-                period.is_null() | (period.dt.strftime(self.date_format) != pl.col(self.period)),
+                period.is_null() | (period.dt.strftime(self.date_format) != cs.by_name(self.period)),
                 f"is not a day written {self.date_format}",
             ),
             (normal & ~value.str.contains(f"^(?:{self.number})$"), "is not a number"),

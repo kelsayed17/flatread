@@ -19,6 +19,7 @@ from collections.abc import Collection, Mapping, Sequence
 
 import msgspec
 import polars as pl
+import polars.selectors as cs
 
 from flatread import _native
 from flatread.core import (
@@ -271,7 +272,7 @@ class Engine[RowT: msgspec.Struct]:
             return {}
         # By place: Arrow's C schema names a column by a C string, which a repeated heading's NUL would end.
         stream, refused = _native.type_plain(
-            table.cells.select(pl.col(column.label).alias(str(at)) for at, column in enumerate(plain)),
+            table.cells.select(cs.by_name(column.label).alias(str(at)) for at, column in enumerate(plain)),
             [(column.field, _SCALARS[column.scalar], column.field in self.as_written) for column in plain],
             self._null_values,
             self._exact,

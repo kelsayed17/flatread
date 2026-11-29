@@ -13,8 +13,9 @@ import typing
 from collections.abc import Sequence
 
 import polars as pl
+import polars.selectors as cs
 
-from flatread.core import Column, _check_ending, _decoded, _lines
+from flatread.core import _NUL, Column, _check_ending, _decoded, _lines
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -242,23 +243,27 @@ class Keyed:
             raise LayoutError(msg)
         cells_found = _engine(self.cell, "cell")
         keys_found = cells_found if self.key_cell is None else _engine(self.key_cell, "key_cell")
+        # Each column by its label as written (cs.by_name): polars reads `*` and `^a$` as patterns.
+        key_cells, first_cells = cs.by_name(key.label), cs.by_name(first.label)
         found = table.cells.with_columns(
-            pl.col(key.label).str.extract_all(keys_found), pl.col(first.label).str.extract_all(cells_found)
+            key_cells.str.extract_all(keys_found), first_cells.str.extract_all(cells_found)
         )
         width = 1 + len(rest)
-        wanted = found.select(pl.col(key.label).list.len().fill_null(0) * width).to_series()
-        held = found.select(pl.col(first.label).list.len().fill_null(0)).to_series()
+        wanted = found.select(key_cells.list.len().fill_null(0) * width).to_series()
+        held = found.select(first_cells.list.len().fill_null(0)).to_series()
         if (wrong := (wanted != held).arg_true()).len():
             place = int(wrong[0])
             row = int(table.numbers[place])
             msg = f"row {row} holds {held[place]} values, not {wanted[place]}: {width} for each key above it"
             raise RaggedRowError(msg, row=row)
-        values = pl.col(first.label)
+        values = first_cells
         found = found.with_columns(
             *(values.list.gather_every(width, offset).alias(column.label) for offset, column in enumerate(rest, 1)),
             values.list.gather_every(width).alias(first.label),
         )
         split = [key.label, first.label, *(column.label for column in rest)]
         # Each row's number goes with it, the explode repeating it once per key (a row of no keys keeps one, null).
-        long = found.with_columns(pl.Series("_number", table.numbers)).explode(*split)
-        return Table(long.drop("_number"), long["_number"].alias("number"))
+        # A column of a name no heading takes (a NUL opens it), so no label can be it.
+        number = f"{_NUL}number"
+        long = found.with_columns(pl.Series(number, table.numbers)).explode(cs.by_name(*split))
+        return Table(long.drop(number), long[number].alias("number"))
