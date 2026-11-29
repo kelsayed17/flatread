@@ -1261,6 +1261,23 @@ def test_an_sdmx_message_reads_its_data_set_among_others() -> None:
     assert _SDMX.rows(body) == [_Observation("S1", dt.date(2026, 1, 1), 1.5, "A")]
 
 
+#: A message whose data sets write their ids as ``datasetID``, the second an ``id`` too, which is no id of its own.
+_BY_DATASET_ID = _sets(
+    _set(b"E", _SERIES).replace(b'id="E"', b'datasetID="E"')
+    + _set(b"D", _SERIES).replace(b'id="D"', b'id="E" datasetID="D"')
+)
+
+
+def test_an_sdmx_data_set_is_the_one_whose_id_attribute_is_its_name() -> None:
+    reader = fr.Reader(_Observation, dataclasses.replace(_SDMX_FORMAT, id_attribute="datasetID"), shape=_OBSERVATIONS)
+    assert reader.rows(_BY_DATASET_ID) == [_Observation("S1", dt.date(2026, 1, 1), 1.5, "A")]
+
+
+def test_an_sdmx_data_set_named_by_another_attribute_is_none_the_default_finds() -> None:
+    with pytest.raises(UnknownLayoutError, match=r"^the body holds no D data set; it holds \['', 'E'\]$"):
+        _SDMX.rows(_BY_DATASET_ID)  # its id_attribute, "id" by default, reads the first as none and the second as E
+
+
 @pytest.mark.parametrize(
     ("body", "error", "words"),
     [
