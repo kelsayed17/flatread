@@ -2627,10 +2627,10 @@ class Long:
 class Observations:
     """Observations whose value hangs on their status: a number under *normal*, one of *absent* (no value) otherwise.
 
-    The table's columns are named by *period*, *value* and *status*; the period is its field's to read, as any field's
-    is (a date by its ``Format``, ``%q`` a quarter's number). A status not one of *statuses*, a value under *normal* not
-    fullmatching *number*, or one under any other status not one of *absent*, raises ``ReadError`` naming the
-    observation, its row and its column. Each value under another status becomes no value. polars' regex engine
+    The table's columns are named by *value* and *status*; an observation's period is its field's to read, as any
+    field's is (a date by its ``Format``, ``%q`` a quarter's number). A status not one of *statuses*, a value under
+    *normal* not fullmatching *number*, or one under any other status not one of *absent*, raises ``ReadError`` naming
+    the observation, its row and its column. Each value under another status becomes no value. polars' regex engine
     fullmatches *number*, so it is one that engine reads (no look-around), its flags among ``IGNORECASE``,
     ``MULTILINE``, ``DOTALL`` and ``VERBOSE``, as :class:`Keyed`'s are; another raises ``LayoutError`` when built.
     """
@@ -2639,7 +2639,6 @@ class Observations:
     absent: Collection[str]
     normal: str = "A"
     number: re.Pattern[str] = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
-    period: str = "time_period"
     value: str = "obs_value"
     status: str = "obs_status"
 
@@ -2649,15 +2648,15 @@ class Observations:
         _polars_regex(self.number, "number")
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
-        """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""
+        """Raise ``LayoutError`` for a struct whose columns' labels name no *value* or *status*."""
         del table
         labels = {column.label for column in columns}
-        if missing := [name for name in (self.period, self.value, self.status) if name not in labels]:
+        if missing := [name for name in (self.value, self.status) if name not in labels]:
             msg = f"Observations reads the columns {missing}, which no field of the row labels"
             raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* checked, each value under another status no value: the period is its field's to read."""
+        """Return *table* checked, each value under another status no value."""
         del columns
         cells = table.cells
         status, value = cs.by_name(self.status), cs.by_name(self.value)  # by name as written, not as patterns

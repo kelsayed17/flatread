@@ -716,6 +716,15 @@ def test_an_observation_out_of_its_form_names_its_body_row_and_column(row: bytes
     )
 
 
+def test_observations_read_no_period_so_a_struct_may_hold_none() -> None:
+    class Unperiodic(msgspec.Struct, frozen=True, gc=False):
+        obs_value: float | None
+        obs_status: str
+
+    reader = fr.Reader(Unperiodic, fr.Csv(), shape=fr.Observations(statuses=["A", "M"], absent=[""]))
+    assert reader.rows(b"obs_value,obs_status\n1.5,A\n,M\n") == [Unperiodic(1.5, "A"), Unperiodic(None, "M")]
+
+
 def test_a_derived_format_reads_another_reader_s_frame_and_its_context() -> None:
     inner = fr.Reader(_Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})")))
 
@@ -6170,9 +6179,7 @@ class TestAnSdmxDataSetsSeries:
     def test_a_shape_of_observations_over_series_is_refused_when_built(self) -> None:
         series = dataclasses.replace(_SDMX_FORMAT, rows="series")
         shape = fr.Observations(statuses=["A"], absent=[""])
-        with pytest.raises(
-            LayoutError, match=r"^Observations reads the columns \['time_period', 'obs_value', 'obs_status'\]"
-        ):
+        with pytest.raises(LayoutError, match=r"^Observations reads the columns \['obs_value', 'obs_status'\]"):
             fr.Reader(self.Series, series, shape=shape)
 
     @pytest.mark.parametrize("note", sdmx.UNANNOTATED)
