@@ -31,20 +31,28 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `Thousands`, `ThousandsCsv`; `PaddedCsv`, `PaddedSheet` | `cells=[Thousands()]`; `cells=[Padded()]` |
 | `FoundTable` (`FoundCsv`), its `_open`, `_numbered_rows`, `_section_prefix` | `Found(key=...)`, `open=True`, `numbered_rows=True`, `section=` |
 | `SheetFile`, its `_blank_rows`, `_strip`, `_above` | `Sheet()`, `Sheet(blank_rows=...)`, `Header(strip=True)`, `Cut(above=n)` |
-| `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` or a pattern, `Sheet(sheet=re.compile(...), every=True)` |
+| `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` with `table=Found(key=...)` (`AsWritten` for a cell as its text), `Sheet(sheet=re.compile(...), every=True)` |
 | `BiffSheet`, `TextNumbersSheet` | `Sheet()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
-| `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(above=n)` |
+| `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(header_row=n, above=1)` with `shape=Long(keys=..., key_count=2, spacers=True)` |
+| `TypedHeaderSheet` | `Sheet()`, which reads every header cell as its text (a date cell as `2026-10-29 00:00:00`) |
+| `sheet_grid` | gone: `Sheet()` under `Cut()` reads the grid it returned, and a finder of one's own is handed it (`Cells`, in `flatread.extend`) |
 | `NotedSheet`, `DatedSheet`, `BesideSheet` | `Noted()`, `Noted(ends="undated")`, `Beside(at=...)` |
-| `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
+| `GridFile`, `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut()` under the format (a `Parser` of one's own for a grid of its own), `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
 | `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option but `_header_needs_rows`, the reader's `empty`, `Long(repeats=True)` |
 | `FixedWidthFile` | `Fixed()` and `Span` fields; a file laid out for print, `Text()` under `Report(...)` |
 | `TextFile`, `ReportFile`, `KeyedReport` | `Text()`, `Text()` under `Report(...)`, `shape=Keyed(...)` |
 | `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
+| `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
+| `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
+| `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
+| `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
+| `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
 | `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
+| `zip_names`, `zipped_member` | gone: `zipfile` lists a zip's members, `source=Zip(name)` reads the one a `str` names, and `stream_zip(chunks, member=...)` yields a member's bytes, for one that is no table |
 | `StreamedZip`, `Transcoded` | `stream_zip(chunks, member=...)`, `source=Transcoded(encodings)` |
 | `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner=, shape=)` |
 | the `Shape` marker | msgspec's `Meta(pattern=...)`, which searches where `Shape` fullmatched |
@@ -423,7 +431,7 @@ of one's own imported from `flatread.core` and `flatread.pdf`. Nothing reads dif
 
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
-- A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;
+- A number cell padded with whitespace (` 5`, `5 `) is refused, naming its cell and row, where it was trimmed;
   a `Padded()` cleaner reads it, as 7.x's `PaddedCsv` did. A text cell of spaces is that text, not no value. Both the
   typed fast path and the grid read this way, where polars' parser took ` 5` as 5: an unquoted body where a cell may
   open with a space or a tab is read as text and its numbers cast, and a quoted body's row check gives way to the grid

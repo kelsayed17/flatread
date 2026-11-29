@@ -6,8 +6,9 @@ Exchanges, regulators and statistics agencies publish data as CSV and pipe files
 print reports, XML, HTML pages, PDFs and SDMX messages, often inside a zip or in a legacy encoding. Their files carry
 preambles and trailers, titled tables, carried-down cells, thousands separators, tokens like `.` or `ND` for a missing
 value, and headers that change without notice. flatread reads each one strictly: every cell is its value, one of its
-column's missing-value tokens, or an error naming where it is. Nothing is silently `None`, no short row is padded, no
-digit is rounded.
+column's missing-value tokens, or an error naming where it is. Nothing is silently `None`. No short row is padded, but
+in an irregular grid that `Cut` reads, where a short row's missing cells are no value. No digit is rounded but a float
+field's, which holds the float nearest its cell's number (no field is a `Decimal`).
 
 ## A reader
 
