@@ -6,7 +6,6 @@ import io
 import math
 import pickle
 import re
-import types
 import typing
 import zipfile
 from pathlib import Path
@@ -17,7 +16,6 @@ import polars as pl
 import pytest
 
 from flatread import next as fr
-from flatread.core import Column
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -32,21 +30,20 @@ from flatread.errors import (
 from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
-from flatread.fixed import FixedWidthFile
 from flatread.next import extend as fx
-from flatread.pdf import PdfLine
+from flatread.next.extend import Column, PdfLine
 from tests import test_pages as _page_tests
 from tests import test_sdmx as _sdmx_tests
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
-from tests.test_flat_stacks import _DASH, _WPSR, _Stub, _Wpsr, _wpsr
+from tests.test_flat_stacks import _DASH, _WPSR, _Stub
 from tests.test_hardening_archives import _HOSTILE
 from tests.test_native import _reference as _by_csv
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from flatread.pages import Element
+    from scrapling.parser import Selector as Element
 
 
 class _Price(msgspec.Struct, frozen=True):
@@ -2595,7 +2592,7 @@ class TestHtml:
 
             @typing.override
             def rows(self, table: Element) -> fx.HtmlRows:
-                from flatread.pages import cell_text, table_cells  # noqa: PLC0415 (the helpers a format reads with)
+                from flatread._html import cell_text, table_cells  # noqa: PLC0415 (the helpers a format reads with)
 
                 (caption,) = table.css("caption")
                 header = ["Asset Name", "Rate"]
@@ -2733,7 +2730,7 @@ class TestHtmlRecords:
         assert reader.rows(body) == [Month("July", None), Month("May", "/m.PDF")]
 
     def test_a_format_leaves_records_out_and_reads_its_own_way(self) -> None:
-        from flatread.pages import cell_text  # noqa: PLC0415 (the helper a format reads with)
+        from flatread._html import cell_text  # noqa: PLC0415 (the helper a format reads with)
 
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class NoMay(fr.HtmlRecords):
@@ -4656,7 +4653,7 @@ class TestABiffWorkbook:
                 slice(-7),
                 None,
                 ReadError,
-                r"^the body is not a readable BIFF3 or BIFF4 workbook: error\('unpack requires a buffer of 2 bytes'\)$",
+                r"^the body is not a readable BIFF3 or BIFF4 workbook: ",  # then xlrd's error, its version's words
                 id="cut",
             ),
             pytest.param(
@@ -5281,7 +5278,7 @@ class TestAnSdmxDataSetsSeries:
             (
                 _sdmx_tests._message(_sdmx_tests._GOOD)[:-20],
                 TruncatedFileError,
-                r"^the body is not well-formed XML: expected '>', line 1, column 570 \(<string>, line 1\)$",
+                r"^the body is not well-formed XML: ",  # then libxml2's own words, as its version writes them
             ),
             (
                 _sdmx_tests._message(_sdmx_tests._GOOD).replace(b'id="D"', b'id="E"'),
