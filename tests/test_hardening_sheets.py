@@ -1,10 +1,9 @@
-"""Hostile, damaged and misleading workbooks read by flatread.next's ``Sheet``, and how often a read loads one.
+"""Hostile, damaged and misleading workbooks read by ``Sheet``, and how often a read loads one.
 
-The guarantees of the workbook module (``flatread._excel``) and of a sheet's reading that 7.x's sheet tests held
-through its readers, held here through next's: a sheet spanning past what calamine is let build refused before it
-loads, a body that is no readable workbook refused, a BIFF cell xlrd cannot read named, a misleading cell refused or
-read as next reads it, never as another value, and the opens and loads each kind of read pays. Where next reads a body
-otherwise than 7.x did, a test's docstring says how.
+The guarantees of the workbook module (``flatread._excel``) and of a sheet's reading: a sheet spanning past what
+calamine is let build refused before it loads, a body that is no readable workbook refused, a BIFF cell xlrd cannot
+read named, a misleading cell refused or read as its kind, never as another value, and the opens and loads each kind
+of read pays.
 """
 
 import collections
@@ -64,7 +63,7 @@ def _zip(name: str, member: bytes) -> bytes:
 
 
 def _grid(body: bytes, sheet: str | None = None) -> pl.DataFrame:
-    """Return the text of *sheet*'s grid as next's ``Sheet`` reads it (7.x's ``sheet_grid``), the one for ``None``."""
+    """Return the text of *sheet*'s grid as ``Sheet`` reads it, the workbook's one sheet for ``None``."""
     return fr.Sheet(sheet=sheet).grid(io.BytesIO(body), fx.ReadContext(body=body)).text
 
 
@@ -133,7 +132,7 @@ class _Held(msgspec.Struct, frozen=True, gc=False):
 @pytest.mark.parametrize("row", [_Flagged, _Held])
 @pytest.mark.parametrize("word", ["true", "false"])
 def test_a_text_true_or_false_under_a_boolean_cell_reads_as_its_boolean(row: type[msgspec.Struct], word: str) -> None:
-    """A boolean field's text cell is typed by the text readers' rules, where 7.x refused it as no boolean cell."""
+    """A boolean field's text cell is typed by the text readers' rules: ``true`` or ``false``, or refused."""
     body = workbook({"S": [["A", "F"], ["x", True], ["y", word]]})
     rows = fr.Reader(row, fr.Sheet(sheet="S")).rows(body)
     assert [msgspec.structs.astuple(read) for read in rows] == [("x", True), ("y", word == "true")]
@@ -147,7 +146,7 @@ def test_a_text_true_or_false_under_a_boolean_cell_reads_as_its_boolean(row: typ
 def test_a_text_cell_its_float_load_reads_as_a_number_is_no_number_cell_in_an_int_field(
     text: str, number: int | None
 ) -> None:
-    """Refused as a text cell, where 7.x named it no whole number."""
+    """Refused as a text cell, which a number field does not read."""
     body = _sheet(*([number] if number is not None else []), text)
     row = 3 if number is not None else 2
     with pytest.raises(ReadError, match=f"^the 'Count' cell '{re.escape(text)}' is not a number cell: row {row}$"):
@@ -156,7 +155,7 @@ def test_a_text_cell_its_float_load_reads_as_a_number_is_no_number_cell_in_an_in
 
 @pytest.mark.parametrize("text", ["1e3", "2.50", ".5", "+2.5", "nan", "-inf"])
 def test_a_text_cell_its_float_load_reads_as_a_number_is_no_number_cell_in_a_float_field(text: str) -> None:
-    """Refused as a text cell, where 7.x named it no number."""
+    """Refused as a text cell, which a float field does not read."""
     with pytest.raises(ReadError, match=f"^the 'Share' cell '{re.escape(text)}' is not a number cell: row 3$"):
         fr.Reader(_Share, fr.Sheet(sheet="S")).rows(_sheet(1.5, text, label="Share"))
 
@@ -207,7 +206,7 @@ def test_a_number_text_sheet_reads_a_float_fields_text_as_a_decimal_only(text: s
 
 
 def test_a_number_text_sheet_refuses_a_number_cell_that_is_no_whole_number() -> None:
-    """A number cell of ``3.0000000004``, named by every digit it holds, where 7.x named it by its text ``3``."""
+    """A number cell of ``3.0000000004``, named by every digit it holds, not its rounded text ``3``."""
     with pytest.raises(ReadError, match=r"^the 'Count' cell '3\.0000000004' is not a whole number: row 2$"):
         fr.Reader(_Count, _TEXT_NUMBERS).rows(_sheet(3.0000000004))
 
@@ -276,7 +275,7 @@ def _biff_date(serial: float) -> bytes:
 
 
 class _When(msgspec.Struct, frozen=True, gc=False):
-    """A date cell's text, which a text field holds only marked ``AsWritten()`` (7.x's ``BiffSheet`` did not ask)."""
+    """A date cell's text, which a text field holds only marked ``AsWritten()``."""
 
     when: Annotated[str, fr.Label("When"), fr.AsWritten()]
 
@@ -395,10 +394,7 @@ class _Code(msgspec.Struct, frozen=True, gc=False):
     ],
 )
 def test_an_as_written_fields_cell_reads_with_every_digit(cell: Cell, text: str) -> None:
-    """A number or boolean cell is a text field's only marked ``AsWritten()``, which keeps a word for none too.
-
-    7.x read either into a plain text field, and its word for none (``.``) as none.
-    """
+    """A number or boolean cell is a text field's only marked ``AsWritten()``, which keeps a word for none too."""
     body = workbook({"S": [["Name", "Code"], ["a", cell], ["b", "."]]})
     assert fr.Reader(_Code, fr.Sheet(sheet="S"), null_values=["."]).rows(body) == [_Code("a", text), _Code("b", ".")]
 
@@ -455,7 +451,7 @@ def test_an_xls_sheet_spanning_under_the_cap_reads() -> None:
 def test_a_text_cell_written_as_a_number_is_no_number_cell(
     text: str, cells: list[Cell], row: int, null_values: list[str]
 ) -> None:
-    """In an int field too, ``2.5`` among them, which 7.x named no whole number first."""
+    """In an int field too, ``2.5`` among them."""
     message = f"the 'Share' cell '{re.escape(text)}' is not a number cell: row {row}"
     with pytest.raises(ReadError, match=message):
         fr.Reader(_Share, fr.Sheet(sheet="S"), null_values=null_values).rows(_sheet(*cells, text, label="Share"))
@@ -491,7 +487,7 @@ _KIND_ROW: list[Cell] = ["a", 1.5, True, dt.date(2026, 1, 2)]
 def test_a_word_for_none_the_strict_load_reads_as_none_is_a_text_cell(
     word: str, at: int, label: str, what: str
 ) -> None:
-    """Refused as text each field's own rules do not read, where 7.x named it no number, boolean cell or date cell."""
+    """Refused as text each field's own rules do not read: no number, no true or false, no date as written."""
     second = list(_KIND_ROW)
     second[at] = word
     body = workbook({"S": [["Name", "Share", "Held", "Day"], _KIND_ROW, second]})
@@ -671,7 +667,7 @@ _V1 = '<row r="1"><c r="A1" t="inlineStr"><is><t>V</t></is></c></row>'
 def test_a_number_fields_text_cell_is_told_however_the_part_writes_it(
     cell: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Told by the grid's loads, where 7.x scanned the sheet's part for the cell's ``t``: three loads either way."""
+    """Told by the grid's loads: three of them."""
     calls = _loads(monkeypatch)
     with pytest.raises(ReadError, match=r"the 'V' cell '2' is not a number cell: row 2"):
         fr.Reader(_Measure, fr.Sheet(sheet="S"), null_values=["."]).rows(_parts(_data(_V1, f'<row r="2">{cell}</row>')))
@@ -731,7 +727,7 @@ class _RequiredTotal(msgspec.Struct, frozen=True, gc=False):
 def test_the_one_load_names_a_word_for_none_in_a_number_field(row: type[msgspec.Struct], word: str) -> None:
     """The strict load reads these words as none, as an empty cell, so the grid reads the sheet and names the text cell.
 
-    7.x named it no number. The reader declares no null_values.
+    The reader declares no null_values.
     """
     body = workbook({"S": [["K", "Total"], ["a", 1.5], ["b", word]]})
     with pytest.raises(ReadError, match=f"^the 'Total' cell '{re.escape(word)}' is not a number cell: row 3$"):
@@ -784,7 +780,7 @@ def test_a_body_whose_span_cannot_be_read_is_refused(body: bytes, message: str) 
 
 
 def test_a_found_table_refuses_a_workbook_of_no_sheet() -> None:
-    """Refused for the sheets the workbook holds, none, where 7.x's ``FoundSheet`` said it has no sheet."""
+    """Refused, naming the sheets the workbook holds: none."""
     body = _parts(_data(_A1))
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(body)) as archive, zipfile.ZipFile(out, "w") as patched:
@@ -844,7 +840,7 @@ class _Item(msgspec.Struct, frozen=True, gc=False):
 
 
 class _WrittenItem(msgspec.Struct, frozen=True, gc=False):
-    """An item whose name may be a number cell, which next reads into a text field only as written."""
+    """An item whose name may be a number cell, which a text field reads only as written."""
 
     name: Annotated[str, fr.Label("Name"), fr.AsWritten()]
     count: Annotated[int, fr.Label("Count")]
@@ -1037,8 +1033,7 @@ def test_how_often_a_read_opens_the_workbook_and_loads_a_sheet(
 
     The grid loads the sheet's text, floats and booleans, the last two each from a workbook it opens for itself, so
     three opens and three loads, and a column holding a moment is loaded once more; a typed read that is unsure first
-    costs one of each (text numbers). A workbook read sheet by sheet opens once, each sheet typed in one load. Each
-    count is next's own: 7.x's readers paid one open and one to six loads.
+    costs one of each (text numbers). A workbook read sheet by sheet opens once, each sheet typed in one load.
     """
     calls: list[str] = []
     monkeypatch.setattr(fastexcel, "read_excel", _counted(calls, "read_excel", fastexcel.read_excel))
@@ -1053,21 +1048,20 @@ def test_how_often_a_read_opens_the_workbook_and_loads_a_sheet(
 
 
 def test_a_sheet_read_sheet_by_sheet_keeps_its_errors_kind() -> None:
-    """Its error names the sheet as its member, where 7.x opened its message with ``the 'Report 2026' sheet: ``."""
+    """Its error names the sheet as its member (``ReadError.member``)."""
     reader = fr.Reader(_Year, fr.Sheet(sheet=re.compile(r"Report (?P<year>\d{4})"), every=True))
     with pytest.raises(UnknownLayoutError, match=r"^the header \['Other'\] is not \['Name'\]$") as caught:
         reader.rows(workbook({"Report 2025": [["Name"], ["a"]], "Report 2026": [["Other"], ["b"]]}))
     assert caught.value.member == "Report 2026"
 
 
-# --- BIFF bodies 7.x held in the tests of its other readers ---
+# --- BIFF bodies, each error named by the sheet's row ---
 
 
 def test_a_biff_sheet_names_the_sheet_row() -> None:
-    """An error names the sheet's own row, an empty row above it counted, as 7.x's ``BiffSheet`` named it.
+    """An error names the sheet's own row, an empty row above it counted.
 
-    next refuses the empty row inside the table unless the sheet drops it, and names the cell no number cell, where
-    7.x's ``BiffSheet`` passed over the row and named the cell no whole number.
+    An empty row inside the table is refused unless the sheet drops it, and a text cell is no number cell.
     """
 
     def record(kind: int, row: int, column: int, value: bytes) -> bytes:
@@ -1088,6 +1082,6 @@ def test_a_biff_sheet_names_the_sheet_row() -> None:
 
 
 def test_a_biff_body_xlrd_cannot_read_is_refused() -> None:
-    """A BIFF3 workbook cut inside its last record, which xlrd cannot read: refused, as 7.x's ``BiffSheet`` did."""
+    """A BIFF3 workbook cut inside its last record, which xlrd cannot read: refused."""
     with pytest.raises(ReadError, match=r"^the body is not a readable BIFF3 or BIFF4 workbook: "):
         fr.Reader(_When, fr.Sheet()).rows(_biff3(_biff_date(59.0))[:-7])

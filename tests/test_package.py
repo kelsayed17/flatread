@@ -22,7 +22,7 @@ def test_a_module_naming_markers_alone_imports_no_polars_and_a_stage_s_first_use
 
 
 def test_every_exported_name_is_its_defining_module_s() -> None:
-    markers = set(fields.__all__) - {"Shape"}
+    markers = set(fields.__all__)
     assert set(fr.__all__) == markers | fr._WHERE.keys()
     for name in fr.__all__:
         module = fields if name in markers else importlib.import_module(fr._WHERE[name])

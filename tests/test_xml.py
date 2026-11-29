@@ -1,4 +1,4 @@
-"""flatread.next's XML formats: Xml, a clean table of leaf elements, and XmlRecords, records found by XPath."""
+"""The XML formats: Xml, a clean table of leaf elements, and XmlRecords, records found by XPath."""
 
 import datetime as dt
 import io

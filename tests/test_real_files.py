@@ -1,4 +1,4 @@
-"""Each real file a publisher wrote, as recorded, read by the flatread.next reader that reads it.
+"""Each real file a publisher wrote, as recorded, read by the reader that reads it.
 
 The files in ``tests/fixtures`` are whole response bodies as their publishers served them (``tests/fixtures/README.md``
 names each one's source): what a file built in a test does not have, as Excel's shared strings, a BIFF3 workbook's
@@ -79,7 +79,7 @@ def test_eia_natural_gas_statistics_read_every_sheet_long() -> None:
     assert dict(frame.group_by("year").len().sort("year").rows()) == {
         year: 53 * 32 if year in {2016, 2021} else 52 * 32 for year in range(2015, 2027)
     }
-    # EIA writes the East's label with a leading space, which 7.x kept: next strips a stacked header's cells.
+    # EIA writes the East's label with a leading space, which a stacked header's cells are stripped of.
     assert frame.row(0) == (
         2026, dt.date(2026, 1, 2), dt.date(2025, 1, 2), "5-Year Average (2021-2025)", "East", 745.0
     )  # fmt: skip

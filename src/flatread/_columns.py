@@ -20,7 +20,7 @@ from flatread.errors import (
     ReadError,
     TruncatedFileError,
 )
-from flatread.fields import Flag, Format, Joined, Shape, Span
+from flatread.fields import Flag, Format, Joined, Span
 
 #: The NUL character, which no line of text holds: the separator polars splits a body's lines on.
 _NUL: Final = chr(0)
@@ -127,11 +127,6 @@ def _found(mask: pl.Series, row_one: int | pl.Series = 1) -> tuple[int, int] | N
     return place, place + row_one if isinstance(row_one, int) else int(row_one[place])
 
 
-def _fullmatching(shape: Shape) -> str:
-    """Return the regex polars fullmatches a ``Shape``'s cell with: its pattern, anchored at both ends of the text."""
-    return f"^(?:{shape.pattern})$"
-
-
 #: The scalars a column reads: a field of any other type has no column.
 _SCALARS: Final = frozenset({str, int, float, bool, dt.date, dt.datetime, dt.time})
 
@@ -146,7 +141,7 @@ def _marker[T](metadata: Sequence[object], kind: type[T]) -> T | None:
 
 
 class Column(typing.NamedTuple):
-    """A field's column as a reader lays it out, what a format's hooks are handed (``_clean``, ``_value``, ``_layout``).
+    """A field's column as a reader lays it out: what a header rule, a shaper and a cleaner are handed.
 
     *field* is the struct field's name and *label* the header text that names its column; *scalar* the type a cell is
     read as (``str``, ``int``, ``float``, ``bool``, a date or time); *written* its ``Format``, *flag* its ``Flag``,
@@ -165,7 +160,6 @@ class Column(typing.NamedTuple):
     joined: Joined | None = None
     #: A :class:`~flatread.fields.Cell` field's cell: its sheet row (1-based) and column (``A`` is 0).
     cell: tuple[int, int] | None = None
-    shape: Shape | None = None
     #: A ``Literal`` field's values, the only ones its cells hold.
     literal: tuple[object, ...] | None = None
     #: An :class:`~flatread.fields.Annotation` field's annotation type: a read of an SDMX series reads its text.
@@ -255,16 +249,6 @@ def _check_markers(column: Column) -> None:
     if column.joined is not None and (written is None or column.span is not None):
         msg = f"the field {name!r} is Joined, so it is a date or time read by its Format, and has no Span"
         raise LayoutError(msg)
-    if column.shape is not None and scalar is not str:
-        msg = f"the field {name!r} is no text, so it takes no Shape"
-        raise LayoutError(msg)
-    if column.shape is not None:
-        try:  # polars' regex engine, which checks it, has no look-around and no \Z
-            pl.Series([""]).str.contains(_fullmatching(column.shape))
-        except pl.exceptions.PolarsError as e:
-            reason = str(e).partition("\nThis error occurred")[0]
-            msg = f"the field {name!r}'s Shape {column.shape.pattern!r} is no regex polars compiles: {reason}"
-            raise LayoutError(msg) from e
 
 
 def _panicked(e: BaseException) -> bool:

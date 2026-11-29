@@ -31,7 +31,6 @@ __all__ = [
     "NonFinite",
     "NumberText",
     "Numbered",
-    "Shape",
     "Span",
     "Spilled",
 ]
@@ -199,17 +198,6 @@ class Link(NamedTuple):
 
     Only an HTML reader (:class:`flatread.Html`, :class:`flatread.HtmlRecords`) reads it.
     """
-
-
-class Shape(NamedTuple):
-    r"""A text field's shape: the regex each of its cells fullmatches, every reader checking it.
-
-    ``Shape(r"[0-9]{4}(?::Q[1-4])?")`` is a period a file writes as text, ``2026:Q2`` or ``1946``. A cell of another
-    shape raises, naming its row. The regex is polars' (Rust's ``regex``), which has no look-around and no ``\Z``: one
-    it does not compile raises ``LayoutError`` when the reader is built.
-    """
-
-    pattern: str
 
 
 class Annotation(NamedTuple):

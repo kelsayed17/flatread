@@ -1,4 +1,4 @@
-"""Tests for :func:`flatread.next.stream_zip`: one member of a zip, its bytes handed on as an async download arrives."""
+"""Tests for :func:`flatread.stream_zip`: one member of a zip, its bytes handed on as an async download arrives."""
 
 import io
 import random
@@ -301,7 +301,7 @@ async def test_a_deflated_member_whose_header_overstates_its_data_ends_where_a_r
 def _misread(text: bytes) -> tuple[bytes, bytes]:
     """Return *text* deflated, and so with one bit flipped where the stream still ends where it did, at another length.
 
-    A member passed whose data is damaged so is passed by its data's size, as 7.x passed it: it is not read.
+    A member passed whose data is damaged so is passed by its data's size: it is not read.
     """
     data = _deflated(text)
     for at, bit in ((at, bit) for at in range(len(data)) for bit in range(8)):

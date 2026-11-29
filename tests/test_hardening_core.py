@@ -1,8 +1,7 @@
-"""Hardening held through flatread.next's readers: zips, text, cells, SDMX, XML, and the error kinds told apart.
+"""Hardening held through the readers: zips, text, cells, SDMX, XML, and the error kinds told apart.
 
-Each guarantee here was tested only through a 7.x reader: a hostile or damaged zip, a body cut or not UTF-8, a cell
-typed strictly, a field declared wrong, an SDMX message or an XML document refused. Where next reads a body otherwise
-than 7.x did (another message, a row numbered by its line in the file), the test holds next's reading.
+A hostile or damaged zip, a body cut or not UTF-8, a cell typed strictly, a field declared wrong, an SDMX message or an
+XML document refused: each read raises the error its fault calls for, naming the row by its line in the file.
 """
 
 import datetime as dt
@@ -33,7 +32,7 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread.fields import AsWritten, Flag, Format, Label, NonFinite, Shape
+from flatread.fields import AsWritten, Flag, Format, Label, NonFinite
 from tests.support import sdmx
 from tests.support.xlsx import workbook
 from tests.support.zips import HOSTILE, chunked
@@ -253,7 +252,7 @@ def test_a_body_with_nothing_to_read_is_empty(body: bytes, message: str) -> None
 
 
 def test_a_short_row_is_ragged_naming_its_line() -> None:
-    # 7.x numbered the row among the rows (2), next by its line in the file (3)
+    # a row is numbered by its line in the file
     with pytest.raises(RaggedRowError, match=r"^row 3 has 1 fields, not the header's 2$") as raised:
         _PAIRS.rows(b"Name,Value\na,1\nb\n")
     assert raised.value.row == 3
@@ -278,7 +277,7 @@ class _Stamped(msgspec.Struct, frozen=True, gc=False):
 
 
 def test_a_title_or_a_trailer_that_is_not_utf8_is_an_encoding_error() -> None:
-    # 7.x read the table first and refused the trailer's or the title's text; next splits the whole body, refusing it
+    # the whole body is split first, so a trailer or a title that is not UTF-8 refuses it
     trailer = fr.Reader(_Stamped, fr.Csv(), table=fr.Trailer(re.compile(r"at (?P<stamp>.+)")))
     title = fr.Reader(_Stamped, fr.Csv(), table=fr.Titled([re.compile(r"at (?P<stamp>.+)")]))
     for read, body in ((trailer.rows, b"A\nx\nat caf\xe9\n"), (title.rows, b"at caf\xe9\nA\nx\n")):
@@ -294,7 +293,7 @@ def test_a_crlf_body_ending_in_a_cr_alone_was_cut() -> None:
 
 @pytest.mark.parametrize(("body", "row"), [(b'a\n"', 2), (b'a\n1\n"', 3)])
 def test_a_quote_left_open_at_the_end_was_cut(body: bytes, row: int) -> None:
-    """Bodies polars' CSV reader panicked on: next splits them as ``csv`` does, a cell open to their end."""
+    """Bodies polars' CSV reader panicked on: split as ``csv`` splits them, a cell open to their end."""
     with pytest.raises(TruncatedFileError, match=rf"^row {row}: unexpected end of data$"):
         fr.Reader(_Row, fr.Csv()).rows(body)
 
@@ -320,7 +319,7 @@ class _Counted(msgspec.Struct, frozen=True, gc=False):
 
 
 def test_a_mistyped_csv_cell_is_named_by_the_line_its_row_opens_on() -> None:
-    # 7.x numbered each row among the rows (3, 2); next numbers it by the line it opens on (5, 3)
+    # each row is numbered by the line it opens on
     with pytest.raises(ReadError, match=r"^the 'Value' cell '1\.5\.' is not a number: row 5$"):
         _PAIRS.rows(b'Name,Value\na,1\n"b\nc",2\nd,1.5.\n')
     with pytest.raises(ReadError, match=r"^the 'Count' cell '1\.5' is not a whole number: row 3$"):
@@ -480,7 +479,7 @@ def test_a_padded_cell_in_a_long_table_raises_too() -> None:
         contract: str
         volume: int | None
 
-    # 7.x named the key's heading (VX2) and the row among the rows (1); next names the value field, and the line
+    # the error names the value field, and the line
     reader = fr.Reader(Keyed, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX[0-9]")))
     with pytest.raises(ReadError, match=r"^the 'volume' cell ' 2' is not a whole number: row 2$"):
         reader.rows(b"date,VX1,VX2\n2024-10-14,1, 2\n")
@@ -598,12 +597,17 @@ def test_a_field_no_column_reads_is_refused_when_built(annotation: object, messa
     [
         (Annotated[str, Label("x"), Flag("Y", "N")], r"^the field 'x' is no boolean, so it takes no Flag$"),
         (Annotated[bool, Label("x"), Flag("Y", "Y")], r"^the field 'x''s Flag writes true and false both as 'Y'"),
-        (Annotated[int, Label("x"), Shape("[0-9]+")], r"^the field 'x' is no text, so it takes no Shape$"),
-        (Annotated[str, Label("x"), Shape(r"(?<!x)a+")], r"^the field 'x''s Shape '\(\?<!x\)a\+' is no regex polars"),
-        (Annotated[str, Label("x"), Shape(r"a+\Z")], r"^the field 'x''s Shape 'a\+\\\\Z' is no regex polars compiles"),
-        (Annotated[str, Label("x"), Shape("[unclosed")], r"^the field 'x''s Shape '\[unclosed' is no regex polars"),
+        (
+            Annotated[int, Label("x"), msgspec.Meta(pattern="[0-9]+")],
+            r"^the field 'x' is no text, so its Meta takes no ",
+        ),
+        (
+            Annotated[str, Label("x"), msgspec.Meta(pattern=r"(?<!x)a+")],
+            r"^the field 'x''s pattern '\(\?<!x\)a\+' is no",
+        ),
+        (Annotated[str, Label("x"), msgspec.Meta(pattern=r"a+\Z")], r"^the field 'x''s pattern 'a\+\\\\Z' is no regex"),
     ],
-    ids=["a flag on text", "a flag of one word", "a shape on a number", "look-behind", "\\Z", "invalid"],
+    ids=["a flag on text", "a flag of one word", "a pattern on a number", "look-behind", "\\Z"],
 )
 def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object, message: str) -> None:
     with pytest.raises(LayoutError, match=message):
@@ -681,7 +685,7 @@ class _Count(msgspec.Struct, frozen=True, gc=False):
     [
         (b"Name,N\na,1\n\nb,x\n", 1, 4),
         (b"title\n\nName,N\na,1\nb,x\n", 3, 5),
-        (b'Name,N\n"a\nb",1\nc,x\n', 1, 4),  # 7.x: row 3, the grid's third row; next: the line it opens on
+        (b'Name,N\n"a\nb",1\nc,x\n', 1, 4),  # the line the row opens on, not its place in the grid
     ],
     ids=["a blank row", "a title over the header", "a quoted line break"],
 )
@@ -691,7 +695,7 @@ def test_a_grid_s_mistyped_cell_is_named_by_the_file_s_row(body: bytes, header_r
 
 
 def test_a_sheet_s_cell_is_named_by_the_sheet_s_row() -> None:
-    # 7.x read the sheet's cells as text ("is not a whole number"); next refuses a text cell in a number's column
+    # a text cell in a number's column is refused as no number cell
     body = workbook({"S": [["title"], [None], ["Name", "N"], ["a", 1], [None], ["b", "x"]]})
     with pytest.raises(ReadError, match=r"^the 'N' cell 'x' is not a number cell: row 6$"):
         fr.Reader(_Count, fr.Sheet(), table=fr.Cut(header_row=3)).rows(body)
@@ -717,7 +721,7 @@ def test_a_biff_sheet_s_cell_is_named_by_the_sheet_s_row() -> None:
 
 
 class _Measured(msgspec.Struct, frozen=True, gc=False):
-    name: Annotated[str, Label("Name"), Shape(r"[a-z]+")]
+    name: Annotated[str, Label("Name"), msgspec.Meta(pattern=r"^[a-z]+$")]
     rate: Annotated[float, Label("Rate")]
 
 
@@ -726,9 +730,9 @@ class _Measured(msgspec.Struct, frozen=True, gc=False):
     [
         (b"Name,Rate\na,1\n\nb,\n", r"^the \['Rate'\] columns have an empty cell.*: row 4$"),
         (b"Name,Rate\na,1\n\nb,nan\n", r"^the \['Rate'\] column holds NaN or an infinity.*: row 4$"),
-        (b"Name,Rate\na,1\n\nB,2\n", r"^the 'Name' cell 'B' is not of its shape '\[a-z\]\+': row 4$"),
+        (b"Name,Rate\na,1\n\nB,2\n", r"^the 'Name' cell 'B' is not a match for '\^\[a-z\]\+\$': row 4$"),
     ],
-    ids=["empty", "NaN", "shape"],
+    ids=["empty", "NaN", "pattern"],
 )
 def test_a_grid_s_frame_checks_name_the_file_s_row(body: bytes, message: str) -> None:
     with pytest.raises(ReadError, match=message):
@@ -736,7 +740,7 @@ def test_a_grid_s_frame_checks_name_the_file_s_row(body: bytes, message: str) ->
 
 
 def test_a_grid_s_cleaned_cell_is_named_by_the_file_s_row() -> None:
-    # 7.x said the cell was "not a number grouped in thousands"; next types the cleaned cell as its field's number
+    # the cleaned cell is typed as its field's number
     reader = fr.Reader(_Count, fr.Csv(), table=fr.Cut(header_row=3), cells=[fr.Thousands()])
     with pytest.raises(ReadError, match=r"^the 'N' cell '1,00' is not a whole number: row 5$"):
         reader.rows(b't\n\nName,N\nx,"1,000"\ny,"1,00"\n')
@@ -799,7 +803,7 @@ def test_a_given_value_is_typed_as_its_field_not_coerced() -> None:
 
 
 def test_a_csv_splits_by_any_one_character_and_takes_a_quote_of_one() -> None:
-    # 7.x's CsvFile refused a separator of two bytes (CsvText took one); next's Csv takes any one character
+    # a separator is any one character, of however many bytes
     class Pair(msgspec.Struct, frozen=True, gc=False):
         a: str
         b: str

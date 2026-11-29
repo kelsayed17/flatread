@@ -1,7 +1,7 @@
 # A native core and the 1.0 API
 
-Status, 2026-11-29: steps 1 to 3, step 4's ports and helpers, and step 5's date kernel are done; deleting 7.x
-(step 4) and the SDMX grid's kernel (step 5) remain.
+Status, 2026-11-29: steps 1 to 4 are done (1.0: 7.x deleted, `flatread.next` is `flatread`), and step 5's date
+kernel; the SDMX grid's kernel (step 5) remains. The sections below are the design as it was planned.
 
 ## Intent
 
@@ -112,7 +112,7 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 4. Porting the 7.x readers `next` lacked (`Span`, `Joined`, `Cell`, XML), then deleting 7.x and moving
    `flatread.next` to the top level: 1.0. This is its own project. The ports are done on the
    `claude/flatread-1.0-ports` branch (`Fixed`, `Joined`, `Cell`, `Xml` and `XmlRecords`). Deleting 7.x and the
-   move to the top level wait on the gaps below.
+   move to the top level followed once its tests stated their outcomes and held 7.x's guarantees. (Done.)
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
    read; done, `read_moments`) and the SDMX grid (a Python loop over lxml's events, some 28 ms of the benchmark's
    32: the one path where `next` only matches 7.x).
@@ -165,6 +165,6 @@ The struct is the schema: a field states its own label, and a type alias states 
 uses it (`UsDate = Annotated[dt.date, Format("%m/%d/%Y")]`). A check of what was read belongs after `frame()` or
 `rows()` (a part's rows carry the fields its name states), or in a table finder of one's own. A cleaner of one's own,
 with `NumberText`, reads what `_value` did (a close written with its change, an erratum blanked, a text column's
-stamps, dates written as text beside starred figures; `tests/test_next.py` holds each to 7.x's), but for a date cell
+stamps, dates written as text beside starred figures; `tests/test_reader.py` holds each), but for a date cell
 in a text field (EIA's, `2025-01-15`): a text field takes one only `AsWritten()`, as its text (`2025-01-15 00:00:00`),
 which no cleaner rewrites, so a `Derived` reader rewrites the frame of one that reads it so, and keeps `rows()`.

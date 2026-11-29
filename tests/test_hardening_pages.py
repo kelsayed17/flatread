@@ -1,4 +1,4 @@
-"""flatread.next's page reads, Pdf, Html and HtmlRecords, against bodies built to misread or exhaust them.
+"""The page reads, Pdf, Html and HtmlRecords, against bodies built to misread or exhaust them.
 
 The parses beneath them are tested directly: ``flatread._html`` (a page parsed leniently, its encoding read strictly,
 its cells' text as bs4 read it, its table's rows), ``flatread._xml``'s strict parse, and ``flatread._pdf``'s text layer
@@ -874,8 +874,7 @@ def test_a_cell_that_is_not_its_type_raises() -> None:
 
 
 def test_a_record_lacking_a_required_field_raises() -> None:
-    # 7.x's records held their cells by place, and one of another width was a LayoutError. A record here names its
-    # fields, so a field it lacks is no value, and the typing refuses one every row holds.
+    # A record names its fields, so a field it lacks is no value, and the typing refuses one every row holds.
     class Short:
         def records(
             self, lines: Sequence[fx.PdfLine], layout: fr.Layout | None, read: fx.ReadContext

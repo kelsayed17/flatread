@@ -32,7 +32,6 @@ from flatread._columns import (
     _check_markers,
     _flagged,
     _found,
-    _fullmatching,
     _literal,
     _marker,
     _moment,
@@ -58,7 +57,6 @@ from flatread.fields import (
     NonFinite,
     Numbered,
     NumberText,
-    Shape,
     Span,
     Spilled,
 )
@@ -475,14 +473,6 @@ class Engine[RowT: msgspec.Struct]:
             raise ReadError(msg, row=row, label=next(label for label, at in empty.items() if at == row))
         for column in self._own:
             cells = frame[column.field]
-            if column.shape is not None:
-                _refuse_values(
-                    cells,
-                    ~cells.str.contains(_fullmatching(column.shape)),
-                    column,
-                    f"of its shape {column.shape.pattern!r}",
-                    numbers,
-                )
             if column.literal is not None:
                 _refuse_values(
                     cells, ~cells.is_in(column.literal), column, f"one of its values {list(column.literal)!r}", numbers
@@ -554,7 +544,6 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         aliases=() if named is None else tuple(named.alternatives),
         joined=joined,
         cell=None if cell is None else _address(cell.address),
-        shape=_marker(metadata, Shape),
         literal=_literal(field.type),
         annotation=None if annotated is None else annotated.type,
     )
@@ -575,7 +564,6 @@ _CELL_MARKERS: typing.Final = (
     Link,
     NonFinite,
     NumberText,
-    Shape,
     Span,
     Spilled,
 )

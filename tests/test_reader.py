@@ -1,4 +1,4 @@
-"""flatread.next, the preview: a reader is a row struct and a pipeline of stage values."""
+"""The reader: a row struct and a pipeline of stage values, each stage one job, and the engine that types a read."""
 
 import dataclasses
 import datetime as dt
@@ -32,7 +32,6 @@ from flatread.errors import (
 from flatread.extend import Column, PdfLine
 from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
-from flatread.fields import Shape as Shaped
 from tests.support import html, sdmx
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
@@ -957,7 +956,7 @@ def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_b
 
 
 class _Checked(msgspec.Struct, frozen=True):
-    code: Annotated[str, Shaped(r"[A-Z]+")]
+    code: Annotated[str, msgspec.Meta(pattern=r"^[A-Z]+$")]
     side: Literal["buy", "sell"]
     size: float
     lots: int = 5
@@ -969,7 +968,7 @@ _CHECKED = fr.Reader(_Checked, fr.Csv())
 @pytest.mark.parametrize(
     ("row", "words"),
     [
-        ("ab,buy,1,", "shape"),
+        ("ab,buy,1,", "a match for"),
         ("AB,hold,1,", "one of its values"),
         ("AB,buy,nan,", "NaN or an infinity"),
         ("AB,buy,,", "an empty cell"),
@@ -1312,7 +1311,7 @@ def test_an_xls_sheet_is_read_by_its_grid_where_its_one_load_finds_another_heade
 
 
 class TestWhereAReadWentWrong:
-    """A flatread.next read's ``ReadError`` carries the row, the label and the member, as values beside its message."""
+    """A read's ``ReadError`` carries the row, the label and the member, as values beside its message."""
 
     def test_a_cell_names_its_row_and_label(self) -> None:
         with pytest.raises(ReadError) as caught:
@@ -1379,7 +1378,7 @@ class _WhereName(msgspec.Struct, frozen=True, gc=False):
 
 
 class TestThousandsZippedOrBareAndTranscoded:
-    """Three stages the class-per-quirk readers had: ThousandsCsv, ZippedOrBare and Transcoded, as next's values."""
+    """Three stages: Thousands, a zip of a member or the body bare, and Transcoded."""
 
     class Volume(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -4668,7 +4667,7 @@ class TestABiffWorkbook:
     """A BIFF3 or BIFF4 workbook, which calamine cannot open: ``Sheet`` reads it by xlrd."""
 
     class AsText(msgspec.Struct, frozen=True, gc=False):
-        """7.x's ``_Biff`` of ``tests/test_flat.py``, each date, boolean and number cell read as its text."""
+        """A BIFF3 sheet's row, each date, boolean and number cell read as its text."""
 
         when: Annotated[str, Label("When"), AsWritten()]
         flag: Annotated[str, Label("Flag"), AsWritten()]
@@ -4974,7 +4973,7 @@ class TestASectionedFile:
 
     @classmethod
     def _wpsr(cls, at: int, count: int = 2, pattern: re.Pattern[str] | None = None) -> fr.Reader[_Stub]:
-        """Return EIA's ``_Table`` as next's stages: its table *at*."""
+        """Return the reader of EIA's table *at*."""
         long = fr.Long(
             keys=re.compile(r"(?!STUB_)\s*(?P<heading>.*?)\s*", re.DOTALL),
             key_count=2,
@@ -5073,7 +5072,7 @@ class TestASectionedFile:
             (lambda: fr.Sectioned(re.compile("x"), at=2, count=2), r"^the file's 2 tables have no table 2$"),
             (lambda: fr.Sectioned(re.compile("x"), at=-1), r"^the file's 1 tables have no table -1$"),
             (
-                lambda: fr.Sectioned(re.compile(rb"x")),  # ty: ignore[invalid-argument-type] (7.x's _section may be)
+                lambda: fr.Sectioned(re.compile(rb"x")),  # ty: ignore[invalid-argument-type] (a pattern of bytes, refused)
                 r"^a table's header line is matched by a regex compiled from str, not re\.compile\(b'x'\)$",
             ),
         ],
@@ -5300,7 +5299,7 @@ class TestAnSdmxDataSetsSeries:
     """
 
     class Series(msgspec.Struct, frozen=True, gc=False):
-        """7.x's ``_Series`` of ``tests/test_sdmx.py``: its ``title`` is the text of its ``Title`` annotation."""
+        """A series: its ``title`` is the text of its ``Title`` annotation."""
 
         series_name: str
         freq: str
