@@ -204,7 +204,8 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Report(blank_lines=...)` is gone**: a report reads its blank lines by its format's `blank_rows`.
   `Text(blank_rows="keep")` hands one to the patterns, as `blank_lines="read"` did, `"drop"` skips it, as the old
   default did, and `"refuse"`, now the default, raises naming its line: a report laid out with blank lines reads under
-  `Text(blank_rows="drop")`.
+  `Text(blank_rows="drop")`. A report's blank line is one of whitespace alone, as a printed report's is and as before,
+  where every other finder's is an empty line: a one-column CSV's line of spaces is that text.
 - **`Cut`, `Found` and `Noted` refuse a format whose `blank_rows` is not `"refuse"`** when the reader is built, as
   `Csv(quote=None, misquoted=True)` is refused: each decides its table's blank rows itself (`Cut` and `Found` drop
   them, a `Noted` table ends at one), so the format's rule would never be read. `Sheet`'s docstring listed `Noted`

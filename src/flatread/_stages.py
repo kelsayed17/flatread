@@ -432,11 +432,12 @@ class Csv:
     Holdings o"``); a cell quoted cleanly still holds its separator. Raises ``LayoutError`` when built for a separator
     or quote that is not one character, ends a line, or is the other, and for *misquoted* where nothing is quoted.
 
-    *blank_rows* is what a blank line inside the table is (one ``csv`` reads as no cells), as ``Sheet``'s is of an
-    empty row, under every finder that reads a table's rows to its end (:class:`Header`, :class:`Preamble`,
-    :class:`Titled`, :class:`Headerless`, and :class:`Given`, :class:`Sectioned` or :class:`Trailer` over one):
-    ``"refuse"``, raised, naming its line; ``"drop"``, no row; ``"keep"``, a row of no values. A :class:`Report`
-    reads its lines by it. A :class:`Noted` table ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, so
+    *blank_rows* is what a blank line inside the table is (an empty one, which ``csv`` reads as no cells: a one-column
+    file's line of spaces is that text), as ``Sheet``'s is of an empty row, under every finder that reads a table's
+    rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Headerless`, and :class:`Given`,
+    :class:`Sectioned` or :class:`Trailer` over one): ``"refuse"``, raised, naming its line; ``"drop"``, no row;
+    ``"keep"``, a row of no values. A :class:`Report` reads its lines by it, a blank one of whitespace alone, as a
+    printed report's is. A :class:`Noted` table ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, so
     each refuses another rule than ``"refuse"`` when the reader is built.
 
     *closing* is a separator closing a line, past its last cell: ``"always"``, every line's, the header's too (a line

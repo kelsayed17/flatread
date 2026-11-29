@@ -96,9 +96,9 @@ class Lines:
     *cells* is a String frame, its columns ``0``, ``1``, ... and a row narrower than the widest padded with nulls;
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
     *numbers* each row's number in the file, which an error names it by. A blank line is a row of no raw text (a
-    delimited file's of one empty cell, a fixed-width file's of none); *blank_rows* is what one inside a table is, as
-    :class:`Cells`' says of an empty row (its format's: ``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no
-    row; ``"keep"``, a row of no values.
+    delimited file's of one empty cell, a fixed-width file's of none), but to a ``Report``, whose blank line is one of
+    whitespace alone; *blank_rows* is what one inside a table is, as :class:`Cells`' says of an empty row (its
+    format's: ``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of no values.
     *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
     otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field: a finder
     of one's own that builds a grid of its lines keeps its format's, and its *blank_rows*

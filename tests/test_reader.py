@@ -2854,6 +2854,23 @@ class TestReport:
         with pytest.raises(ReadError, match=r"^line 2 '' is neither a row"):
             fr.Reader(Word, fr.Text(blank_rows="keep"), table=strict).rows(b"a\n\nb\n")
 
+    @pytest.mark.parametrize("parser", [fr.Text, fr.Csv], ids=["Text", "Csv"])
+    @pytest.mark.parametrize("blank", [b"   ", b" \t "], ids=["spaces", "a tab"])
+    def test_a_blank_line_is_one_of_whitespace_alone_as_a_printed_report_s(
+        self, parser: type[fr.Text | fr.Csv], blank: bytes
+    ) -> None:
+        # Under any other finder, a blank line is an empty one: a one-column CSV's line of spaces is that text.
+        class Word(msgspec.Struct, frozen=True, gc=False):
+            word: str
+
+        report = fr.Report(line=re.compile(r"(?P<word>\w+)"))
+        body = b"a\n" + blank + b"\nb\n"
+        with pytest.raises(ReadError, match=r"^line 2 is blank, which the report's format refuses: "):
+            fr.Reader(Word, parser(), table=report).rows(body)
+        assert fr.Reader(Word, parser(blank_rows="drop"), table=report).rows(body) == [Word("a"), Word("b")]
+        with pytest.raises(ReadError, match=rf"^line 2 {re.escape(repr(blank.decode()))} is neither a row"):
+            fr.Reader(Word, parser(blank_rows="keep"), table=report).rows(body)  # handed to the patterns
+
     def test_text_lines_split_at_a_lone_cr_too_in_utf_8_alone(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
             word: str
@@ -3576,6 +3593,15 @@ class TestACsvsBlankLines:
         reader = fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows))
         _hold(b"Symbol\nAAA\n\nBBB\n", outcome, reader.rows)
         _hold(b"Symbol\r\nAAA\r\n\r\nBBB\r\n", outcome, reader.rows)
+
+    @pytest.mark.parametrize(("parser", "spaces"), [(fr.Csv, "   "), (fr.Text, None)], ids=["Csv", "Text"])
+    def test_a_line_of_spaces_is_no_blank_line_but_a_row(
+        self, parser: type[fr.Csv | fr.Text], spaces: str | None
+    ) -> None:
+        # A blank line is an empty one, but a Report's: a CSV's line of spaces is its text, a Text's a cell of none.
+        for blank_rows in ("refuse", "drop", "keep"):
+            rows = fr.Reader(self.Symbol, parser(blank_rows=blank_rows)).rows(b"Symbol\nAAA\n   \nBBB\n")
+            assert rows == [self.Symbol(2, "AAA"), self.Symbol(3, spaces), self.Symbol(4, "BBB")]
 
     @pytest.mark.parametrize(
         ("blank_rows", "outcome"),
