@@ -5,7 +5,7 @@
 //! is found. Each part calamine reads of an `.xlsx`, as it opens it and as it reads a sheet, is held to the bytes it
 //! inflates to before calamine reads it, and its shared strings to their count (`rust/xlsx.rs`). An `.xls` workbook
 //! (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells at once: flatread bounds its sheets before
-//! (`flatread._excel._check_xls_span`).
+//! (`rust/xls.rs`).
 //!
 //! A sheet's grid is its rows from the first, to its last holding a cell, and its columns from the first holding one
 //! to the last: each cell a text, a number, a boolean or a moment (a date or time cell, on Excel's serial days), its

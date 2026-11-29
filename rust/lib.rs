@@ -9,6 +9,7 @@ mod sdmx;
 mod sheet;
 mod stream;
 mod typing;
+mod xls;
 mod xlsx;
 mod xml;
 
@@ -87,6 +88,14 @@ impl Workbook {
         });
         Ok((text, kinds, floats, moments, read.first))
     }
+}
+
+/// Why the `.xls` *body* is refused before calamine opens it, or `None` to open it (`rust/xls.rs`): calamine builds every
+/// sheet as it opens the workbook, so each sheet's span, and each DIMENSIONS record, is held to *cells* cells and
+/// *columns* columns, and the sheets to *cells* cells in all.
+#[pyfunction]
+fn check_xls(py: Python<'_>, body: &[u8], cells: usize, columns: usize) -> Option<String> {
+    py.detach(|| xls::check(body, sheet::Bounds { cells, columns }).err())
 }
 
 /// A sheet's or a workbook's refusal as `SheetError`, its message and its row; calamine's own error as `ValueError`.
@@ -409,6 +418,7 @@ fn read_moments(
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
     m.add_function(wrap_pyfunction!(read_moments, m)?)?;
+    m.add_function(wrap_pyfunction!(check_xls, m)?)?;
     m.add_function(wrap_pyfunction!(reads_moments, m)?)?;
     m.add_function(wrap_pyfunction!(split_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(type_plain, m)?)?;

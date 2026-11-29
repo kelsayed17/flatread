@@ -25,6 +25,7 @@ import flatread as fr
 from flatread import _excel
 from flatread import extend as fx
 from flatread.errors import ReadError, UnknownLayoutError
+from tests.support import xls_bound
 from tests.support.compound import FREE, compound, with_word
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import Cell, workbook
@@ -606,7 +607,7 @@ def test_a_moment_cell_no_one_moment_in_its_fields_zone_is_refused() -> None:
 #:     book.save("booleans_and_errors.xls")
 _XLWT = (Path(__file__).parent / "support" / "booleans_and_errors.xls").read_bytes()
 #: Its workbook stream, 4,096 bytes of BIFF8 records and padding; and the records alone, under the mini cutoff.
-_STREAM = _excel._Compound(_XLWT).workbook() or b""
+_STREAM = xls_bound._Compound(_XLWT).workbook() or b""
 _RECORDS = _STREAM[: _STREAM.rfind(b"\x0a\x00\x00\x00") + 4]
 #: Documents of it laid out as :func:`tests.support.compound.compound` lays them out: the FAT sector 0, the directory
 #: sector 1 (at offset 1,024, each entry 128 bytes); with a stream ``x`` of 4 bytes, the mini FAT sector 2.
@@ -645,7 +646,7 @@ def test_an_xls_workbooks_boolean_cells_read_and_its_error_cells_are_refused() -
 )
 def test_an_xls_workbook_stream_bounded_is_the_one_calamine_reads(body: bytes) -> None:
     """Found as calamine finds it, the first of Workbook, Book, WORKBOOK and BOOK held: the stream bounded is read."""
-    assert _excel._Compound(body).workbook() in {_STREAM, _RECORDS}
+    assert xls_bound._Compound(body).workbook() in {_STREAM, _RECORDS}
     assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).rows() == [
         ("Name", "Held", "Share"),
         ("a", "true", "1.5"),
