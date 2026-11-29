@@ -1,7 +1,7 @@
 # A native core and the 1.0 API
 
-Status: steps 1 to 3 done on `claude/flatread-api-rust-perf`, and step 4's ports on `claude/flatread-1.0-ports`,
-2026-11-27.
+Status, 2026-11-28: steps 1 to 3, step 4's ports and step 5's date kernel are done; deleting 7.x (step 4) and the
+SDMX grid's kernel (step 5) remain.
 
 ## Intent
 
@@ -36,7 +36,7 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    the protocols for writing a stage of your own in one module of their own. Internals such as the engine, the read
    context and the grids are not part of the reader-author's surface.
 2. **Rust where the time is.** One tokenizer for delimited text with `csv.reader`'s exact semantics replaces all four
-   CSV readings and the typed fast path. One pass types plain text columns. Structs are built from the frame in Rust.
+   CSV readings and the typed fast path. One pass types plain text columns, and one reads dates and times.
 3. **Nothing read differently.** Each kernel is held to an oracle in the test suite: Python's `csv` module for the
    tokenizer, and the polars expressions it replaces for the typer. Hypothesis tests compare the two on generated
    bodies.
@@ -44,15 +44,16 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 ## Non-goals
 
 - A third output (an iterator, a lazy frame, an Arrow table). The two outputs are the API.
-- Rewriting what is already native: polars' date parsing (chrono), calamine's sheet load, zlib's inflate.
+- Rewriting what is already native and is the cost itself: calamine's sheet load, zlib's inflate. (polars' date
+  parsing was native too, but reading a date exactly took three more passes and a join: step 5 moved it.)
 - PDF in Rust. pdfminer is the cost, and a PDF parser is its own project.
 
 ## Approaches
 
 - **A. A Rust extension inside flatread (chosen).** A PyO3 module `flatread._native`, built by maturin, in the same
-  style as fnquant-kernels: edition 2024, `unsafe_code = "forbid"`, release profile. Columns cross into polars as Arrow
-  arrays through the Arrow PyCapsule interface (`pyo3-arrow`), so flatread depends on no polars crate and no polars
-  version.
+  style as fnquant-kernels: edition 2024, `unsafe_code` denied (three calls allowed where they stand, each with its
+  proof), release profile. Columns cross into polars as Arrow arrays through the Arrow PyCapsule interface
+  (`rust/stream.rs`, on arrow-rs's C stream), so flatread depends on no polars crate and no polars version.
 - **B. pyo3-polars, typing inside a polars plugin.** It would put the kernels in polars expressions, but it ties
   every wheel to polars' Rust ABI and version, and builds the polars crate (minutes per build).
 - **C. Keep Python and merge the collects.** This is cheapest and gains perhaps 1.5x on the fast path. It does
@@ -60,7 +61,7 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 
 ## The design
 
-### Native core (`src/lib.rs` → `flatread._native`)
+### Native core (`rust/lib.rs` → `flatread._native`)
 
 - `split_csv(body, separator, quote, strict)` returns one Arrow record batch: the cell columns `0..w` (Utf8View, an
   empty cell null, a short row padded with nulls), and `width`, `raw` and `number` per row. A row is what
@@ -69,8 +70,17 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   separator or a line end raises; in loose mode (`misquoted`), it is text, and a quoted cell open at the end runs to
   the end. The errors carry `csv`'s own wording, so messages do not change.
 - `type_plain(frame, fields, null_values, exact)`: one pass over each text column for an `int`, `float`, `bool` or
-  `str` field, with null words, exact mode and underflow, the columns over a thread a core past 50,000 cells. A
-  column holding a cell its field refuses comes back refused, and the engine types it again in polars to name the cell.
+  `str` field, with null words, exact mode and underflow, each column cut in pieces of 16,384 rows, a thread a core
+  past 50,000 cells. A column holding a cell its field refuses comes back refused, and the engine types it again in
+  polars to name the cell.
+- `split_fixed(frame, spans)`: a fixed-width file's lines cut at their spans, as `Fixed`'s grid cut them in polars. A
+  line laid out (as long as the last span's end, only spaces between its spans) holds each span's characters
+  stripped of spaces; any other line holds none.
+- `read_moments(frame, formats, kind, end, nulls)`: a date, time-of-day or time column read by its field's formats,
+  each cell as `_moment` read it in polars: chrono took each number greedily and `strftime` refused a cell it writes
+  otherwise; a period is matched by its pattern. Blank cells and the file's words for no value are blanked in the
+  same pass, and a run of one cell (a long table's date) is read once. A zone, any other directive, or a leap second
+  is polars' to read.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' and calamine's already are.
 
 ### Public API (1.0)
@@ -104,7 +114,8 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
    `claude/flatread-1.0-ports` branch (`Fixed`, `Joined`, `Cell`, `Xml` and `XmlRecords`). Deleting 7.x and the
    move to the top level wait on the gaps below.
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
-   read) and the SDMX grid (a Python loop over lxml's events).
+   read; done, `read_moments`) and the SDMX grid (a Python loop over lxml's events, some 28 ms of the benchmark's
+   32: the one path where `next` only matches 7.x).
 
 ## What `next` still lacks before 7.x goes
 

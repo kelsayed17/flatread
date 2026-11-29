@@ -21,7 +21,8 @@ memchr = "2"
 pyo3 = { version = "0.30.1", features = ["extension-module"] }
 
 [lints.rust]
-# One unsafe call, `StringViewArray::new_unchecked` in rust/csv.rs, allowed where it stands with its proof.
+# Three unsafe calls, each allowed where it stands with its proof: `StringViewArray::new_unchecked` in rust/csv.rs and
+# rust/typing.rs, and `RecordBatchStreamReader::from_raw` in rust/stream.rs.
 unsafe_code = "deny"
 
 [lints.clippy]
