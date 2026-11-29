@@ -199,10 +199,11 @@ engine types a table's plain columns in pieces of 16,384 rows, a thread a core, 
 take every core, as a wide table's many did. `Long` gathers each long column from the wide table, where it unpivoted
 the table and then put its rows in record order. `Fixed` cuts its lines at their spans in the native core
 (`tests/test_native.py` holds it to the polars expressions it replaces). `Sdmx` counts a series' observations in
-libxml2, and `Observations` checks its four rules in one pass. On the benchmark's bodies (`benchmarks/test_speed.py`,
-best of 15 on an M2 Pro), a long table reads in 5.8 ms where it read in 8.5 (7.x's `LongFile` takes 6.9), a
-fixed-width file in 2.9 ms where 4.8 (7.x's 4.2), the 3 MB CSV in 7.2 ms where 7.9, and an SDMX message in 34.5 ms
-where 36.8 (7.x's 33.4).
+libxml2, and `Observations` checks its four rules in one pass. A long table whose header writes `_row` or `_key`,
+the names its own columns took, reads as any other, where polars raised its own `DuplicateError`. On the
+benchmark's bodies (`benchmarks/test_speed.py`, best of 15 on an M2 Pro), a long table reads in 5.8 ms where it read
+in 8.5 (7.x's `LongFile` takes 6.9), a fixed-width file in 2.9 ms where 4.8 (7.x's 4.2), the 3 MB CSV in 7.2 ms
+where 7.9, and an SDMX message in 34.5 ms where 36.8 (7.x's 33.4).
 
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 

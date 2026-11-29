@@ -2281,6 +2281,12 @@ class Long:
         by_label = {label: name for name, label in record} | dict(besides)
         index = [by_label[column.label] for column in fields if column.label in by_label]
         lacked = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
+        # Long row i is record row i // width's key i % width (key by key: key i // height's row i % height). Each
+        # column gathers the wide one by it: no unpivot, nor a second pass to put its rows in record order, and no
+        # column of the long table's own beside the struct's, so no heading can be one.
+        height, width = table.cells.height, len(keyed)
+        at = pl.int_range(height * width, eager=True)
+        rows, of = (at % height, at // height) if self.by_key else (at // width, at % width)
 
         def long(
             frame: pl.DataFrame | None, kind: pl.DataType | type[pl.DataType], *, text: bool
@@ -2289,11 +2295,7 @@ class Long:
                 return None
             if keyed:
                 return stacked(frame, kind, text=text)
-            cells = (
-                frame.select(index)
-                .clear()
-                .with_columns(pl.lit(None, kind).alias("_key"), pl.lit(None, kind).alias(value.label))
-            )
+            cells = frame.select(index).clear().with_columns(pl.lit(None, kind).alias(value.label))
             out = [
                 pl.col(by_label[column.label]).alias(column.label)
                 if column.label in by_label
@@ -2304,14 +2306,11 @@ class Long:
             return cells.select(*out, value.label)
 
         def stacked(frame: pl.DataFrame, kind: pl.DataType | type[pl.DataType], *, text: bool) -> pl.DataFrame:
-            # Long row i is record row i // width's key i % width (key by key: key i // height's row i % height). Each
-            # column gathers the wide one by it: no unpivot, nor a second pass to put its rows in record order.
-            height, width = frame.height, len(keyed)
-            at = pl.int_range(height * width, eager=True)
-            rows, of = (at % height, at // height) if self.by_key else (at // width, at % width)
-            # Key by key, one chunk: a gather from many chunks costs some three times one from one.
-            values = pl.lit(pl.concat([frame[name] for name in keyed], rechunk=True))
-            columns = [pl.lit(rows).alias("_row")]
+            # Key by key in one chunk (a gather from many costs some three times one from one), in the keyed columns'
+            # supertype, as unpivot wrote them: a format's typed columns (a Derived one's) may be of several types.
+            stacked_values = [frame.select(pl.col(name).alias(value.label)) for name in keyed]
+            values = pl.lit(pl.concat(stacked_values, how="vertical_relaxed", rechunk=True)[value.label])
+            columns = []
             for column in fields:
                 name = by_label.get(column.label)
                 cells = pl.lit(frame[name]).gather(pl.lit(rows)) if name is not None else pl.lit(None, kind)
@@ -2333,11 +2332,9 @@ class Long:
             text = cells[value.label]
             keep = (text.str.strip_chars().fill_null("") != "") & ~text.is_in(list(nulls))
             frames = [None if f is None else f.filter(keep) for f in frames]
-        numbers = (
-            table.numbers.gather(typing.cast("pl.DataFrame", frames[0])["_row"]) if keyed else table.numbers.clear()
-        )
+            rows = rows.filter(keep) if keyed else rows
+        numbers = table.numbers.gather(rows) if keyed else table.numbers.clear()
         table = dataclasses.replace(table, written=frozenset(key.label for key in keys))
-        frames = [None if f is None else f.drop("_row", strict=False) for f in frames]
         return table.with_frames(frames, numbers)
 
 
@@ -2383,8 +2380,14 @@ class Observations:
             (normal & ~value.str.contains(f"^(?:{self.number})$"), "is not a number"),
             (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker"),
         )
-        wrong = cells.select(condition.alias(str(at)) for at, (condition, _) in enumerate(checks))  # in one pass
-        for refused, (_, what) in zip(wrong.iter_columns(), checks, strict=True):
+        try:  # the four in one pass
+            wrong: list[pl.Series] | None = list(
+                cells.select(condition.alias(str(at)) for at, (condition, _) in enumerate(checks)).iter_columns()
+            )
+        except pl.exceptions.PolarsError:  # a pattern or format polars refuses: a check before it still raises first
+            wrong = None
+        for at, (condition, what) in enumerate(checks):
+            refused = cells.select(condition).to_series() if wrong is None else wrong[at]
             if refused.any():
                 row = cells.row(int(refused.arg_true()[0]), named=True)
                 msg = f"the observation {row} in {read.member} {what}"
