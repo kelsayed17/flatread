@@ -40,7 +40,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `GridFile`, `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut()` under the format (a `Parser` of one's own for a grid of its own), `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
 | `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option but `_header_needs_rows`, the reader's `empty`, `Long(repeats=True)` |
 | `FixedWidthFile` | `Fixed()` and `Span` fields; a file laid out for print, `Text()` under `Report(...)` |
-| `TextFile`, `ReportFile`, `KeyedReport` | `Text()`, `Text()` under `Report(...)`, `shape=Keyed(...)` |
+| `TextFile`, `ReportFile`, its `_blank_lines`, `KeyedReport` | `Text()`, `Text(blank_rows="drop")` under `Report(...)`, `Text(blank_rows="keep")` for `"read"`, `shape=Keyed(...)` |
 | `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
 | `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
 | `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
@@ -186,6 +186,19 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `table_header`, `table_cells` and `cell_text`, the helpers an `Html` subclass lays a table out by, each loading the
   HTML parser on its first use, and `Root`, the root an `XmlRecords`' namespaces callable is handed, where each was
   private to `flatread._html` or `flatread._markup`.
+- **`Text` and `Fixed` take `blank_rows`**, as `Csv` and `Sheet` do, carried on the grid and held by every finder that
+  reads a table's rows to its end: `"refuse"` (the default) raises `ReadError` naming its line, `"drop"` reads no row,
+  and `"keep"` a row of no values. A fixed-width blank line refused raises that `ReadError`, a CSV's, where it raised
+  `RaggedRowError`.
+- **`Report(blank_lines=...)` is gone**: a report reads its blank lines by its format's `blank_rows`.
+  `Text(blank_rows="keep")` hands one to the patterns, as `blank_lines="read"` did, `"drop"` skips it, as the old
+  default did, and `"refuse"`, now the default, raises naming its line: a report laid out with blank lines reads under
+  `Text(blank_rows="drop")`.
+- **`Cut`, `Found` and `Noted` refuse a format whose `blank_rows` is not `"refuse"`** when the reader is built, as
+  `Csv(quote=None, misquoted=True)` is refused: each decides its table's blank rows itself (`Cut` and `Found` drop
+  them, a `Noted` table ends at one), so the format's rule would never be read. `Sheet`'s docstring listed `Noted`
+  among the finders that hold it. A format of one's own states its rule as `blank_rows`, which `Parser`'s docstring
+  names.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
@@ -283,9 +296,10 @@ error cell is its code as text, `#N/A`), its text as fastexcel would write it, u
 
 `flatread.next`'s `Sheet` says what an empty row inside its table is with `blank_rows`, as 7.x's `_blank_rows` does:
 `"refuse"` (the default, as before) raises; `"drop"` reads it as no row; `"keep"`, a row of no values. It holds under
-every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Noted`, `Headerless`,
-and `Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name
-the sheet's own row. `Cut` and `Found` drop their empty rows, as before. A sheet's `Headerless` table now refuses an
+every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Headerless`, and
+`Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name the
+sheet's own row. `Cut` and `Found` drop their empty rows, as before, and a `Noted` table ends at one, so each refuses a
+rule other than `"refuse"` when the reader is built. A sheet's `Headerless` table now refuses an
 empty row too, as 7.x's does, where it read a row of no values: `Sheet(blank_rows="keep")` reads it so. The grid
 carries the rule (`Cells.blank_rows`, in `flatread.next.extend`).
 

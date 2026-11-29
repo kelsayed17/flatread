@@ -407,8 +407,9 @@ class Csv:
     *blank_rows* is what a blank line inside the table is (one ``csv`` reads as no cells), as ``Sheet``'s is of an
     empty row, under every finder that reads a table's rows to its end (:class:`Header`, :class:`Preamble`,
     :class:`Titled`, :class:`Trailer`, :class:`Headerless`, and :class:`Given` or :class:`Sectioned` over one):
-    ``"refuse"``, raised, naming its line; ``"drop"``, no row; ``"keep"``, a row of no values. A :class:`Noted` table
-    ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, whatever it says.
+    ``"refuse"``, raised, naming its line; ``"drop"``, no row; ``"keep"``, a row of no values. A :class:`Report`
+    reads its lines by it. A :class:`Noted` table ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, so
+    each refuses another rule than ``"refuse"`` when the reader is built.
 
     *closing* is a separator closing a line, past its last cell: ``"always"``, every line's, the header's too (a line
     without it raises ``RaggedRowError``, naming it, and so does a quoted cell spanning lines, whose first line ends
@@ -487,10 +488,12 @@ class Fixed:
     span's end with only spaces between its columns, and its row is each span's text stripped of its spaces. Any other
     line (a title, a trailer, a line cut short) is a row of no cells, which no laid-out row is, beside its text: a
     finder reads it by that text, and refuses it as the header or a row of the table with ``RaggedRowError``, naming
-    it. *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one
-    not UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order,
-    or a :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay
-    the cells out.
+    it. Inside the table, a blank line (one of no text) is as *blank_rows* says, as for :class:`Csv`: ``"refuse"``
+    raises ``ReadError``, naming its line; ``"drop"`` reads no row; ``"keep"``, a row of no values.
+    *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one not
+    UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order, or a
+    :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay the
+    cells out.
 
     It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
     of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
@@ -500,6 +503,7 @@ class Fixed:
     exact: typing.ClassVar[bool] = True
 
     final_line_ending: bool | None = None
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
         """Raise ``LayoutError`` unless each of *columns* but *table*'s stated ones names a span, in order."""
@@ -532,7 +536,11 @@ class Fixed:
         # A line not laid out holds no cells: no laid-out row's width (0), whatever the spans' count.
         cells = pl.DataFrame(_native.split_fixed(frame, spans))
         return Lines(
-            cells=cells.drop("width"), widths=cells["width"], raw=frame["line"], numbers=_numbered(frame.height)
+            cells=cells.drop("width"),
+            widths=cells["width"],
+            raw=frame["line"],
+            numbers=_numbered(frame.height),
+            blank_rows=self.blank_rows,
         )
 
 
@@ -558,11 +566,12 @@ class Sheet:
     only spaces, is none. Each row's raw text is its cells joined by tabs up to its last filled one, what a
     :class:`Titled` title matches. *blank_rows* is what an empty row inside the table is, under every finder that
     reads a table's rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Trailer`,
-    :class:`Noted`, :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
+    :class:`Headerless`, and :class:`Beside` or :class:`Given` over one): ``"refuse"``, raised;
     ``"drop"``, a gap no row stands for (Cboe's VXO archive, between two days); ``"keep"``, a row of no values (a table
     whose rows keep their places, CFTC's Swaps Report). Each row keeps its number,
-    so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Cut` and a :class:`Found` drop
-    their empty rows whatever it says.
+    so an error and a ``Numbered(of="file")`` field name the sheet's own row. A :class:`Noted` table ends at an empty
+    row, and a :class:`Cut` and a :class:`Found` drop theirs, so each refuses another rule than ``"refuse"`` when the
+    reader is built.
 
     fastexcel reads the workbook, but for a BIFF3 or BIFF4 one (Excel 3 and 4), known by the record it opens with,
     which calamine cannot open: xlrd reads it, each cell of the kind xlrd reads and its
@@ -1255,6 +1264,16 @@ def _check_header_rule(header: HeaderRule | None) -> None:
         _check_stage(header, "match", "header rule", HeaderRule, ("check",))
 
 
+def _check_blank_rows(format: Parser, finder: str) -> None:  # noqa: A002 (the stage's name)
+    """Refuse a *format* whose ``blank_rows`` is not ``"refuse"`` under a finder that decides its blank rows itself.
+
+    *finder* says what the finder does with one (``a Cut drops a table's empty rows itself``): the rule never reads.
+    """
+    if (blank_rows := getattr(format, "blank_rows", "refuse")) != "refuse":
+        msg = f"{finder}, so it reads no format's blank_rows={blank_rows!r}"
+        raise LayoutError(msg)
+
+
 def _check_finder(finder: TableFinder, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's)
     """Call *finder*'s ``check(columns, format)``, where it has one, as a reader does when it is built."""
     if (check := getattr(finder, "check", None)) is not None:
@@ -1389,8 +1408,8 @@ def _laid(rows: Lines, width: int, whose: str) -> Lines:
     A blank line is refused, naming it, as a sheet's empty row is (:func:`_blanks`); dropped; or kept, a row of no
     values. Any other line of another width raises ``RaggedRowError``, naming it.
     """
-    # A blank line is a row of one empty cell and no text (Lines): a fixed-width file's, of none, is no laid-out line.
-    blank = (rows.raw == "") & (rows.widths == 1)
+    # A blank line is a row of no text (Lines): a delimited file's of one empty cell, a fixed-width file's of none.
+    blank = rows.raw == ""
     wrong = (rows.widths != width) & ~blank
     if rows.blank_rows == "refuse":
         wrong |= blank
@@ -1449,13 +1468,14 @@ def _matched(table: Table, header: HeaderRule | None, read: ReadContext) -> Tabl
 class Header:
     """The table is the grid: its first row the header, every row below it a row.
 
-    A line's row is as wide as the header, unless it is blank and the CSV drops or keeps a blank line (``Csv``'s
-    *blank_rows*); a sheet's header runs to its last filled cell, and a row of the sheet must hold no cell right of it
-    and some cell under it, unless the sheet drops or keeps an empty row (``Sheet``'s *blank_rows*). The header is the
-    struct's labels in order, unless a *header* rule reads it (:class:`Headers`, :class:`Named`), as it does under
-    every finder. A *header_row* past the first (from 1) drops the rows above it unread (a title, a source): the grid's
-    table starts there. With *strip*, each header cell is read stripped of its whitespace (EIA pads some headings),
-    whatever reads it after: the struct's labels in order, a rule, or a shape's keys.
+    A line's row is as wide as the header, unless it is blank and its format drops or keeps a blank line (the
+    *blank_rows* of ``Csv``, ``Text`` or ``Fixed``); a sheet's header runs to its last filled cell, and a row of the
+    sheet must hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row
+    (``Sheet``'s *blank_rows*). The header is the struct's labels in order, unless a *header* rule reads it
+    (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first (from 1) drops the
+    rows above it unread (a title, a source): the grid's table starts there. With *strip*, each header cell is read
+    stripped of its whitespace (EIA pads some headings), whatever reads it after: the struct's labels in order, a rule,
+    or a shape's keys.
     """
 
     header_row: int = 1
@@ -1601,11 +1621,12 @@ class Noted:
             raise LayoutError(msg)
 
     def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
-        """Raise ``LayoutError`` for a table of dated rows under a format that is no sheet's, which stores no date."""
+        """Raise ``LayoutError`` for dated rows under a format that is no sheet's, or one that rules on a blank row."""
         del columns
         if self.ends == "undated" and not isinstance(format, Sheet):
             msg = "a table of dated rows is a sheet's, whose cells say which are dates"
             raise LayoutError(msg)
+        _check_blank_rows(format, "a Noted table ends at its first empty row")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table above the notes, refusing a cell past the first column among them."""
@@ -1646,7 +1667,7 @@ class Headerless:
     *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states (and no
     ``Numbered`` one, which no cell holds), in the struct's order. A line of another width raises ``RaggedRowError``,
     naming its row; a sheet's row may hold no cell right of the table's last column, and its columns are the sheet's
-    first. An empty row, or a blank line, is refused, dropped or kept as the sheet's or the CSV's *blank_rows* says. The
+    first. An empty row, or a blank line, is refused, dropped or kept as its format's *blank_rows* says. The
     *skip* rows above the table are dropped unread (a header the reader does not read); each row keeps its number in
     the file.
     """
@@ -2008,6 +2029,11 @@ class Cut:
             msg = f"a Cut's rows end at the grid's end or a blank row, not {self.ends!r}"
             raise LayoutError(msg)
 
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+        """Raise ``LayoutError`` for a format whose blank rows are not refused: a cut drops its own."""
+        del columns
+        _check_blank_rows(format, "a Cut drops a table's empty rows itself")
+
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table cut from the grid."""
         cells = self._cells(grid, read)
@@ -2153,8 +2179,7 @@ class Found:
             raise LayoutError(msg)
 
     def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
-        """Raise ``LayoutError`` for a key or a section field that is none of *columns*, the fields read from cells."""
-        del format
+        """Raise ``LayoutError`` for a key or a section field no column is, or a format that rules on a blank row."""
         fields = {column.field for column in columns}
         if self.key not in fields:
             msg = f"the key {self.key!r} is no field read from a column"
@@ -2162,6 +2187,7 @@ class Found:
         if self.section_field and self.section_field not in fields:
             msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
             raise LayoutError(msg)
+        _check_blank_rows(format, "a Found drops a table's empty rows itself")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table below the row naming the key field, a column per field (or per cell, *open*)."""

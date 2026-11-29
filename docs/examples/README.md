@@ -296,7 +296,7 @@ ZYME  ZYME  L000000029000000000000000029OSTK
 
 ### `Text`
 
-[`text_file.txt`](text_file.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]))` ([`Text`](../../src/flatread/_reports.py)).
+[`text_file.txt`](text_file.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., framing=[...]))` ([`Text`](../../src/flatread/_reports.py)).
 
 Title, note, header, a survey per line, the `*`/`**` marks and their notes (lines 1-9, 141-144, 185-188, 191-196). `Text` makes each line one cell, and [`Report`](#report) reads each line by the regex its whole text matches: a row's named groups are its fields' cells, a later row TAB-laid as well as spaced, and the titles, header and notes are framing it drops. A year's first row alone writes its year, which a field marked `Carried()` takes down.
 
@@ -1136,9 +1136,9 @@ Request Type: Exhibit,,,,,,,,,,
 
 ### `Report`
 
-[`report_file.txt`](report_file.txt), an excerpt of a file NOAA publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...]), cells=[fr.Padded()], null_values=["-999"])` ([`Report`](../../src/flatread/_reports.py)).
+[`report_file.txt`](report_file.txt), an excerpt of a file NOAA publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., header_lines=[...], framing=[...]), cells=[fr.Padded()], null_values=["-999"])` ([`Report`](../../src/flatread/_reports.py)).
 
-A report laid out for a page: titles stating the period and season start, a legend, a five-line column header, then row lines (first four and the last). `Report` reads each line by the regex its whole text matches: `line`, a row's, its named groups the fields' cells; `header_lines`, the header's five lines in order; `framing`, the titles and legend, dropped. `-999` is the legend's word for no value.
+A report laid out for a page: titles stating the period and season start, a legend, a five-line column header, then row lines (first four and the last), blank lines between them, which `Text(blank_rows="drop")` skips (the default refuses one, naming it). `Report` reads each line by the regex its whole text matches: `line`, a row's, its named groups the fields' cells; `header_lines`, the header's five lines in order; `framing`, the titles and legend, dropped. `-999` is the legend's word for no value.
 
 Its twin: [`Keyed`](#keyed) reads a row's last cells as a run of values, one per key a header line names, and gives a row per key, where this gives a record per row line.
 
@@ -1190,7 +1190,7 @@ CIK|Company Name|Form Type|Date Filed|Filename
 
 ### `Report(last_line=...)`
 
-[`report_file-end.txt`](report_file-end.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...], last_line=re.compile(r" +\*{5} END OF REPORT \*{5} *")))` ([`Report`](../../src/flatread/_reports.py)).
+[`report_file-end.txt`](report_file-end.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., header_lines=[...], framing=[...], last_line=re.compile(r" +\*{5} END OF REPORT \*{5} *")))` ([`Report`](../../src/flatread/_reports.py)).
 
 The report's last line that is not blank is `***** END OF REPORT *****`, after class and grand totals; its head kept too (lines 1-14, 26553-26563). A report whose last such line is another was cut short: `TruncatedFileError`. Each class's name (` American Airlines Group, Inc.`) is a framing line whose group states the `name` field for the rows below it.
 
@@ -1224,7 +1224,7 @@ The report's last line that is not blank is `***** END OF REPORT *****`, after c
 
 ### `Report`, at fixed places
 
-[`fixed_width_file.txt`](fixed_width_file.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=re.compile(r"(?P<name>.{27}) +(?P<rank>\d+) +..."), framing=[...]), cells=[fr.Padded(), fr.Thousands()])` ([`Report`](../../src/flatread/_reports.py)).
+[`fixed_width_file.txt`](fixed_width_file.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=re.compile(r"(?P<name>.{27}) +(?P<rank>\d+) +..."), framing=[...]), cells=[fr.Padded(), fr.Thousands()])` ([`Report`](../../src/flatread/_reports.py)).
 
 The large bank list: titles, a three-line header over a rule of dashes per column, banks at fixed places, each holding company's name wrapping onto the line below, the closing rule and summary (lines 1-14, 10256-10264). [`Fixed`](#fixed) reads a clean table, a laid-out line per row; here the wrapped names and blank lines stand among the rows, so a `Report` reads each bank's line by its places and drops the rest as framing, the wrapped names too. The `As of` title states the date on every row.
 
@@ -1452,7 +1452,7 @@ cntry_code,cntry_name,market_value_residence_2003,market_value_nationality_2003,
 
 ### `Keyed`
 
-[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
+[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
 
 TIC table 5: titles, a `Country` header naming 13 months (the keys), each row a country then a run of 13 TAB-separated values, read a row per month; notes below. The header line is framing whose group, named for the key field, states the keys, and a row's group named for the value field holds its run of values.
 
@@ -1820,5 +1820,5 @@ Only the synthetic bodies in the tests reach these, so they have no excerpt:
 - `Spilled` (SEC files): the 2004 Q3 to 2005 Q1 files whose descriptions hold a bar are not recorded.
 - `Header(strip=True)` (EIA files): no recorded header cell is padded.
 - `AsWritten()` on a text file's field (SEC files): every recorded index, log and roster reads the same without it.
-- `Report(blank_lines="read")` (SEC files): no recorded index has a blank line below its rule.
+- `Text(blank_rows="keep")` under `Report` (SEC files): no recorded index has a blank line below its rule.
 - `Text(splitlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.

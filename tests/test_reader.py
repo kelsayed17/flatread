@@ -2438,7 +2438,7 @@ class TestReport:
 
     def test_rows_are_read_among_their_framing(self) -> None:
 
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), null_values=["n.a."])
+        reader = fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=self._sales(), null_values=["n.a."])
         assert reader.rows(_SALES) == [
             _Sale(dt.date(2026, 11, 6), "NORTH", "MAIN ST", 12, 1.5),
             _Sale(dt.date(2026, 11, 6), "NORTH", "MILL", 3, None),
@@ -2448,7 +2448,7 @@ class TestReport:
 
     def test_a_line_of_no_kind_raises_naming_it(self) -> None:
 
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), null_values=["n.a."])
+        reader = fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=self._sales(), null_values=["n.a."])
         with pytest.raises(
             ReadError, match=r"^line 8 ' MILL n\.a\.' is neither a row nor a line framing the table$"
         ) as e:
@@ -2458,7 +2458,9 @@ class TestReport:
     def test_a_report_cut_short_of_its_last_line_raises(self) -> None:
 
         last_line = re.compile(r" +\*+ END OF REPORT \*+ *")
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(last_line=last_line), null_values=["n.a."])
+        reader = fr.Reader(
+            _Sale, fr.Text(blank_rows="drop"), table=self._sales(last_line=last_line), null_values=["n.a."]
+        )
         ended = _SALES + b"  ***** END OF REPORT *****\n\n"
         assert reader.rows(ended) == [
             _Sale(dt.date(2026, 11, 6), "NORTH", "MAIN ST", 12, 1.5),
@@ -2473,9 +2475,9 @@ class TestReport:
         framing = (*self._FRAMING, re.compile(r"NO SALES"))
         report = fr.Report(line=self._LINE, header_lines=self._HEADER_LINES, framing=framing)
         empty = _SALES.split(b"REGION NORTH")[0] + b"NO SALES\n"
-        assert fr.Reader(_Sale, fr.Text(), table=report, empty=True).rows(empty) == []
+        assert fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=report, empty=True).rows(empty) == []
         with pytest.raises(EmptyBodyError, match=r"^the report holds no rows$"):
-            fr.Reader(_Sale, fr.Text(), table=report).rows(empty)
+            fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=report).rows(empty)
         with pytest.raises(UnknownLayoutError, match="no column header"):
             fr.Reader(_Sale, fr.Text(), table=report, empty=True).rows(
                 b"SALES REPORT   DAY 11/06/2026   PAGE 1\nNO SALES\n"
@@ -2498,14 +2500,16 @@ class TestReport:
             framing=self._FRAMING,
             last_line=re.compile(r"STORES +(\d+)"),
         )
-        reader = fr.Reader(_Sale, fr.Text(), table=report, null_values=["n.a."])
+        reader = fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=report, null_values=["n.a."])
         assert len(reader.rows(_SALES + b"STORES 3\n")) == 3
         with pytest.raises(ReadError, match="the report counts 4 stores, and holds 3"):
             reader.rows(_SALES + b"STORES 4\n")
 
     def test_thousands_cleans_a_report_s_numbers_naming_the_line(self) -> None:
 
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), cells=[fr.Thousands()], null_values=["n.a."])
+        reader = fr.Reader(
+            _Sale, fr.Text(blank_rows="drop"), table=self._sales(), cells=[fr.Thousands()], null_values=["n.a."]
+        )
         assert reader.rows(_SALES.replace(b"MAIN ST       12", b"MAIN ST    1,200"))[0].units == 1200
         with pytest.raises(ReadError, match=r"the 'units' cell '12,00' is not a whole number: row 7$"):
             reader.rows(_SALES.replace(b"MAIN ST       12", b"MAIN ST    12,00"))
@@ -2534,15 +2538,22 @@ class TestReport:
             with pytest.raises(EncodingError, match=r"^the body is not UTF-8: 'utf-8' codec can't decode byte 0xe9"):
                 reader.rows(b"abc 1\nd\x00\xe9 2\n")
 
-    def test_a_blank_line_read_is_a_line_of_its_kind(self) -> None:
+    def test_a_blank_line_is_refused_skipped_or_read_as_its_format_says(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
             word: str
 
-        report = fr.Report(line=re.compile(r"(?P<word>\w+)"), framing=[re.compile("")], blank_lines="read")
-        assert fr.Reader(Word, fr.Text(), table=report).rows(b"a\n\nb\n") == [Word("a"), Word("b")]
-        strict = fr.Report(line=re.compile(r"(?P<word>\w+)"), blank_lines="read")
+        report = fr.Report(line=re.compile(r"(?P<word>\w+)"), framing=[re.compile("")])
+        with pytest.raises(ReadError, match=r"^line 2 is blank, which the report's format refuses: ") as caught:
+            fr.Reader(Word, fr.Text(), table=report).rows(b"a\n \nb\n")
+        assert caught.value.row == 2
+        for blank_rows in ("drop", "keep"):  # skipped, or read as framing
+            assert fr.Reader(Word, fr.Text(blank_rows=blank_rows), table=report).rows(b"a\n\nb\n") == [
+                Word("a"),
+                Word("b"),
+            ]
+        strict = fr.Report(line=re.compile(r"(?P<word>\w+)"))
         with pytest.raises(ReadError, match=r"^line 2 '' is neither a row"):
-            fr.Reader(Word, fr.Text(), table=strict).rows(b"a\n\nb\n")
+            fr.Reader(Word, fr.Text(blank_rows="keep"), table=strict).rows(b"a\n\nb\n")
 
     def test_text_lines_split_at_a_lone_cr_too_in_utf_8_alone(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
@@ -2566,7 +2577,6 @@ class TestReport:
         ("report", "words"),
         [
             ({"line": "nope"}, "compiled from str"),
-            ({"line": re.compile("x"), "blank_lines": "skip"}, "not 'skip'"),
             ({"line": re.compile("x"), "preamble": True}, "it names none"),
         ],
     )
@@ -2587,7 +2597,7 @@ class TestReport:
 
         reader = fr.Reader(
             _Shares,
-            fr.Text(),
+            fr.Text(blank_rows="drop"),
             table=fr.Report(
                 line=re.compile(r"(?P<holder>[A-Z][a-z]+) +(?P<value>[-0-9. ]+?) *"),
                 framing=[re.compile(r"HOLDER +(?P<month>\S.*?) *")],
@@ -3319,10 +3329,57 @@ class TestACsvsBlankLines:
         assert (symbols("drop"), symbols("keep")) == (["AAA", "BBB"], ["AAA", None, "BBB"])
 
     @pytest.mark.parametrize("table", [fr.Cut(), fr.Found(key="symbol")], ids=["Cut", "Found"])
-    def test_a_cut_and_a_found_table_drop_it_whatever_it_says(self, table: fx.TableFinder) -> None:
-        for blank_rows in ("refuse", "drop", "keep"):
-            reader = fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows), table=table)
-            assert reader.rows(b"Symbol\nAAA\n\nBBB\n") == [self.Symbol(2, "AAA"), self.Symbol(4, "BBB")]
+    def test_a_cut_and_a_found_table_drop_it_and_take_no_other_rule(self, table: fx.TableFinder) -> None:
+        reader = fr.Reader(self.Symbol, fr.Csv(), table=table)
+        assert reader.rows(b"Symbol\nAAA\n\nBBB\n") == [self.Symbol(2, "AAA"), self.Symbol(4, "BBB")]
+        for blank_rows in ("drop", "keep"):
+            with pytest.raises(
+                LayoutError,
+                match=rf"^a \w+ drops a table's empty rows itself, so it reads no format's blank_rows='{blank_rows}'$",
+            ):
+                fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows), table=table)
+
+    @pytest.mark.parametrize(
+        ("table", "parser", "finder"),
+        [
+            (fr.Noted(), fr.Csv(blank_rows="keep"), r"a Noted table ends at its first empty row"),
+            (fr.Noted(ends="undated"), fr.Sheet(blank_rows="keep"), r"a Noted table ends at its first empty row"),
+            (fr.Beside(table=fr.Noted()), fr.Sheet(blank_rows="keep"), r"a Noted table ends at its first empty row"),
+            (fr.Cut(), fr.Sheet(blank_rows="keep"), r"a Cut drops a table's empty rows itself"),
+            (fr.Found(key="symbol"), fr.Sheet(blank_rows="keep"), r"a Found drops a table's empty rows itself"),
+            (fr.Cut(), fr.Text(blank_rows="keep"), r"a Cut drops a table's empty rows itself"),
+        ],
+        ids=["Noted", "Noted, a sheet", "Beside over Noted", "Cut, a sheet", "Found, a sheet", "Cut, a text"],
+    )
+    def test_a_finder_that_decides_its_blank_rows_refuses_a_format_s_rule_when_built(
+        self, table: fx.TableFinder, parser: fx.Parser, finder: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=rf"^{finder}, so it reads no format's blank_rows='keep'$"):
+            fr.Reader(self.Symbol, parser, table=table)
+
+    class Spanned(msgspec.Struct, frozen=True, gc=False):
+        row: Annotated[int, fr.Numbered(of="file")]
+        symbol: Annotated[str | None, Label("Symbol"), Span(0, 6)]
+
+    @pytest.mark.parametrize(
+        ("row", "parser", "body"),
+        [
+            (Symbol, fr.Text, b"Symbol\nAAA\n\nBBB\n"),
+            (Spanned, fr.Fixed, b"Symbol\nAAA   \n\nBBB   \n"),
+        ],
+        ids=["Text", "Fixed"],
+    )
+    def test_a_text_s_and_a_fixed_width_file_s_blank_line_is_a_csv_s(
+        self, row: type[msgspec.Struct], parser: type[fr.Text | fr.Fixed], body: bytes
+    ) -> None:
+        def symbols(blank_rows: Literal["refuse", "drop", "keep"]) -> list[str | None]:
+            rows = fr.Reader(row, parser(blank_rows=blank_rows)).rows(body)
+            return [typing.cast("typing.Any", read).symbol for read in rows]
+
+        with pytest.raises(ReadError, match=r"^row 3 is empty, and a table's rows run to its end$") as caught:
+            symbols("refuse")
+        assert (type(caught.value), caught.value.row) == (ReadError, 3)
+        assert (symbols("drop"), symbols("keep")) == (["AAA", "BBB"], ["AAA", None, "BBB"])
 
     def test_a_rule_of_another_word_is_refused_when_built(self) -> None:
         skip: typing.Any = "skip"
@@ -3446,7 +3503,7 @@ def test_a_fixed_width_file_reads_or_raises_with_a_header_and_without(
         (_SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n", RaggedRowError, "row 2 has 0 fields"),
         (_SPANNED_HEADER + b"AB   1 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
         (_SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
-        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", RaggedRowError, "row 4 has 0 fields"),
+        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", ReadError, r"^row 4 is empty, and a table's rows run to its end$"),
         (b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS, RaggedRowError, "row 1 .* is not laid out as the header"),
         (b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS, UnknownLayoutError, r"the header \['SYM'.*''\] is not"),
         (_SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n", ReadError, "the 'COUNT' cell '0001x' is not a whole number"),
