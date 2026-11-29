@@ -925,6 +925,18 @@ def test_a_series_the_observations_cannot_read_raises(body: bytes, message: str)
         _observations().frame(body)
 
 
+def test_a_fault_of_a_message_s_xml_is_named_where_its_node_starts() -> None:
+    # The text starts in one of the read's chunks (64 KiB each) and the character it is refused for stands in the next.
+    head = b"<message:Header>\n" + b"a" * 70_000 + b"\x01</message:Header>"
+    body = sdmx.message(sdmx.GOOD).replace(b"><x:DataSet", b">\n" + head + b"<x:DataSet", 1)
+    at = body.index(b"<message:Header>") + len(b"<message:Header>")
+    line, column = body[:at].count(b"\n") + 1, at - body.rfind(b"\n", 0, at)
+    with pytest.raises(ReadError) as caught:
+        _observations().frame(body)
+    words = f"the character U+0001, which XML refuses, line {line}, column {column}"
+    assert (type(caught.value), str(caught.value)) == (ReadError, f"the body is not well-formed XML: {words}")
+
+
 def test_a_message_cut_short_is_truncated() -> None:
     with pytest.raises(TruncatedFileError, match=r"^the body is not well-formed XML: it ends inside a tag, line 1, "):
         _observations().frame(sdmx.message(sdmx.GOOD)[:-20])

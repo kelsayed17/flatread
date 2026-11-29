@@ -49,7 +49,7 @@ from hypothesis import strategies as st
 
 import flatread as fr
 from flatread import _columns, _native
-from flatread.errors import ReadError, TruncatedFileError
+from flatread.errors import ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import AsWritten, Format
 from tests.support import sdmx
 from tests.support.iterparse import Iterparsed
@@ -645,6 +645,19 @@ class _SdmxSeries(msgspec.Struct, frozen=True, gc=False):
     title: Annotated[str, fr.Annotation("Title"), AsWritten()]
 
 
+def _sdmx_format(stage: type[fr.Sdmx], **settings: typing.Any) -> fr.Sdmx:  # noqa: ANN401 (a stage's settings)
+    """Return *stage* reading the tests' messages' D data set, its elements of the prefix x, bound to urn:x."""
+    return stage(
+        data_set="D",
+        root="message:MessageGroup",
+        data_set_element="x:DataSet",
+        observation="x:Obs",
+        annotations="x:Annotations",
+        namespaces={"x": "urn:x"},
+        **settings,
+    )
+
+
 def _sdmx_reader(
     format: type[fr.Sdmx],  # noqa: A002 (the stage's name)
     *,
@@ -653,15 +666,7 @@ def _sdmx_reader(
     source: fx.Source | None = None,
 ) -> fr.Reader[typing.Any]:
     """Return a reader of the D data set's cells as written, by series or by observation, bare or as a zip's D.xml."""
-    sdmx_format = format(
-        data_set="D",
-        root="message:MessageGroup",
-        data_set_element="x:DataSet",
-        observation="x:Obs",
-        annotations="x:Annotations",
-        namespaces={"x": "urn:x"},
-        rows="series" if by_series else "observations",
-    )
+    sdmx_format = _sdmx_format(format, rows="series" if by_series else "observations")
     row = _SdmxSeries if by_series else _SdmxObservation
     return fr.Reader(row, sdmx_format, empty=True, source=fr.Zip("D.xml") if zipped else source)
 
@@ -993,6 +998,26 @@ def test_read_sdmx_reads_a_stream_of_a_byte_a_read_as_it_reads_the_body(body: by
             _sdmx_reader(fr.Sdmx, by_series=by_series, zipped=False, source=source) for source in (None, _Trickling())
         )
         assert _sdmx_outcome(trickled, body) == _sdmx_outcome(whole, body)
+
+
+@pytest.mark.parametrize(
+    "observation",
+    [b'<x:Obs TIME_PERIOD="1" OBS_VALUE="2" OBS_STATUS="A"/>', b'<x:Obs TIME_PERIOD="1" OBS_VALUE="2"/>'],
+    ids=["three attributes", "two"],
+)
+def test_read_sdmx_reads_two_fields_of_one_attribute_as_lxml_read(observation: bytes) -> None:
+    # names writes obs_value's and obs_status's attribute OBS: lxml's paths read it for both, and counted three a row.
+    def first_word(label: str) -> str:
+        return label.partition("_")[0].upper()
+
+    body = sdmx.message(sdmx.one(b"S1", observation * 2)).replace(b"SERIES_NAME", b"SERIES")
+    body = body.replace(b"TIME_PERIOD", b"TIME").replace(b"OBS_VALUE", b"OBS").replace(b"OBS_STATUS", b"X")
+    native, lxml = (
+        _sdmx_outcome(fr.Reader(_SdmxObservation, _sdmx_format(stage, names=first_word)), body)
+        for stage in (fr.Sdmx, Iterparsed)
+    )
+    assert native == lxml
+    assert native[0] == ("rows" if b"X=" in body else UnknownLayoutError), native
 
 
 def test_read_sdmx_refuses_a_read_of_no_column() -> None:

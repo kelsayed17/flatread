@@ -1,8 +1,8 @@
 # A native core and the 1.0 API
 
-Status, 2026-11-29: steps 1 to 4 are done (1.0: 7.x deleted, `flatread.next` is `flatread`), and step 5's date
-kernel and sheet reader; the SDMX grid's kernel (step 5) remains. The sections below are the design as it was planned,
-but for the sheet reader, which the non-goals did not foresee.
+Status, 2026-11-29: steps 1 to 5 are done (1.0: 7.x deleted, `flatread.next` is `flatread`; step 5's date kernel,
+sheet reader and SDMX grid). The sections below are the design as it was planned, but for the sheet reader, which the
+non-goals did not foresee.
 
 ## Intent
 
@@ -132,7 +132,14 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 5. Later native kernels, each its own change: date parsing (`strptime` held exactly, about a third of a long table's
    read; done, `read_moments`), the sheet reader (the grid's three or four fastexcel loads of a sheet, each a whole
    parse, become one, with calamine in the core; done, `Workbook`) and the SDMX grid (a Python loop over lxml's
-   events, some 28 ms of the benchmark's 32: the one path where `next` only matches 7.x).
+   events, some 28 ms of the benchmark's 32: the one path where `next` only matches 7.x; done, `read_sdmx`). The
+   message streams through quick-xml held to what libxml2 refuses (`rust/xml.rs`), each check of its layout made where
+   lxml's `iterparse` made it (`rust/sdmx.rs`), and a hypothesis test holds it to that reading, kept as
+   `tests/support/iterparse.py`. Best of 7 on an M4 Max, the benchmark's 1.5 MB message reads in 8.0 ms where it took
+   32.5, a 65 MB message of a million observations in 285 ms where it took 1,198, and 50,000 series by series in 106 ms
+   where they took 728. `Sdmx` needs no extra installed. A message declaring a DTD or an encoding other than UTF-8 is
+   refused, where lxml read it. The core links two quick-xml releases: 0.41, calamine 0.36.1's (held, above), with its
+   encoding feature, and 0.42, the SDMX kernel's, which reads UTF-8 as `str`.
 
 ## What `next` still lacks before 7.x goes
 

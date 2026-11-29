@@ -235,6 +235,10 @@ struct Read<'s> {
     keys: HashMap<String, usize>,
     twice: Option<(usize, String)>,
     columns: Vec<StringViewBuilder>,
+    /// Each name of an observation's attributes the columns read, and the columns reading it (a row an observation);
+    /// and the name each place in an observation's attributes held last.
+    observed: Vec<(&'s str, Vec<usize>)>,
+    order: Vec<usize>,
     /// Whether a series started (`true`) or ended at the node read: the stretch outside series ends or starts.
     turned: Option<bool>,
 }
@@ -246,6 +250,13 @@ impl<'s> Read<'s> {
         sorted.sort_unstable();
         let kinds =
             spec.columns.iter().filter(|(_, _, annotated)| *annotated).map(|(_, kind, _)| kind.as_str()).collect();
+        let mut observed: Vec<(&str, Vec<usize>)> = Vec::new();
+        for (column, (_, name, _)) in spec.columns.iter().enumerate().skip(1) {
+            match observed.iter_mut().find(|(seen, _)| seen == name) {
+                Some((_, columns)) => columns.push(column),
+                None => observed.push((name, vec![column])),
+            }
+        }
         Self {
             spec,
             sorted,
@@ -262,6 +273,8 @@ impl<'s> Read<'s> {
             keys: HashMap::new(),
             twice: None,
             columns: spec.columns.iter().map(|_| StringViewBuilder::new()).collect(),
+            observed,
+            order: Vec::new(),
             turned: None,
         }
     }
@@ -428,18 +441,26 @@ impl<'s> Read<'s> {
     /// An observation of the series read, a row an observation: each column's attribute (`@NAME`, written with no
     /// prefix) its cell.
     fn observe(&mut self, element: &Element<'_>) {
-        let spec = self.spec;
         let series = self.series.as_mut().expect("inside the series read");
-        for attr in element.attributes() {
+        for (place, attr) in element.attributes().enumerate() {
             series.carried += 1;
             if attr.name.prefix.is_some() {
                 continue;
             }
-            for (at, (_, name, _)) in spec.columns[1..].iter().enumerate() {
-                if attr.name.local == name {
-                    self.columns[at + 1].append_value(attr.value());
-                    series.found[at] += 1;
-                }
+            let local = attr.name.local;
+            // A message writes its observations' attributes in one order: the name in this place last is tried first.
+            let guess = self.order.get(place).copied().filter(|&at| self.observed[at].0 == local);
+            let Some(at) = guess.or_else(|| self.observed.iter().position(|(name, _)| *name == local)) else {
+                continue;
+            };
+            if place >= self.order.len() {
+                self.order.resize(place + 1, at);
+            }
+            self.order[place] = at;
+            let value = attr.value();
+            for &column in &self.observed[at].1 {
+                self.columns[column].append_value(&value);
+                series.found[column - 1] += 1;
             }
         }
     }

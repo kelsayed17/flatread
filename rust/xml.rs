@@ -52,6 +52,15 @@ impl fmt::Display for Position {
     }
 }
 
+/// Where the node a [`Source`] reads starts, found as it is written into an error.
+struct Marked<'s>(&'s Source);
+
+impl fmt::Display for Marked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.marked().fmt(f)
+    }
+}
+
 /// What a fault of a document's XML is, for the error that names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -79,15 +88,26 @@ pub enum Stop {
 }
 
 /// A Python stream (an object whose `read(size)` returns bytes) read a chunk at a time, as quick-xml asks for bytes.
+///
+/// Its lines are counted a chunk at a time, and a byte's place found where an error names it: the node read is
+/// marked where it starts, its place kept if the chunk it starts in is let go before it ends.
 pub struct Source {
     stream: Py<PyAny>,
     chunk: Option<PyBackedBytes>,
     at: usize,
     ended: bool,
-    /// The bytes consumed, and the line they end on and where that line starts.
+    /// The bytes consumed.
     offset: u64,
+    /// Where the chunk held starts, and the line it starts on and where that line starts.
+    start: u64,
     line: u64,
     line_start: u64,
+    /// Where the node read starts, and its place where the chunk it starts in was let go.
+    mark: u64,
+    marked: Option<Position>,
+    /// Whether the chunk held holds a byte XML may refuse ([`flagged`]), and whether one read since the mark does.
+    flagged_chunk: bool,
+    flagged: bool,
     /// No byte past this offset is read: a read that would raises [`Stop::Fence`], one that ends there does not.
     pub fence: Option<u64>,
     stop: Option<Stop>,
@@ -95,7 +115,22 @@ pub struct Source {
 
 impl Source {
     pub fn new(stream: Py<PyAny>) -> Self {
-        Self { stream, chunk: None, at: 0, ended: false, offset: 0, line: 1, line_start: 0, fence: None, stop: None }
+        Self {
+            stream,
+            chunk: None,
+            at: 0,
+            ended: false,
+            offset: 0,
+            start: 0,
+            line: 1,
+            line_start: 0,
+            mark: 0,
+            marked: None,
+            flagged_chunk: false,
+            flagged: false,
+            fence: None,
+            stop: None,
+        }
     }
 
     /// The bytes consumed.
@@ -103,8 +138,42 @@ impl Source {
         self.offset
     }
 
+    /// Mark where the next node starts.
+    fn begin(&mut self) {
+        self.mark = self.offset;
+        self.marked = None;
+        self.flagged = self.flagged_chunk;
+    }
+
+    /// The place of *offset*, a byte of the chunk held (or the one past its end).
+    fn place(&self, offset: u64) -> Position {
+        let held = self.chunk.as_deref().unwrap_or_default();
+        let before = &held[..usize::try_from(offset - self.start).expect("a byte of the chunk held")];
+        let (line, line_start) = match memchr::memrchr(b'\n', before) {
+            Some(last) => (self.line + memchr::memchr_iter(b'\n', before).count() as u64, self.start + last as u64 + 1),
+            None => (self.line, self.line_start),
+        };
+        Position { line, column: offset - line_start + 1 }
+    }
+
+    /// Where the node read starts.
+    fn marked(&self) -> Position {
+        self.marked.unwrap_or_else(|| self.place(self.mark))
+    }
+
+    /// Where the bytes consumed end.
     fn position(&self) -> Position {
-        Position { line: self.line, column: self.offset - self.line_start + 1 }
+        self.place(self.offset)
+    }
+
+    /// Let the chunk held go, read whole: its lines counted, and the mark placed if it stands in it.
+    fn let_go(&mut self) {
+        if self.marked.is_none() {
+            self.marked = Some(self.place(self.mark));
+        }
+        let end = self.place(self.offset);
+        (self.line, self.line_start) = (end.line, self.offset + 1 - end.column);
+        self.start = self.offset;
     }
 
     fn fail(&mut self, stop: Stop) -> io::Error {
@@ -113,6 +182,9 @@ impl Source {
     }
 
     fn read_chunk(&mut self) -> io::Result<()> {
+        if self.chunk.is_some() {
+            self.let_go();
+        }
         let read = Python::attach(|py| {
             let stream = self.stream.bind(py);
             let mut chunk = stream.call_method1("read", (CHUNK,))?.extract::<PyBackedBytes>()?;
@@ -136,6 +208,8 @@ impl Source {
         }
         self.at = 0;
         self.ended = self.chunk.as_ref().is_some_and(|chunk| chunk.is_empty());
+        self.flagged_chunk = self.chunk.as_deref().is_some_and(flagged);
+        self.flagged |= self.flagged_chunk;
         Ok(())
     }
 }
@@ -165,12 +239,6 @@ impl BufRead for Source {
     }
 
     fn consume(&mut self, n: usize) {
-        let chunk = self.chunk.as_ref().expect("bytes consumed are bytes read");
-        let consumed = &chunk[self.at..self.at + n];
-        if let Some(last) = memchr::memrchr(b'\n', consumed) {
-            self.line += memchr::memchr_iter(b'\n', consumed).count() as u64;
-            self.line_start = self.offset + last as u64 + 1;
-        }
         self.at += n;
         self.offset += n as u64;
     }
@@ -187,7 +255,7 @@ pub struct Name<'d> {
 impl Name<'_> {
     /// Whether the name is the namespace *ns*'s local name *local*.
     pub fn is(&self, (ns, local): (&str, &str)) -> bool {
-        self.ns == Some(ns) && self.local == local
+        self.local == local && self.ns == Some(ns)
     }
 
     /// Whether lxml writes the name *tag*, as [`Name::tag`] writes it, compared with no string made.
@@ -348,26 +416,30 @@ impl Document {
             return Ok(Some(visit(Node::End)));
         }
         loop {
-            let at = self.reader.get_ref().position();
+            self.reader.get_mut().begin();
             let first = std::mem::replace(&mut self.first, false);
             self.buf.clear();
             let event = match self.reader.read_event_into(&mut self.buf) {
                 Ok(event) => event,
-                Err(e) => return Err(self.quick(&e, at)),
+                Err(e) => return Err(self.quick(&e)),
             };
+            let source = self.reader.get_ref();
+            let flagged = source.flagged;
             let tree = &mut self.tree;
             let place = tree.place;
             let (kind, words) = match event {
                 Event::Start(_) | Event::Empty(_) if place == Place::Epilog => {
                     (Kind::Other, "an element after the root element ends".to_string())
                 }
-                Event::Start(tag) => return tree.start(&tag, tag.name().0.len(), false, at).map(|e| Some(visit(e))),
-                Event::Empty(tag) => return tree.start(&tag, tag.name().0.len(), true, at).map(|e| Some(visit(e))),
+                Event::Start(tag) => {
+                    return tree.start(&tag, tag.name().0.len(), false, source).map(|e| Some(visit(e)));
+                }
+                Event::Empty(tag) => return tree.start(&tag, tag.name().0.len(), true, source).map(|e| Some(visit(e))),
                 Event::End(_) => {
                     tree.close();
                     return Ok(Some(visit(Node::End)));
                 }
-                Event::Text(text) => match checked_text(&text, place) {
+                Event::Text(text) => match checked_text(&text, place, flagged) {
                     Ok(()) => return Ok(Some(visit(Node::Text(line_ends(&text))))),
                     Err(words) => (Kind::Other, words),
                 },
@@ -376,18 +448,18 @@ impl Document {
                     (Place::Root, None) => (Kind::Other, format!("&{}; is no reference XML reads", &*reference)),
                     _ => (Kind::Other, "a reference outside the root element".to_string()),
                 },
-                Event::CData(data) => match (place, refused(&data)) {
+                Event::CData(data) => match (place, refused(&data, flagged)) {
                     (Place::Root, None) => return Ok(Some(visit(Node::CData(line_ends(&data))))),
                     (Place::Root, Some(c)) => (Kind::Other, refusal(c)),
                     _ => (Kind::Other, "a CDATA section outside the root element".to_string()),
                 },
-                Event::Comment(comment) => match refused(&comment) {
+                Event::Comment(comment) => match refused(&comment, flagged) {
                     None => return Ok(Some(visit(Node::Comment(line_ends(&comment))))),
                     Some(c) => (Kind::Other, refusal(c)),
                 },
                 Event::PI(pi) => {
                     let target = pi.target();
-                    if let Some(c) = refused(&pi) {
+                    if let Some(c) = refused(&pi, flagged) {
                         (Kind::Other, refusal(c))
                     } else if !is_name(target) {
                         (Kind::Other, format!("the processing instruction's target {target:?} is no XML name"))
@@ -395,6 +467,7 @@ impl Document {
                         (Kind::Other, "a processing instruction's target is xml, which XML reserves".to_string())
                     } else {
                         if target.contains(':') {
+                            let at = source.marked();
                             tree.note(format!("the processing instruction's target {target:?} holds a colon, {at}"));
                         }
                         let text = pi.content().trim_start_matches(is_space);
@@ -413,17 +486,17 @@ impl Document {
                     return tree.ended(source.offset == 0, source.position()).map(|()| None);
                 }
             };
-            return Err(tree.malformed(kind, format!("{words}, {at}")));
+            return Err(tree.malformed(kind, format!("{words}, {}", source.marked())));
         }
     }
 
-    /// The stop for quick-xml's error, met reading the node at *at*.
-    fn quick(&mut self, error: &Error, at: Position) -> Stop {
+    /// The stop for quick-xml's error, met reading a node.
+    fn quick(&mut self, error: &Error) -> Stop {
         let source = self.reader.get_mut();
         if let Some(stop) = source.stop.take() {
             return stop; // the stream's own, or the fence's: no fault of the document's
         }
-        let (end, ended) = (source.position(), source.ended);
+        let (at, end, ended) = (source.marked(), source.position(), source.ended);
         let (kind, words) = match error {
             // A character the stream ends inside was cut, as any markup it ends inside.
             Error::Encoding(EncodingError::Utf8(e)) if ended && e.error_len().is_none() => {
@@ -471,22 +544,25 @@ impl Tree {
 
     /// Read an element's start tag, *text* its name (its first `name_len` bytes) then its attributes: each checked,
     /// its namespace declarations bound, its names resolved; or the fault that ends the parse.
-    fn start<'t>(&'t mut self, text: &'t str, name_len: usize, empty: bool, at: Position) -> Result<Node<'t>, Stop> {
+    fn start<'t>(&'t mut self, text: &'t str, name_len: usize, empty: bool, source: &Source) -> Result<Node<'t>, Stop> {
         let name = &text[..name_len];
-        let fault = if self.open.len() == DEPTH {
-            Some(format!("elements nest over {DEPTH} deep"))
-        } else if let Some(c) = refused(text) {
-            Some(refusal(c))
+        let parsed = if self.open.len() == DEPTH {
+            Err(format!("elements nest over {DEPTH} deep"))
+        } else if let Some(c) = refused(text, source.flagged) {
+            Err(refusal(c))
         } else if !is_name(name) {
-            Some(format!("the element name {name:?} is no XML name"))
+            Err(format!("the element name {name:?} is no XML name"))
         } else {
-            attributes(text, name_len, &mut self.attributes).err().map(|words| format!("{words} in <{name}>"))
+            attributes(text, name_len, &mut self.attributes).map_err(|words| format!("{words} in <{name}>"))
         };
-        if let Some(words) = fault {
-            return Err(self.malformed(Kind::Other, format!("{words}, {at}")));
-        }
+        let (declarations, colons) = match parsed {
+            Ok(found) => found,
+            Err(words) => return Err(self.malformed(Kind::Other, format!("{words}, {}", source.marked()))),
+        };
+        // Where a namespace fault is noted: found only for one.
+        let at = Marked(source);
         let scope = self.bindings.len();
-        for attr in &self.attributes {
+        for attr in self.attributes.iter().filter(|_| declarations) {
             if !attr.declaration {
                 continue;
             }
@@ -513,7 +589,7 @@ impl Tree {
             }
             None => lookup(&self.bindings, "").filter(|&found| !self.bindings[found].uri.is_empty()),
         };
-        for at_attr in 0..self.attributes.len() {
+        for at_attr in (0..self.attributes.len()).filter(|_| colons) {
             let attr = &self.attributes[at_attr];
             if attr.declaration {
                 continue;
@@ -535,7 +611,7 @@ impl Tree {
                 attr.binding = found;
             }
         }
-        if let Some(twice) = twice_in_one_namespace(text, &self.attributes, &self.bindings) {
+        if colons && let Some(twice) = twice_in_one_namespace(text, &self.attributes, &self.bindings) {
             self.note(format!("the attribute {twice} is written twice in one namespace in <{name}>, {at}"));
         }
         self.place = Place::Root;
@@ -602,13 +678,20 @@ fn is_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | ' '..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
-/// The first character in *text* XML refuses (a C0 control but tab, LF and CR; U+FFFE; U+FFFF), if any.
-fn refused(text: &str) -> Option<char> {
-    // A pass with no branch, which the compiler vectorizes, flags the rare text then searched for its character.
-    let flagged = text
-        .bytes()
-        .fold(0, |flagged, b| flagged | u8::from((b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0xEF));
-    if flagged == 0 { None } else { text.chars().find(|&c| !is_char(c)) }
+/// Whether *bytes* hold one XML may refuse: a C0 control but tab, LF and CR, or the first of U+FFFE's and U+FFFF's.
+fn flagged(bytes: &[u8]) -> bool {
+    // A pass with no branch, which the compiler vectorizes over a chunk.
+    let flagged = bytes.iter().fold(0, |flagged, &b| {
+        let control = u8::from(b < 0x20) & u8::from(b != b'\t') & u8::from(b != b'\n') & u8::from(b != b'\r');
+        flagged | control | u8::from(b == 0xEF)
+    });
+    flagged != 0
+}
+
+/// The first character in *text* XML refuses (a C0 control but tab, LF and CR; U+FFFE; U+FFFF), if any, where a
+/// chunk it stands in is *flagged*.
+fn refused(text: &str, flagged: bool) -> Option<char> {
+    if flagged { text.chars().find(|&c| !is_char(c)) } else { None }
 }
 
 fn refusal(c: char) -> String {
@@ -616,8 +699,8 @@ fn refusal(c: char) -> String {
 }
 
 /// Text checked: no character XML refuses or `]]>` in it, and only whitespace outside the root element.
-fn checked_text(text: &str, place: Place) -> Result<(), String> {
-    if let Some(c) = refused(text) {
+fn checked_text(text: &str, place: Place, flagged: bool) -> Result<(), String> {
+    if let Some(c) = refused(text, flagged) {
         return Err(refusal(c));
     }
     match place {
@@ -689,7 +772,27 @@ fn is_name_char(c: char) -> bool {
     is_name_start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
+/// Each ASCII byte's place in an XML name: 2 where it may start one, 1 where it may only follow, 0 where neither.
+const NAME_BYTES: [u8; 128] = {
+    let mut table = [0; 128];
+    let mut b = 0;
+    while b < table.len() {
+        table[b] = match b as u8 {
+            b':' | b'_' | b'A'..=b'Z' | b'a'..=b'z' => 2,
+            b'-' | b'.' | b'0'..=b'9' => 1,
+            _ => 0,
+        };
+        b += 1;
+    }
+    table
+};
+
 fn is_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_ascii() {
+        let place = |b: &u8| NAME_BYTES[usize::from(*b)];
+        return bytes.first().is_some_and(|b| place(b) == 2) && bytes[1..].iter().all(|b| place(b) != 0);
+    }
     let mut chars = name.chars();
     chars.next().is_some_and(is_name_start) && chars.all(is_name_char)
 }
@@ -742,9 +845,11 @@ fn twice_in_one_namespace<'t>(text: &'t str, attributes: &[Attr], bindings: &[Bi
 }
 
 /// Parse the attributes of the start tag *text*, past its name's `name_len` bytes, into *attributes*: each apart,
-/// written once, its value quoted and holding no `<` and only references XML reads; or what is wrong.
-fn attributes(text: &str, name_len: usize, attributes: &mut Vec<Attr>) -> Result<(), String> {
+/// written once, its value quoted and holding no `<` and only references XML reads; or what is wrong. Returns whether
+/// one is a namespace declaration, and whether one is named with a colon.
+fn attributes(text: &str, name_len: usize, attributes: &mut Vec<Attr>) -> Result<(bool, bool), String> {
     attributes.clear();
+    let (mut declarations, mut colons) = (false, false);
     let bytes = text.as_bytes();
     let mut at = name_len;
     loop {
@@ -759,12 +864,17 @@ fn attributes(text: &str, name_len: usize, attributes: &mut Vec<Attr>) -> Result
             return Err("attributes not apart".into());
         }
         let start = at;
-        while bytes.get(at).is_some_and(|&b| b != b'=' && !is_space(char::from(b))) {
+        // One pass finds the name's end and whether each byte is an ASCII name's (as most are): `is_name` reads others.
+        let mut plain = true;
+        while let Some(&b) = bytes.get(at).filter(|&&b| b != b'=' && !is_space(char::from(b))) {
+            plain &= b < 0x80 && NAME_BYTES[usize::from(b)] != 0;
             at += 1;
         }
         let name_end = at;
         let name = &text[start..name_end];
-        if !is_name(name) {
+        let named =
+            if plain { bytes.get(start).is_some_and(|&b| NAME_BYTES[usize::from(b)] == 2) } else { is_name(name) };
+        if !named {
             return Err(format!("the attribute name {name:?} is no XML name"));
         }
         while bytes.get(at).is_some_and(|&b| is_space(char::from(b))) {
@@ -787,17 +897,16 @@ fn attributes(text: &str, name_len: usize, attributes: &mut Vec<Attr>) -> Result
         if value.contains('<') {
             return Err(format!("the value of the attribute {name} holds <"));
         }
-        let mut escaped = false;
-        for (piece_at, piece) in value.match_indices(['&', '\t', '\n', '\r']) {
-            escaped = true;
-            if piece == "&" {
-                let reference = value[piece_at + 1..].split_once(';').map(|(name, _)| name);
-                if reference.and_then(character).is_none() {
-                    return Err(format!("the value of the attribute {name} holds an & that is no reference XML reads"));
-                }
+        let escaped = value.bytes().any(|b| matches!(b, b'&' | b'\t' | b'\n' | b'\r'));
+        for (piece_at, _) in value.match_indices('&').filter(|_| escaped) {
+            let reference = value[piece_at + 1..].split_once(';').map(|(name, _)| name);
+            if reference.and_then(character).is_none() {
+                return Err(format!("the value of the attribute {name} holds an & that is no reference XML reads"));
             }
         }
         let declaration = name == "xmlns" || name.starts_with("xmlns:");
+        declarations |= declaration;
+        colons |= !declaration && memchr::memchr(b':', name.as_bytes()).is_some();
         attributes.push(Attr {
             name: start..name_end,
             prefix: None,
@@ -819,7 +928,7 @@ fn attributes(text: &str, name_len: usize, attributes: &mut Vec<Attr>) -> Result
     };
     match twice {
         Some(name) => Err(format!("the attribute {name} is written twice")),
-        None => Ok(()),
+        None => Ok((declarations, colons)),
     }
 }
 

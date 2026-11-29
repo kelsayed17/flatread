@@ -299,7 +299,8 @@ the body. A sheet reads as it did, but for these:
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same
 rows, and each refusal of a message's layout in the same words. `Sdmx` needs no `xml` extra, which `Xml` and
-`XmlRecords` still do. Where a read differs:
+`XmlRecords` still do. The benchmark's 1.5 MB message reads in 8 ms where it took 32, and a 65 MB message of a million
+observations in 285 ms where it took 1.2 s. Where a read differs:
 
 - **A message declaring a document type** (`<!DOCTYPE ...>`) is refused (`ReadError`), where lxml read its internal
   subset: its entities in attribute values and its attributes' declared types (an `NMTOKEN`'s spaces dropped) changed
