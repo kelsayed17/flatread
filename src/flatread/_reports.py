@@ -38,7 +38,9 @@ class Text:
     off, or raises ``EncodingError``: a legacy encoding is :class:`Transcoded`'s to read. *final_line_ending* is
     :class:`Csv`'s. An empty body, or one of whitespace alone, raises. *blank_rows* is what a blank line inside the
     table is, as :class:`Csv`'s is: ``"refuse"`` raises ``ReadError``, naming its line; ``"drop"`` reads no row;
-    ``"keep"`` a row of no values, or under :class:`Report`, a line its patterns read.
+    ``"keep"`` a row of no values, or under :class:`Report`, a line its patterns read. A blank line is an empty one, as
+    every finder but :class:`Report` reads it (a line of spaces is a row, its cell no value); under :class:`Report` it
+    is one of whitespace alone, as a printed report's is.
     """
 
     splitlines: bool = False
@@ -75,11 +77,12 @@ class Report:
     the first row (a header split over lines); and *framing*, one per kind of line around and between the rows. Header
     and framing lines are dropped, at any place (a page writes its header again). A framing group named for a field
     states it for every row below, until a line states it again: a title's date, written once; a section's name. A
-    blank line (of whitespace alone) is what its format's ``blank_rows`` says: ``"refuse"``, the default, raises,
-    naming it; ``"drop"`` skips it (``Text(blank_rows="drop")``, for a report laid out with blank lines); ``"keep"``
-    reads it as any other line, for the patterns to match. Any other line raises, naming it, as does a report whose
-    last line that is not blank is not *last_line* (one cut short), when the format names one. *preamble* drops every
-    line above the first run of the header's lines, whatever it holds.
+    blank line is one of whitespace alone, as a printed report's is, where every other finder's is an empty line (a
+    one-column CSV's line of spaces is that text). It is what its format's ``blank_rows`` says: ``"refuse"``, the
+    default, raises, naming it; ``"drop"`` skips it (``Text(blank_rows="drop")``, for a report laid out with blank
+    lines); ``"keep"`` reads it as any other line, for the patterns to match. Any other line raises, naming it, as does
+    a report whose last line that is not blank is not *last_line* (one cut short), when the format names one.
+    *preamble* drops every line above the first run of the header's lines, whatever it holds.
     A report of no rows is refused unless the reader takes a table of none (one that prints ``NO DATA``). A group that
     names no field the cells hold, or a field both a row's cell and its framing's, raises ``LayoutError`` when the
     reader is built.

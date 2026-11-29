@@ -37,6 +37,7 @@ from flatread._columns import (
     _moment,
     _parts,
     _reads_natively,
+    _refused,
     _scalar_type,
     _second,
     _temporal,
@@ -214,12 +215,11 @@ class Engine[RowT: msgspec.Struct]:
             elif column.label in table.cells.columns:
                 typed.append(self._typed(column, table, cleaners, numbers))
             else:  # a field the file states once, for every row (a trailer's stamp, a sheet's Cell)
+                where = read.stated_at.get(column.field, "the stated values")  # its row, or what states it
                 if (cell := read.cells.get(column.field)) is not None:  # typed by its kind, as its column's cell
-                    value = self._typed(column, cell, cleaners, cell.numbers)
+                    value = self._held(column, self._typed(column, cell, cleaners, cell.numbers), where)
                 else:
-                    text = pl.Series(column.label, [read.stated[column.field]], pl.String)
-                    row = read.stated_rows.get(column.field, 1)  # the row stating it, where one of the file's does
-                    value = self._from_text(column, self._blanked(column, text, cleaners), row)
+                    value = self.stated(column, read.stated[column.field], cleaners, where)
                 typed.append(value.new_from_index(0, table.cells.height))
         frame = self._join(pl.DataFrame(typed), numbers)
         return self._checked(frame, numbers)
@@ -349,10 +349,11 @@ class Engine[RowT: msgspec.Struct]:
         )
         return joined["value"].alias(values.name)
 
-    def _from_text(self, column: Column, text: pl.Series, numbers: int | pl.Series) -> pl.Series:
+    def _from_text(self, column: Column, text: pl.Series, numbers: int | pl.Series | str) -> pl.Series:
         """Return *column*'s values from its text cells: the rules every text format shares.
 
         In an exact format a number cell padded with whitespace is refused; in any, a float that underflows to 0.0.
+        *numbers* numbers the rows, or says what states a value no row does (:func:`~flatread._columns._refused`).
         """
         if column.written is None and column.scalar in _MOMENTS - {dt.date}:  # a sheet's moment field, as text here
             _refuse(text.is_not_null(), text, column, "date cell: its field names no Format for text", numbers)
@@ -361,7 +362,7 @@ class Engine[RowT: msgspec.Struct]:
         what = "whole number" if column.scalar is int else "number"
         if number and self._exact:
             _refuse(text.is_not_null() & (text != text.str.strip_chars()), text, column, what, numbers)
-        values = _typed(column._replace(label=_shown(column.label)), text, f"{_shown(column.label)!r} cell", numbers)
+        values = _typed(column._replace(label=_shown(column.label)), text, numbers)
         if number and column.scalar is float and pl.select(_any_underflowed(pl.lit(text), pl.lit(values))).item():
             under = (values == 0) & text.str.contains(_DIGIT)
             _refuse(under, text, column, "number a float holds: it underflows to 0.0", numbers)
@@ -467,14 +468,8 @@ class Engine[RowT: msgspec.Struct]:
         if self._defaults:
             frame = frame.with_columns(pl.col(name).fill_null(value) for name, value in self._defaults.items())
         labels = {column.field: _shown(column.label) for column in self._own}
-        for name, dtype in frame.schema.items():
-            if (
-                dtype == pl.Float64
-                and name not in self.non_finite
-                and (found := _found(~frame[name].is_finite().fill_null(value=True), numbers))
-            ):
-                msg = f"the [{labels[name]!r}] column holds NaN or an infinity, which is no number here: row {found[1]}"
-                raise ReadError(msg, row=found[1], label=labels[name])
+        for column in self._own:
+            self._refuse_nan(column, frame[column.field], numbers)
         empty = {labels[name]: found[1] for name in self._required if (found := _found(frame[name].is_null(), numbers))}
         if empty:
             row = min(empty.values())
@@ -484,16 +479,66 @@ class Engine[RowT: msgspec.Struct]:
             )
             raise ReadError(msg, row=row, label=next(label for label, at in empty.items() if at == row))
         for column in self._own:
-            cells = frame[column.field]
-            if column.literal is not None:
-                _refuse_values(
-                    cells, ~cells.is_in(column.literal), column, f"one of its values {list(column.literal)!r}", numbers
-                )
-            for meta in self._metas[column.field]:
-                for bound, (passes, words) in _BOUNDS.items():
-                    if (limit := getattr(meta, bound)) is not None:
-                        _refuse_values(cells, ~passes(cells, limit), column, f"{words} {limit!r}", numbers)
+            self._refuse_bounds(column, frame[column.field], numbers)
         return frame
+
+    def stated(self, column: Column, text: str | None, cleaners: Sequence[Cleaner], at: int | str) -> pl.Series:
+        """Return *column*'s one value, the *text* a stage states for every row, typed and checked as a cell is.
+
+        Its errors name *at*, where it was stated (:meth:`_held`): a reader types a ``Given``'s values so when it is
+        built, as each read would.
+        """
+        value = self._from_text(column, self._blanked(column, pl.Series(column.label, [text], pl.String), cleaners), at)
+        return self._held(column, value, at)
+
+    def _held(self, column: Column, value: pl.Series, at: int | str) -> pl.Series:
+        """Return *column*'s *value*, which a stage states for every row, checked as a row's is, its errors naming *at*.
+
+        *at* is where the value was stated (``ReadContext.stated_at``): the row of the file stating it, or what states
+        it where no row does. A field every row holds holds a value, its ``Literal`` and its bounds are kept, and a
+        float that is NaN or an infinity is no number, but a ``NonFinite`` one's; no value of a field with a default
+        is its default, which :meth:`_checked` fills in.
+        """
+        label = _shown(column.label)
+        if column.field in self._required and value.is_null().any():
+            if isinstance(at, str):
+                msg = f"the {label!r} value of {at} is empty, and every row holds one"
+                raise ReadError(msg, label=label)
+            msg = (
+                f"the [{label!r}] columns have an empty cell, a short row or no column, and every cell holds a value:"
+                f" row {at}"
+            )
+            raise ReadError(msg, row=at, label=label)
+        self._refuse_nan(column, value, at)
+        self._refuse_bounds(column, value, at)
+        return value
+
+    def _refuse_nan(self, column: Column, values: pl.Series, at: int | pl.Series | str) -> None:
+        """Raise ``ReadError`` for NaN or an infinity among a float *column*'s *values*, but a ``NonFinite`` one's.
+
+        *at* numbers the rows, or says what states a value no row does, as :func:`~flatread._columns._refused` takes it.
+        """
+        if values.dtype != pl.Float64 or column.field in self.non_finite:
+            return
+        if (found := _found(~values.is_finite().fill_null(value=True), 1 if isinstance(at, str) else at)) is None:
+            return
+        place, row = found
+        label = _shown(column.label)
+        if isinstance(at, str):
+            msg = f"the {label!r} value {values[place]!r} of {at} is NaN or an infinity, which is no number here"
+            raise ReadError(msg, label=label)
+        msg = f"the [{label!r}] column holds NaN or an infinity, which is no number here: row {row}"
+        raise ReadError(msg, row=row, label=label)
+
+    def _refuse_bounds(self, column: Column, values: pl.Series, at: int | pl.Series | str) -> None:
+        """Raise ``ReadError`` for one of *column*'s *values* outside its ``Literal`` or a msgspec ``Meta`` bound."""
+        if column.literal is not None:
+            what = f"one of its values {list(column.literal)!r}"
+            _refuse_values(values, ~values.is_in(column.literal), column, what, at)
+        for meta in self._metas[column.field]:
+            for bound, (passes, words) in _BOUNDS.items():
+                if (limit := getattr(meta, bound)) is not None:
+                    _refuse_values(values, ~passes(values, limit), column, f"{words} {limit!r}", at)
 
 
 def _shown(label: str) -> str:
@@ -742,20 +787,16 @@ def _any_underflowed(text: pl.Expr, value: pl.Expr) -> pl.Expr:
     return text.filter(value == 0).str.contains(_DIGIT).any()
 
 
-def _refuse(wrong: pl.Series, text: pl.Series, column: Column, what: str, numbers: int | pl.Series) -> None:
+def _refuse(wrong: pl.Series, text: pl.Series, column: Column, what: str, numbers: int | pl.Series | str) -> None:
     """Raise ``ReadError`` naming the first cell of *text* where *wrong* holds, which is not *what*."""
-    if (found := _found(wrong.fill_null(value=False), numbers)) is not None:
-        place, row = found
-        msg = f"the {_shown(column.label)!r} cell {text[place]!r} is not a {what}: row {row}"
-        raise ReadError(msg, row=row, label=_shown(column.label))
+    _refused(wrong.fill_null(value=False), text, _shown(column.label), f"a {what}", numbers)
 
 
-def _refuse_values(values: pl.Series, wrong: pl.Series, column: Column, what: str, numbers: pl.Series) -> None:
-    """Raise ``ReadError`` naming the first value where *wrong* holds, which is not *what*, by its row."""
-    if (found := _found(wrong.fill_null(value=False), numbers)) is not None:
-        place, row = found
-        msg = f"the {_shown(column.label)!r} cell {values[place]!r} is not {what}: row {row}"
-        raise ReadError(msg, row=row, label=_shown(column.label))
+def _refuse_values(
+    values: pl.Series, wrong: pl.Series, column: Column, what: str, numbers: int | pl.Series | str
+) -> None:
+    """Raise ``ReadError`` naming the first value where *wrong* holds, which is not *what*, where it stands."""
+    _refused(wrong.fill_null(value=False), values, _shown(column.label), what, numbers)
 
 
 #: Each msgspec ``Meta`` bound, the polars test a value passes, and how a failure reads.

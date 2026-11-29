@@ -19,7 +19,7 @@ import inspect
 import re
 import types
 import typing
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 
 import msgspec
@@ -96,9 +96,9 @@ class Lines:
     *cells* is a String frame, its columns ``0``, ``1``, ... and a row narrower than the widest padded with nulls;
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
     *numbers* each row's number in the file, which an error names it by. A blank line is a row of no raw text (a
-    delimited file's of one empty cell, a fixed-width file's of none); *blank_rows* is what one inside a table is, as
-    :class:`Cells`' says of an empty row (its format's: ``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no
-    row; ``"keep"``, a row of no values.
+    delimited file's of one empty cell, a fixed-width file's of none), but to a ``Report``, whose blank line is one of
+    whitespace alone; *blank_rows* is what one inside a table is, as :class:`Cells`' says of an empty row (its
+    format's: ``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of no values.
     *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
     otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field: a finder
     of one's own that builds a grid of its lines keeps its format's, and its *blank_rows*
@@ -212,9 +212,11 @@ class ReadContext:
 
     A reader makes one per read, so a stage never keeps a read's state on itself and one reader serves every thread.
     *stated* holds the text of the fields a stage reads once for every row (a trailer's stamp), by field, and
-    *stated_rows* the row each was read from where a row of the file states it (a trailer's, a title's), which an error
-    typing it names; *cells* the stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone,
-    its kind kept, typed as a cell of its column would be. *matches* holds the regex matches a stage found
+    *stated_at* where each was stated, which an error of its value names: the row of the file it was read from (a
+    trailer's, a title's), or what states it where no row does (``"the given values"``, ``"the part's name"``). It is
+    the one place a stage of one's own records a value's origin; one it records none for is ``"the stated values"``.
+    *cells* holds the stated fields one sheet cell states (a ``Cell``'s), each a table of that cell alone, its kind
+    kept, typed as a cell of its column would be. *matches* holds the regex matches a stage found
     (``matches["trailer"]``); *member* the name of the zip member opened, if one was.
     *columns* are the row struct's columns its cells hold, by field, and *row* the struct: a format with no header (a
     document's records, an SDMX message's attributes) lays its cells out by them. A ``Numbered`` field holds no cell,
@@ -229,7 +231,7 @@ class ReadContext:
 
     body: bytes
     stated: dict[str, str | None] = dataclasses.field(default_factory=dict)
-    stated_rows: dict[str, int] = dataclasses.field(default_factory=dict)
+    stated_at: dict[str, int | str] = dataclasses.field(default_factory=dict)
     cells: dict[str, Table] = dataclasses.field(default_factory=dict)
     matches: dict[str, re.Match[str]] = dataclasses.field(default_factory=dict)
     member: str | None = None
@@ -526,11 +528,43 @@ def _check_settings(stage: object, owner: str = "the") -> None:
         _check_settings(value)
 
 
+class _FrozenMapping[K, V](Mapping[K, V]):
+    """A copy of a mapping no caller can change: shown as a dict and equal to one, hashed by its items where they hash.
+
+    A library that takes a dict alone (lxml's namespaces) is handed ``dict(mapping)``.
+    """
+
+    __slots__ = ("_items",)
+
+    def __init__(self, items: Mapping[K, V]) -> None:
+        self._items = dict(items)
+
+    @typing.override
+    def __getitem__(self, key: K) -> V:
+        return self._items[key]
+
+    @typing.override
+    def __iter__(self) -> Iterator[K]:
+        return iter(self._items)
+
+    @typing.override
+    def __len__(self) -> int:
+        return len(self._items)
+
+    @typing.override
+    def __repr__(self) -> str:
+        return repr(self._items)
+
+    @typing.override
+    def __hash__(self) -> int:
+        return hash(frozenset(self._items.items()))
+
+
 def _freeze(stage: DataclassInstance) -> None:
     """Hold each collection setting of a frozen dataclass *stage* as a copy of its own, which no caller can change.
 
-    A sequence's copy is a tuple, a set's (a collection given as a set) a frozenset, and a mapping's a read-only view of
-    a copy (``types.MappingProxyType``), each item frozen by its own kind (``Headers``' lacking: a sequence of
+    A sequence's copy is a tuple, a set's (a collection given as a set) a frozenset, and a mapping's a read-only one
+    (:class:`_FrozenMapping`, shown as a dict), each item frozen by its own kind (``Headers``' lacking: a sequence of
     collections), so a stage keeps what it was built with, and is hashable where its kinds are. A text, or any value
     that is no collection of its setting's kind, is kept as given, for :func:`_check_settings` to refuse.
     """
@@ -552,7 +586,7 @@ def _frozen(annotation: object, value: object) -> object:
     if origin not in _COLLECTIONS or isinstance(value, (str, bytes)) or not isinstance(value, Collection):
         return value
     if origin is Mapping:
-        return types.MappingProxyType(dict(value)) if isinstance(value, Mapping) else value
+        return _FrozenMapping(value) if isinstance(value, Mapping) else value
     if origin is not Collection and not isinstance(value, Sequence):  # a set for a sequence, which has an order
         return value
     item = args[0] if args and (origin is not tuple or args[-1] is Ellipsis) else None

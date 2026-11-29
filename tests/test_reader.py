@@ -106,6 +106,21 @@ def test_a_trailer_states_a_field_on_every_row_and_counts_them() -> None:
         reader.frame(b"symbol\nACME\nBETA\n")
 
 
+@dataclasses.dataclass(frozen=True)
+class _Stamping:
+    """A finder of one's own stating the stamp of every row, and where it stated it (``read.stated_at``), if *at*."""
+
+    at: int | str | None = None
+    stated: typing.ClassVar[frozenset[str]] = frozenset({"stamp"})
+    vouches: typing.ClassVar[bool] = False
+
+    def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+        read.stated["stamp"] = "20261340"
+        if self.at is not None:
+            read.stated_at["stamp"] = self.at
+        return fr.Header().find(grid, read)
+
+
 def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
     trailer = fr.Trailer(re.compile(r"(?P<stamp>\d{8})\|(?P<count>\d+)"))
     titled = fr.Titled([re.compile("Prices"), re.compile(r"as of (?P<stamp>\d+)")])
@@ -117,6 +132,7 @@ def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
             workbook({"S": [["Prices"], ["as of 20261340"], ["symbol"], ["ACME"]]}),
             2,
         ),
+        (fr.Reader(_Stamped, fr.Csv(), table=_Stamping(at=1)), b"symbol\nACME\n", 1),  # a row it records
     ):
         with pytest.raises(ReadError) as caught:
             reader.rows(body)
@@ -125,6 +141,151 @@ def test_a_stated_value_its_field_refuses_names_the_row_stating_it() -> None:
             row,
             "stamp",
         )
+
+
+def test_a_stated_value_no_row_states_is_named_by_what_states_it() -> None:
+    named = re.compile(r"prices(?P<stamp>\d+)")
+    for reader, body, where in (
+        (
+            fr.Reader(_Stamped, fr.Csv(), source=fr.Zip(named, every=True)),
+            _zipped({"prices20261340": b"symbol\nACME\n"}),
+            "the part's name",
+        ),
+        (
+            fr.Reader(_Stamped, fr.Sheet(sheet=named, every=True)),
+            workbook({"prices20261340": [["symbol"], ["ACME"]]}),
+            "the part's name",
+        ),
+        (fr.Reader(_Stamped, fr.Csv(), table=_Stamping(at="the file's name")), b"symbol\nACME\n", "the file's name"),
+        (fr.Reader(_Stamped, fr.Csv(), table=_Stamping()), b"symbol\nACME\n", "the stated values"),  # none recorded
+    ):
+        with pytest.raises(ReadError) as caught:
+            reader.rows(body)
+        assert (str(caught.value), caught.value.row, caught.value.label) == (
+            f"the 'stamp' value '20261340' of {where} is not a date written %Y%m%d",
+            None,
+            "stamp",
+        )
+
+
+class _Required(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: int
+
+
+class _OneOrTwo(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: Literal[1, 2]
+
+
+class _AtLeastFive(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: Annotated[int, msgspec.Meta(ge=5)]
+
+
+class _Rate(msgspec.Struct, frozen=True, gc=False):
+    symbol: str
+    code: float
+
+
+#: Each rule a stated value is held to beside its type: a struct of it, a value breaking it, and the error of one a
+#: trailer's line states (row 3) and of one a part's name states.
+_STATED_RULES = [
+    (
+        _Required,
+        None,
+        "the ['code'] columns have an empty cell, a short row or no column, and every cell holds a value: row 3",
+        "the 'code' value of the part's name is empty, and every row holds one",
+    ),
+    (
+        _OneOrTwo,
+        "3",
+        "the 'code' cell 3 is not one of its values [1, 2]: row 3",
+        "the 'code' value 3 of the part's name is not one of its values [1, 2]",
+    ),
+    (
+        _AtLeastFive,
+        "3",
+        "the 'code' cell 3 is not at least 5: row 3",
+        "the 'code' value 3 of the part's name is not at least 5",
+    ),
+    (
+        _Rate,
+        "nan",
+        "the ['code'] column holds NaN or an infinity, which is no number here: row 3",
+        "the 'code' value nan of the part's name is NaN or an infinity, which is no number here",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("row", "text", "by_trailer", "by_name"), _STATED_RULES, ids=["required", "Literal", "Meta", "NaN"]
+)
+def test_a_stated_value_breaking_a_rule_names_where_it_was_stated(
+    row: type[msgspec.Struct], text: str | None, by_trailer: str, by_name: str
+) -> None:
+    trailer = fr.Reader(row, fr.Csv(), table=fr.Trailer(re.compile(r"END(?: (?P<code>\S+))?")))
+    parts = fr.Reader(row, fr.Csv(), source=fr.Zip(re.compile(r"x(?P<code>\w+)?\.csv"), every=True))
+    end = b"END" if text is None else f"END {text}".encode()
+    for reader, body, message, at in (
+        (trailer, b"symbol\nACME\n" + end + b"\n", by_trailer, 3),
+        (parts, _zipped({f"x{text or ''}.csv": b"symbol\nACME\n"}), by_name, None),
+    ):
+        with pytest.raises(ReadError) as caught:
+            reader.rows(body)
+        assert (str(caught.value), caught.value.row, caught.value.label) == (message, at, "code")
+
+
+@pytest.mark.parametrize(
+    ("row", "values", "words"),
+    [
+        (
+            _Stamped,
+            {"stamp": "20261340"},
+            "the 'stamp' value '20261340' of the given values is not a date written %Y%m%d",
+        ),
+        (_Required, {"code": "NA"}, "the 'code' value of the given values is empty, and every row holds one"),
+        (_OneOrTwo, {"code": "3"}, "the 'code' value 3 of the given values is not one of its values [1, 2]"),
+        (_AtLeastFive, {"code": "3"}, "the 'code' value 3 of the given values is not at least 5"),
+        (
+            _Rate,
+            {"code": "nan"},
+            "the 'code' value nan of the given values is NaN or an infinity, which is no number here",
+        ),
+    ],
+    ids=["type", "a word for none", "Literal", "Meta", "NaN"],
+)
+def test_a_given_value_its_field_refuses_is_refused_when_the_reader_is_built(
+    row: type[msgspec.Struct], values: dict[str, str], words: str
+) -> None:
+    # Every read would refuse it, so the reader is declared wrong, wherever its finders hand the Given on.
+    for format, table in (  # noqa: A001 (the stage's name)
+        (fr.Csv(), fr.Given(values)),
+        (fr.Csv(), fr.Trailer(re.compile("END"), table=fr.Given(values))),
+        (fr.Csv(), fr.Sectioned(re.compile("symbol"), table=fr.Given(values))),
+        (fr.Sheet(), fr.Beside(table=fr.Given(values))),
+    ):
+        with pytest.raises(LayoutError) as caught:
+            fr.Reader(row, format, table=table, null_values=["NA"])
+        assert str(caught.value) == words
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        fr.Trailer(re.compile(r"(?P<stamp>\d{8})")),
+        fr.Titled([re.compile(r"as of (?P<stamp>\d{8})")]),
+        fr.Sectioned(re.compile("symbol"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})"))),
+    ],
+    ids=["a Trailer", "a Titled", "a Sectioned over a Trailer"],
+)
+def test_a_field_given_and_stated_by_the_given_s_own_finder_is_refused_when_built(table: fx.TableFinder) -> None:
+    # The finder's value would be read, which it notes after the Given's.
+    with pytest.raises(
+        LayoutError,
+        match=r"^the fields \['stamp'\] are given and stated by its table finder both, whose value would be",
+    ):
+        fr.Reader(_Stamped, fr.Csv(), table=fr.Given({"stamp": "20261116"}, table=table))
 
 
 def test_a_body_that_is_its_trailer_alone_lacks_its_header() -> None:
@@ -242,8 +403,14 @@ class TestATrailerOverATable:
         [
             (
                 fr.Trailer(_ROWS, table=fr.Trailer(re.compile("END"))),
-                r"^a file has one trailer, its last line: a Trailer's table is no Trailer, and a Report reads framing$",
+                (
+                    r"^a file has one trailer, its last line: a Trailer's table is no Trailer, nor a finder over one,"
+                    r" and a Report reads framing$"
+                ),
             ),
+            (fr.Trailer(_ROWS, table=fr.Given({"on": "x"}, table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
+            (fr.Trailer(_ROWS, table=fr.Sectioned(re.compile("Name"), table=fr.Trailer(_ROWS))), r"^a file has one"),
+            (fr.Trailer(_ROWS, table=fr.Beside(table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
             (
                 fr.Trailer(re.compile(r"as of (?P<on>\S+)"), table=fr.Titled([re.compile(r"(?P<on>\S+)")])),
                 r"^the fields \['on'\] are stated by the trailer's groups and its table finder both$",
@@ -251,7 +418,15 @@ class TestATrailerOverATable:
             (fr.Trailer(_ROWS, table=fr.Found(key="nope")), r"^the key 'nope' is no field read from a column$"),
             (fr.Given({"on": "x"}, table=fr.Trailer(_ROWS, table=fr.Trailer(_ROWS))), r"^a file has one trailer"),
         ],
-        ids=["a trailer", "a field stated twice", "its finder's own check", "under a finder that hands it on"],
+        ids=[
+            "a trailer",
+            "a trailer under a Given",
+            "a trailer under a Sectioned",
+            "a trailer under a Beside",
+            "a field stated twice",
+            "its finder's own check",
+            "under a finder that hands it on",
+        ],
     )
     def test_a_finder_it_cannot_sit_over_is_refused_when_the_reader_is_built(
         self, table: fx.TableFinder, words: str
@@ -716,6 +891,15 @@ def test_an_observation_out_of_its_form_names_its_body_row_and_column(row: bytes
     )
 
 
+def test_observations_read_no_period_so_a_struct_may_hold_none() -> None:
+    class Unperiodic(msgspec.Struct, frozen=True, gc=False):
+        obs_value: float | None
+        obs_status: str
+
+    reader = fr.Reader(Unperiodic, fr.Csv(), shape=fr.Observations(statuses=["A", "M"], absent=[""]))
+    assert reader.rows(b"obs_value,obs_status\n1.5,A\n,M\n") == [Unperiodic(1.5, "A"), Unperiodic(None, "M")]
+
+
 def test_a_derived_format_reads_another_reader_s_frame_and_its_context() -> None:
     inner = fr.Reader(_Stamped, fr.Csv(separator="|"), table=fr.Trailer(re.compile(r"(?P<stamp>\d{8})")))
 
@@ -978,7 +1162,7 @@ class _GivenAt(msgspec.Struct, frozen=True, gc=False):
 
 def test_a_headerless_sheet_s_columns_are_its_fields_no_stage_states() -> None:
     given = fr.Given({"at": None}, table=fr.Headerless())
-    assert given.stated == frozenset({"at"})
+    assert (type(given.stated), given.stated) == (frozenset, frozenset({"at"}))  # its annotation's kind, no set
     reader = fr.Reader(_GivenAt, fr.Sheet(), table=given)
     rows = [_GivenAt(None, "FL1", None), _GivenAt(None, "FL2", None)]
     assert reader.rows(workbook({"S": [["FL1"], ["FL2"]]})) == rows
@@ -1192,8 +1376,30 @@ class TestAZipInAZip:
                 lambda: fr.Zip("data.csv", source=fr.Csv()),  # ty: ignore[invalid-argument-type] (no source, refused)
                 r"^Csv\(.*\) is no source: it has no open\(\)$",
             ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Transcoded(["cp1252"])),
+                (
+                    r"^a Zip reads a zip's bytes, which are no text, and a Transcoded source under it decodes them as"
+                    r" text: Transcoded\(encodings, source=Zip\(\.\.\.\)\) decodes the member$"
+                ),
+            ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Zip("inner.zip", source=fr.Transcoded(["cp1252"]))),
+                r"^a Zip reads a zip's bytes, which are no text",
+            ),
+            (
+                lambda: fr.Zip("data.csv", source=fr.Transcoded(["cp1252"], source=fr.Zip("inner.zip"))),
+                r"^a Zip reads a zip's bytes, which are no text",
+            ),
         ],
-        ids=["a source read in parts", "every", "no source"],
+        ids=[
+            "a source read in parts",
+            "every",
+            "no source",
+            "a Transcoded",
+            "a Transcoded under the zip it is in",
+            "a Transcoded of a member",
+        ],
     )
     def test_a_source_no_one_zip_is_opened_from_is_refused_when_built(
         self, build: typing.Callable[[], object], words: str
@@ -1217,6 +1423,23 @@ def _set(name: bytes, inside: bytes) -> bytes:
 def test_an_sdmx_message_reads_its_data_set_among_others() -> None:
     body = _sets(_set(b"E", _SERIES) + _set(b"D", _SERIES))
     assert _SDMX.rows(body) == [_Observation("S1", dt.date(2026, 1, 1), 1.5, "A")]
+
+
+#: A message whose data sets write their ids as ``datasetID``, the second an ``id`` too, which is no id of its own.
+_BY_DATASET_ID = _sets(
+    _set(b"E", _SERIES).replace(b'id="E"', b'datasetID="E"')
+    + _set(b"D", _SERIES).replace(b'id="D"', b'id="E" datasetID="D"')
+)
+
+
+def test_an_sdmx_data_set_is_the_one_whose_id_attribute_is_its_name() -> None:
+    reader = fr.Reader(_Observation, dataclasses.replace(_SDMX_FORMAT, id_attribute="datasetID"), shape=_OBSERVATIONS)
+    assert reader.rows(_BY_DATASET_ID) == [_Observation("S1", dt.date(2026, 1, 1), 1.5, "A")]
+
+
+def test_an_sdmx_data_set_named_by_another_attribute_is_none_the_default_finds() -> None:
+    with pytest.raises(UnknownLayoutError, match=r"^the body holds no D data set; it holds \['', 'E'\]$"):
+        _SDMX.rows(_BY_DATASET_ID)  # its id_attribute, "id" by default, reads the first as none and the second as E
 
 
 @pytest.mark.parametrize(
@@ -2269,6 +2492,42 @@ class TestCut:
         with pytest.raises(UnknownLayoutError, match="heads two columns alike"):
             reader.rows(b",Rates,\nName,2024,2024\na,1,2\n")
 
+    def test_a_heading_over_a_record_column_is_no_group_of_the_keys_right_of_it(self) -> None:
+        # As 7.x's GroupedSheet read one: a heading over the record (a link, a title) heads no key, though it stacks
+        # over the columns right of it with no heading of their own; a key's own heading, or the next, does.
+        class Answer(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name")]
+            question: str
+            answer: str
+            share: float
+
+        reader = fr.Reader(
+            Answer,
+            fr.Csv(),
+            table=fr.Cut(header_row=2, above=1),
+            shape=fr.Long(keys=re.compile(r"(?P<question>[^\x1f]+)\x1f(?P<answer>[^\x1f]+)"), key_count=2),
+        )
+        assert reader.rows(b"a link,One,Two\nName,a,a\nx,1,2\n") == [
+            Answer("x", "One", "a", 1.0),
+            Answer("x", "Two", "a", 2.0),
+        ]
+        for body in (b"a link,,Two\nName,a,a\nx,1,2\n", b",,Two\nName,a,a\nx,1,2\n"):  # the record's heading, or none
+            with pytest.raises(UnknownLayoutError, match=r"^the header's columns \['a'\] are not keys, which match "):
+                reader.rows(body)
+
+        class Rate(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name")]
+            key: str
+            value: float
+
+        # A key of one pattern is its whole header as stacked, the record's heading over it too: no group is read.
+        long = fr.Long(keys=re.compile(r"Rates\x1f\d{4}"))
+        rates = fr.Reader(Rate, fr.Csv(), table=fr.Cut(header_row=2, above=1), shape=long)
+        assert rates.rows(b"Rates,,\nName,2024,2025\na,1,2\n") == [
+            Rate("a", "Rates\x1f2024", 1.0),
+            Rate("a", "Rates\x1f2025", 2.0),
+        ]
+
     def test_a_header_rule_reads_a_cut_header(self) -> None:
         cut = fr.Cut(header=fr.Headers(unread=["notes"]))
         assert fr.Reader(self.Count, fr.Csv(), table=cut).rows(b"Name,notes,N\na,x,1\n") == [self.Count("a", 1)]
@@ -2812,6 +3071,23 @@ class TestReport:
         with pytest.raises(ReadError, match=r"^line 2 '' is neither a row"):
             fr.Reader(Word, fr.Text(blank_rows="keep"), table=strict).rows(b"a\n\nb\n")
 
+    @pytest.mark.parametrize("parser", [fr.Text, fr.Csv], ids=["Text", "Csv"])
+    @pytest.mark.parametrize("blank", [b"   ", b" \t "], ids=["spaces", "a tab"])
+    def test_a_blank_line_is_one_of_whitespace_alone_as_a_printed_report_s(
+        self, parser: type[fr.Text | fr.Csv], blank: bytes
+    ) -> None:
+        # Under any other finder, a blank line is an empty one: a one-column CSV's line of spaces is that text.
+        class Word(msgspec.Struct, frozen=True, gc=False):
+            word: str
+
+        report = fr.Report(line=re.compile(r"(?P<word>\w+)"))
+        body = b"a\n" + blank + b"\nb\n"
+        with pytest.raises(ReadError, match=r"^line 2 is blank, which the report's format refuses: "):
+            fr.Reader(Word, parser(), table=report).rows(body)
+        assert fr.Reader(Word, parser(blank_rows="drop"), table=report).rows(body) == [Word("a"), Word("b")]
+        with pytest.raises(ReadError, match=rf"^line 2 {re.escape(repr(blank.decode()))} is neither a row"):
+            fr.Reader(Word, parser(blank_rows="keep"), table=report).rows(body)  # handed to the patterns
+
     def test_text_lines_split_at_a_lone_cr_too_in_utf_8_alone(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
             word: str
@@ -3202,6 +3478,10 @@ class TestHtml:
         assert reader.rows(body) == [Dated(dt.date(2025, 4, 24), "Acme", 4.5)]
         with pytest.raises(ReadError, match=r"^row 1: its 'Rate' cell '4\.5' is no percent$"):
             reader.rows(body.replace(b"4.5%", b"4.5"))
+        stated = fx.HtmlRows([], [], []).stated  # by default none, read-only and shown as a dict
+        assert (repr(stated), dict(stated)) == ("{}", {})
+        with pytest.raises(TypeError):
+            typing.cast("dict[str, str]", stated)["day"] = "04/24/2025"
 
     def test_a_cell_read_as_no_text_names_no_label_when_it_has_none(self) -> None:
         class Bare(msgspec.Struct, frozen=True, gc=False):
@@ -3535,6 +3815,15 @@ class TestACsvsBlankLines:
         _hold(b"Symbol\nAAA\n\nBBB\n", outcome, reader.rows)
         _hold(b"Symbol\r\nAAA\r\n\r\nBBB\r\n", outcome, reader.rows)
 
+    @pytest.mark.parametrize(("parser", "spaces"), [(fr.Csv, "   "), (fr.Text, None)], ids=["Csv", "Text"])
+    def test_a_line_of_spaces_is_no_blank_line_but_a_row(
+        self, parser: type[fr.Csv | fr.Text], spaces: str | None
+    ) -> None:
+        # A blank line is an empty one, but a Report's: a CSV's line of spaces is its text, a Text's a cell of none.
+        for blank_rows in ("refuse", "drop", "keep"):
+            rows = fr.Reader(self.Symbol, parser(blank_rows=blank_rows)).rows(b"Symbol\nAAA\n   \nBBB\n")
+            assert rows == [self.Symbol(2, "AAA"), self.Symbol(3, spaces), self.Symbol(4, "BBB")]
+
     @pytest.mark.parametrize(
         ("blank_rows", "outcome"),
         [
@@ -3805,8 +4094,14 @@ def test_a_one_span_header_of_another_length_raises(header: bytes, rows: bytes) 
 
 def test_a_fixed_width_file_s_headerless_fields_are_the_spanned_ones_in_order() -> None:
     fields = ["count", "symbol", "rate", "day", "open"]
-    with pytest.raises(LayoutError, match=r"the Headerless fields .* are not the spanned fields"):
-        fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=fields))
+    for table in (
+        fr.Headerless(fields=fields),
+        fr.Given({}, table=fr.Headerless(fields=fields)),  # and under each finder that hands one on
+        fr.Sectioned(re.compile("ABC"), table=fr.Headerless(fields=fields)),
+        fr.Trailer(re.compile("END"), table=fr.Headerless(fields=fields)),
+    ):
+        with pytest.raises(LayoutError, match=r"the Headerless fields .* are not the spanned fields"):
+            fr.Reader(_Spanned, fr.Fixed(), table=table)
     reader = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless(fields=["symbol", "count", "rate", "day", "open"]))
     assert reader.rows(_SPANNED_ROWS)[0].count == 12
 
@@ -4140,9 +4435,9 @@ class TestACellField:
             (["X1", None, _DAY, None, "NA"], [Stated("X1", _DAY, "a", 1), Stated("X1", _DAY, "b", 2)]),
             (
                 [None, None, _DAY],
-                ReadError(
+                ReadError(  # its cell's row, A1's
                     "the ['code'] columns have an empty cell, a short row or no column, and every cell holds a value: "
-                    "row 3"
+                    "row 1"
                 ),
             ),
             (["X1", None, "soon"], ReadError("the 'as_of' cell 'soon' is not a date written %Y-%m-%d: row 1")),
@@ -5127,10 +5422,10 @@ class TestAZipOfParts:
         body = self._zip(**{"NASDAQsh20261301.txt": b"Name\na\n"})
         reader = fr.Reader(self.Daily, fr.Csv(separator="|"), source=fr.Zip(self._DAYS, every=True))
         with pytest.raises(
-            ReadError, match=r"^the 'day' cell '20261301' is not a date written %Y%m%d: row 1$"
+            ReadError, match=r"^the 'day' value '20261301' of the part's name is not a date written %Y%m%d$"
         ) as caught:
             reader.rows(body)
-        assert caught.value.member == "NASDAQsh20261301.txt"
+        assert (caught.value.row, caught.value.member) == (None, "NASDAQsh20261301.txt")
 
     @pytest.mark.parametrize(
         ("empty", "expected"),
@@ -6170,9 +6465,7 @@ class TestAnSdmxDataSetsSeries:
     def test_a_shape_of_observations_over_series_is_refused_when_built(self) -> None:
         series = dataclasses.replace(_SDMX_FORMAT, rows="series")
         shape = fr.Observations(statuses=["A"], absent=[""])
-        with pytest.raises(
-            LayoutError, match=r"^Observations reads the columns \['time_period', 'obs_value', 'obs_status'\]"
-        ):
+        with pytest.raises(LayoutError, match=r"^Observations reads the columns \['obs_value', 'obs_status'\]"):
             fr.Reader(self.Series, series, shape=shape)
 
     @pytest.mark.parametrize("note", sdmx.UNANNOTATED)

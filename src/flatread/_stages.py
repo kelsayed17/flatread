@@ -7,7 +7,6 @@ import dataclasses
 import io
 import operator
 import re
-import types
 import typing
 import zipfile
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Collection, Generator, Iterator, Mapping, Sequence
@@ -47,6 +46,7 @@ from flatread._model import (
     _check_settings,
     _check_stage,
     _freeze,
+    _FrozenMapping,
 )
 from flatread._reader import Reader
 from flatread._zip import (
@@ -198,7 +198,8 @@ class Zip:
     member's name noted on the read is then its path through the zips holding it (``inner.zip/data.csv``), and an error
     about a zip held in another names it so (``the zip's 'inner.zip' holds 0 members named 'data.csv'``). A source read
     part by part (``every``), or *every* with a *source*, raises ``LayoutError`` when built: the zip opened is one, and
-    its parts are the body's own members.
+    its parts are the body's own members. So does a :class:`Transcoded` under it, at any depth, which decodes a zip's
+    bytes as text: ``Transcoded(encodings, source=Zip(...))`` decodes the member.
     """
 
     member: str | re.Pattern[str] = dataclasses.field(kw_only=False)
@@ -213,6 +214,12 @@ class Zip:
             _check_stage(self.source, "open", "source", Source)
         if getattr(self.source, "every", False):
             msg = "a Zip opens one zip, and a source read part by part opens several"
+            raise LayoutError(msg)
+        if any(isinstance(source, Transcoded) for source in _sources(self.source)):
+            msg = (
+                "a Zip reads a zip's bytes, which are no text, and a Transcoded source under it decodes them as text:"
+                " Transcoded(encodings, source=Zip(...)) decodes the member"
+            )
             raise LayoutError(msg)
         if self.every and self.source is not None:
             msg = "a zip read member by member is the body: every takes no source"
@@ -363,6 +370,13 @@ def stream_zip(
     return _Streamed(member, alone=alone, nested=nested).inflated(chunks)
 
 
+def _sources(source: Source | None) -> Iterator[Source]:
+    """Yield *source* and each source it opens the body through, outermost first (a ``Zip``'s own *source*)."""
+    while source is not None:
+        yield source
+        source = source.source if isinstance(source, (Zip, Transcoded)) else None
+
+
 def _check_member(member: object, what: str) -> None:
     """Refuse a *member* that is neither a name (a ``str``) nor a compiled pattern of ``str``: what names a member."""
     if not isinstance(member, str) and not (isinstance(member, re.Pattern) and isinstance(member.pattern, str)):
@@ -380,7 +394,7 @@ class Transcoded:
     byte the last does not decode is U+FFFD. Raises ``LayoutError``, when built, for no encodings or one Python lacks.
     A format that decodes its own bytes (``Xml``, ``XmlRecords``, ``Sdmx``, ``Html``, ``HtmlRecords``, ``Sheet``,
     ``Pdf``, a ``Derived`` over one) reads them in the encoding its file declares, not the UTF-8 this hands it: a reader
-    of one under it raises ``LayoutError`` when built.
+    of one with this anywhere in its source chain raises ``LayoutError`` when built, as does a :class:`Zip` over it.
     """
 
     encodings: Sequence[str] = dataclasses.field(kw_only=False)
@@ -432,11 +446,12 @@ class Csv:
     Holdings o"``); a cell quoted cleanly still holds its separator. Raises ``LayoutError`` when built for a separator
     or quote that is not one character, ends a line, or is the other, and for *misquoted* where nothing is quoted.
 
-    *blank_rows* is what a blank line inside the table is (one ``csv`` reads as no cells), as ``Sheet``'s is of an
-    empty row, under every finder that reads a table's rows to its end (:class:`Header`, :class:`Preamble`,
-    :class:`Titled`, :class:`Headerless`, and :class:`Given`, :class:`Sectioned` or :class:`Trailer` over one):
-    ``"refuse"``, raised, naming its line; ``"drop"``, no row; ``"keep"``, a row of no values. A :class:`Report`
-    reads its lines by it. A :class:`Noted` table ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, so
+    *blank_rows* is what a blank line inside the table is (an empty one, which ``csv`` reads as no cells: a one-column
+    file's line of spaces is that text), as ``Sheet``'s is of an empty row, under every finder that reads a table's
+    rows to its end (:class:`Header`, :class:`Preamble`, :class:`Titled`, :class:`Headerless`, and :class:`Given`,
+    :class:`Sectioned` or :class:`Trailer` over one): ``"refuse"``, raised, naming its line; ``"drop"``, no row;
+    ``"keep"``, a row of no values. A :class:`Report` reads its lines by it, a blank one of whitespace alone, as a
+    printed report's is. A :class:`Noted` table ends at one, and a :class:`Cut` and a :class:`Found` drop theirs, so
     each refuses another rule than ``"refuse"`` when the reader is built.
 
     *closing* is a separator closing a line, past its last cell: ``"always"``, every line's, the header's too (a line
@@ -521,7 +536,7 @@ class Fixed:
     *final_line_ending* is :class:`Csv`'s. Raises ``EmptyBodyError`` for an empty body, ``EncodingError`` for one not
     UTF-8, and ``LayoutError`` when the reader is built for a field out of its place, spans that are not in order, or a
     :class:`Headerless` finder whose *fields* are not the spanned ones in the struct's order, as the spans lay the
-    cells out.
+    cells out (one a ``Given``, ``Sectioned`` or ``Trailer`` hands the grid to, too).
 
     It reads each cell exactly (:attr:`exact`), as :class:`Csv` does: it strips the spaces that pad a cell, so a cell
     of spaces is no value, and what whitespace remains (a tab) is the file's text, which a number is refused for.
@@ -547,8 +562,10 @@ class Fixed:
             msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
             raise LayoutError(msg)
         spanned = [column.field for column in columns if column.span is not None]
-        if isinstance(table, Headerless) and table.fields is not None and list(table.fields) != spanned:
-            msg = f"the Headerless fields {list(table.fields)} are not the spanned fields {spanned}, as the spans lie"
+        headerless = next((finder for finder in _finders(table) if isinstance(finder, Headerless)), None)
+        fields = None if headerless is None or headerless.fields is None else list(headerless.fields)
+        if fields is not None and fields != spanned:
+            msg = f"the Headerless fields {fields} are not the spanned fields {spanned}, as the spans lie"
             raise LayoutError(msg)
 
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
@@ -900,6 +917,7 @@ def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
             for frame, dtype in zip((grid.text, grid.kinds, grid.floats, grid.moments), _LACKED, strict=True)
         ]
         read.stated[column.field] = one[0][0]
+        read.stated_at[column.field] = row  # its cell's row, which an error of its value names
         text, kinds, floats, moments = (series.to_frame() for series in one)
         read.cells[column.field] = Table(text, pl.Series("number", [row]), kinds, floats, moments)
     return grid
@@ -1308,6 +1326,14 @@ def _check_finder(finder: TableFinder, columns: Sequence[Column], format: Parser
         check(columns, format)
 
 
+def _finders(finder: TableFinder) -> Iterator[TableFinder]:
+    """Yield *finder* and each finder it hands its grid on to, outermost first (a ``Given``'s own *table*)."""
+    yield finder
+    while isinstance(finder, (Given, Beside, Sectioned, Trailer)):
+        finder = finder.table
+        yield finder
+
+
 def _header_table(
     grid: Grid, read: ReadContext, *, strip: bool = False, header_rule: HeaderRule | None = None
 ) -> Table:
@@ -1585,8 +1611,9 @@ class Trailer:
     that is its trailer alone holds no header above it, and raises ``UnknownLayoutError``, unless *table* finds a table
     of no rows there (a :class:`Headerless` one). A blank line after the trailer is as its format's ``blank_rows``
     says: ``"refuse"`` raises ``ReadError``, naming it; ``"drop"`` and ``"keep"`` read no row from it. A field both the
-    trailer's groups and *table* state, or a ``Trailer`` as *table* (a file has one last line: a :class:`Report` reads
-    several of framing), raises ``LayoutError`` when the reader is built.
+    trailer's groups and *table* state, or a ``Trailer`` as *table* or under a finder *table* hands the grid on to (a
+    file has one last line: a :class:`Report` reads several of framing), raises ``LayoutError`` when the reader is
+    built.
     """
 
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
@@ -1623,8 +1650,11 @@ class Trailer:
 
     def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for a Trailer as its table or a field both state, then hand its finder the check."""
-        if isinstance(self.table, Trailer):
-            msg = "a file has one trailer, its last line: a Trailer's table is no Trailer, and a Report reads framing"
+        if any(isinstance(finder, Trailer) for finder in _finders(self.table)):
+            msg = (
+                "a file has one trailer, its last line: a Trailer's table is no Trailer, nor a finder over one, and a"
+                " Report reads framing"
+            )
             raise LayoutError(msg)
         if twice := sorted(self._groups & self.table.stated):
             msg = f"the fields {twice} are stated by the trailer's groups and its table finder both"
@@ -1641,7 +1671,7 @@ class Trailer:
             raise TruncatedFileError(msg)
         row = int(grid.numbers[at])
         read.stated.update({field: match[field] for field in self._groups})
-        read.stated_rows.update(dict.fromkeys(self._groups, row))
+        read.stated_at.update(dict.fromkeys(self._groups, row))
         above = grid.slice(0, at)
         try:
             table = self.table.find(above, read)
@@ -1803,7 +1833,9 @@ class Headerless:
 class Given:
     """Fields the reader knows for every row of the file it reads (the table a file is of), stated, never read.
 
-    *values* are each field's text, typed as the field; *table* finds the table, whose header lacks them.
+    *values* are each field's text, typed as the field; *table* finds the table, whose header lacks them. A value its
+    field refuses, which every read would, or a field *table* states too, raises ``LayoutError`` when the reader is
+    built.
     """
 
     values: Mapping[str, str | None] = dataclasses.field(kw_only=False)
@@ -1811,7 +1843,7 @@ class Given:
 
     def __post_init__(self) -> None:
         _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
-        object.__setattr__(self, "values", types.MappingProxyType(dict(self.values)))  # its own, read-only
+        object.__setattr__(self, "values", _FrozenMapping(self.values))  # its own, read-only
         for field, value in self.values.items():
             if value is not None and not isinstance(value, str):
                 msg = f"the given value {value!r} of {field!r} is no text, its field's cells' kind"
@@ -1820,7 +1852,7 @@ class Given:
     @property
     def stated(self) -> frozenset[str]:
         """The given fields, and those the table's own finder states."""
-        return self.table.stated | self.values.keys()
+        return self.table.stated | frozenset(self.values)
 
     @property
     def vouches(self) -> bool:
@@ -1843,12 +1875,19 @@ class Given:
         return bool(getattr(self.table, "spills", False))
 
     def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
-        """Hand the reader's check to the table's own finder, the given fields none of *columns*."""
+        """Raise ``LayoutError`` for a field given and stated by the table's own finder too, then hand it the check.
+
+        The given fields are none of *columns*.
+        """
+        if twice := sorted(self.values.keys() & self.table.stated):
+            msg = f"the fields {twice} are given and stated by its table finder both, whose value would be read"
+            raise LayoutError(msg)
         _check_finder(self.table, columns, format)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
         read.stated.update(self.values)  # each a field of the row's: the reader refuses another when it is built
+        read.stated_at.update(dict.fromkeys(self.values, "the given values"))
         return self.table.find(grid, read)
 
 
@@ -2037,7 +2076,7 @@ class Titled:
                 raise UnknownLayoutError(msg, row=int(grid.numbers[at]))
             stated = [group for group in title.groupindex if group != "count"]
             read.stated.update({group: match[group] for group in stated})
-            read.stated_rows.update(dict.fromkeys(stated, int(grid.numbers[at])))
+            read.stated_at.update(dict.fromkeys(stated, int(grid.numbers[at])))
             read.matches[f"title {at}"] = match
         rows = grid.slice(len(self.titles))
         table = _matched(_header_table(rows, read, strip=self.strip, header_rule=self.header), self.header, read)
@@ -2477,10 +2516,11 @@ class Long:
         rest = [at for at, name in enumerate(names) if name not in taken]
         spacers = [names[at] for at in rest if self.spacers and not tails[at]]
         keyed = [at for at in rest if names[at] not in spacers]
-        if stray_keys := [header[at] for at in keyed if not self.keys.fullmatch(header[at])]:
+        named = _ungrouped(header, tails, places) if self.key_count > 1 else header
+        if stray_keys := [named[at] for at in keyed if not self.keys.fullmatch(named[at])]:
             msg = f"the header's columns {stray_keys!r} are not keys, which match {self.keys.pattern!r}"
             raise UnknownLayoutError(msg)
-        headings = [header[at] for at in keyed]
+        headings = [named[at] for at in keyed]
         if not self.repeats and len(set(headings)) != len(headings):
             msg = f"the header names a key twice: {headings!r}"
             raise UnknownLayoutError(msg)
@@ -2623,14 +2663,35 @@ class Long:
         return table.with_frames(frames, numbers)
 
 
+def _ungrouped(header: Sequence[str], tails: Sequence[str], records: Collection[int]) -> list[str]:
+    """Return *header*, a column a record column's heading heads by stacking alone read as its own label alone.
+
+    ``Cut(above=...)`` stacks a heading over the columns right of it with none of their own, so one over a record column
+    (a link, a title) heads the key columns after it that have no heading of their own: they have no group, as 7.x's
+    ``GroupedSheet`` read them, so a pattern of a key's group refuses each, where the record's heading was its group.
+    """
+    # shortcut: a key's own heading written as the record column's heading, right of it, reads as stacked over it, as
+    # the joined header keeps no mark of whose cell it is; Cut would have to mark a stacked cell to tell the two apart.
+    named, carried = list(header), None
+    for at, heading in enumerate(header):
+        heads = heading.rpartition(_UNIT)[0]
+        if at in records:
+            carried = heads
+        elif heads == carried:
+            named[at] = tails[at]
+        else:
+            carried = None
+    return named
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Observations:
     """Observations whose value hangs on their status: a number under *normal*, one of *absent* (no value) otherwise.
 
-    The table's columns are named by *period*, *value* and *status*; the period is its field's to read, as any field's
-    is (a date by its ``Format``, ``%q`` a quarter's number). A status not one of *statuses*, a value under *normal* not
-    fullmatching *number*, or one under any other status not one of *absent*, raises ``ReadError`` naming the
-    observation, its row and its column. Each value under another status becomes no value. polars' regex engine
+    The table's columns are named by *value* and *status*; an observation's period is its field's to read, as any
+    field's is (a date by its ``Format``, ``%q`` a quarter's number). A status not one of *statuses*, a value under
+    *normal* not fullmatching *number*, or one under any other status not one of *absent*, raises ``ReadError`` naming
+    the observation, its row and its column. Each value under another status becomes no value. polars' regex engine
     fullmatches *number*, so it is one that engine reads (no look-around), its flags among ``IGNORECASE``,
     ``MULTILINE``, ``DOTALL`` and ``VERBOSE``, as :class:`Keyed`'s are; another raises ``LayoutError`` when built.
     """
@@ -2639,7 +2700,6 @@ class Observations:
     absent: Collection[str]
     normal: str = "A"
     number: re.Pattern[str] = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
-    period: str = "time_period"
     value: str = "obs_value"
     status: str = "obs_status"
 
@@ -2649,15 +2709,15 @@ class Observations:
         _polars_regex(self.number, "number")
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
-        """Raise ``LayoutError`` for a struct whose columns' labels name no *period*, *value* or *status*."""
+        """Raise ``LayoutError`` for a struct whose columns' labels name no *value* or *status*."""
         del table
         labels = {column.label for column in columns}
-        if missing := [name for name in (self.period, self.value, self.status) if name not in labels]:
+        if missing := [name for name in (self.value, self.status) if name not in labels]:
             msg = f"Observations reads the columns {missing}, which no field of the row labels"
             raise LayoutError(msg)
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
-        """Return *table* checked, each value under another status no value: the period is its field's to read."""
+        """Return *table* checked, each value under another status no value."""
         del columns
         cells = table.cells
         status, value = cs.by_name(self.status), cs.by_name(self.value)  # by name as written, not as patterns

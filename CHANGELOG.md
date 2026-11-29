@@ -23,6 +23,8 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | a `_header = False` reader | `Headerless()`, and `Headerless(skip=n)` below rows it does not read |
 | `HeadersCsv`, `NamedCsv` | `Header(header=Headers(...))`, `Header(header=Named(...))` |
 | `File._blank_columns`, `File._unread` | `Headers(blank=...)`, `Headers(unread=...)` |
+| `core.File` | `Reader(row, format, ...)`, built from stages, where each reader subclassed `File`: what a format of its own read in `_read` is a stage of one's own, of a protocol in `flatread.extend` (a `Parser` reads a body into a grid) |
+| `core.Column` | `Column` (in `flatread.extend`), what a header rule, a shaper and a cleaner are handed, its `shape` gone with the `Shape` marker |
 | `PreambleCsv`, `PreambleSheet` | `Preamble()` |
 | `TitledCsv`, `TitledSheet` | `Titled([...])` |
 | `TrailerCsv` | `Trailer(pattern)`, over the finder of the table above its trailer (`table=Header()` by default) |
@@ -32,7 +34,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `FoundTable` (`FoundCsv`), its `_open`, `_numbered_rows`, `_section_prefix` | `Found(key=...)`, `open=True`, `numbered_rows=True`, `section=` |
 | `SheetFile`, its `_blank_rows`, `_strip`, `_above` | `Sheet()`, `Sheet(blank_rows=...)`, `Header(strip=True)`, `Cut(above=n)` |
 | `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` with `table=Found(key=...)` (`AsWritten` for a cell as its text), `Sheet(sheet=re.compile(...), every=True)` |
-| `BiffSheet`, `TextNumbersSheet` | `Sheet()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
+| `BiffSheet`, `TextNumbersSheet` | `Sheet()` under `Cut()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
 | `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(header_row=n, above=1)` with `shape=Long(keys=..., key_count=2, spacers=True)` |
 | `TypedHeaderSheet` | `Sheet()`, which reads every header cell as its text (a date cell as `2026-10-29 00:00:00`) |
 | `sheet_grid` | gone: `Sheet()` under `Cut()` reads the grid it returned, and a finder of one's own is handed it (`Cells`, in `flatread.extend`) |
@@ -44,10 +46,16 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
 | `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
 | `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
+| `pages.Element` | `Element` (in `flatread.extend`), scrapling's `Selector`, which an `Html` or `HtmlRecords` subclass's methods take |
 | `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
+| `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as `HtmlFile._grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
+| `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as they did; `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` refused it |
+| `pages.text` | gone: `cell_text` reads a cell's text, each run stripped; an element's text with its runs as written is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
+| `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); a document that is no table is lxml's to parse, by the parser it built (`etree.XMLParser(resolve_entities=False, no_network=True, recover=False)`) |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
 | `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
+| `pdf.PdfLine` | `PdfLine` (in `flatread.extend`), one line of a page's text layer, which a `Records` stage reads |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
 | `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
@@ -89,6 +97,13 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
   of one's own checks so by defining `check(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
   their own finder.
+- A `Given` value for a field its own finder states too (a trailer's group), which the finder's replaced; and under
+  `Fixed`, a `Headerless(fields=...)` a `Given`, `Sectioned` or `Trailer` hands the grid to, of fields other than the
+  spanned ones in order, as one the reader takes directly is.
+- A `Given` value its field refuses (`Given({"code": "3.7"})` for a field of whole numbers), which every read
+  refused: a reader types each given value when it is built, as a read types it, and holds it to the rules a row's
+  value is held to (a word for no value where every row holds one, its `Literal`, a `Meta` bound, NaN), the error
+  naming the value and what refuses it (`the 'code' value '3.7' of the given values is not a whole number`).
 - A declaration that never reads: `HtmlRecords(heading=...)` without `heading_pattern`, or the reverse (its
   `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
   `Csv(quote=None, misquoted=True)`. `AsWritten()` on a field that is no text still reads: each of its cells is typed
@@ -96,8 +111,9 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 
 A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
-values, `Xml`'s, `XmlRecords`' and `Sdmx`'s namespaces), shown as `mappingproxy({...})`. A stage whose
-settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])` and the like were not.
+values, `Xml`'s, `XmlRecords`' and `Sdmx`'s namespaces), shown as a dict, equal to one and hashed by its items. A
+stage whose settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])`, `Given({...})` and the
+like were not.
 
 **Reads that went wrong silently, and errors that named the wrong place, read right.** A review of 1.0 found each
 of these; a body read before to the right rows reads to the same rows:
@@ -128,14 +144,24 @@ of these; a body read before to the right rows reads to the same rows:
 - **A label two fields share** (a header writing `%` twice) is shown as written in a date's or a flag's error, in
   `ReadError.label` and in the `Column` a cleaner is handed, where its later column's internal name (`%\x001`)
   leaked.
+- **A heading over a record column** (a link, a title) is no group of the keys right of it, under a `Long` of several
+  keys: a key column with no heading of its own, which `Cut(above=...)` stacks under the record's, is its label alone,
+  so a pattern of the key's group refuses it (`the header's columns ['a'] are not keys`), as 7.x's `GroupedSheet`
+  refused it, where the record's heading was read as the key's group. A `Long` of one key reads its whole header as
+  stacked, as before.
 - **A message counts one in the singular**: `row 2 has 1 field`, `not 1 member`, `the body has 1 row`.
-- **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses,
-  names the trailer's or the title's row, where it named row 1. A body that is its trailer alone raises
-  `UnknownLayoutError`, its header missing, where it said the body was cut. `Observations` names the body outside a
-  zip, where it said `None`, and the observation's row and column. Each error whose message names a row or a record
-  sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
-  `HtmlRecords`' text runs, `HtmlRecords`' elements and headings, an HTML table's ragged row, and `Xml`'s and
-  `XmlRecords`' records.
+- **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses, names
+  the trailer's or the title's row, where it named row 1. One no row states, a part's name's, is named by what states
+  it, with no row (`the 'stamp' value '20261340' of the part's name is not a date written %Y%m%d`), where it was the
+  `'stamp'` cell of row 1; a given value is refused when the reader is built (above). `ReadContext.stated_at` holds
+  where each value was stated, its row or what states it, the one place a stage of one's own records one's origin (one
+  it records none for is `the stated values`). Every other error of a stated value names it so too: no value where every
+  row holds one, one outside its `Literal` or a `Meta` bound, and NaN or an infinity, where each named the table's first
+  row (a `Cell`'s names its cell's row). A body that is its trailer alone raises `UnknownLayoutError`, its header
+  missing, where it said the body was cut. `Observations` names the body outside a zip, where it said `None`, and the
+  observation's row and column. Each error whose message names a row or a record sets `ReadError.row`, and `label` where
+  it names one: the CSV tokenizer's (the row by its first line), `Html`'s and `HtmlRecords`' text runs, `HtmlRecords`'
+  elements and headings, an HTML table's ragged row, and `Xml`'s and `XmlRecords`' records.
 
 **One way to say each thing.** A second review of 1.0 found one idea spelled several ways, and rules some stages
 kept and their peers did not. Each is one now; a reader that spelled it another way changes so:
@@ -179,7 +205,8 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Observations(date_format=...)` is gone**: the period field's own type and `Format` read the period, as any
   field's do, `%q` included, where `date_format` restated the field's `Format` and read no quarter. A period its
   field refuses raises the engine's error, naming its cell and row; a status, a number or a no-value marker
-  `Observations` refuses still names the observation.
+  `Observations` refuses still names the observation. `Observations(period=...)` is gone too: `Observations` reads no
+  period, so its struct may hold none, where a struct of no column `period` named was refused when built.
 - **`Preamble`, `Noted`, `Titled`, `Cut` and `Found` take `strip`**, as `Header` does: each header cell is read
   stripped of its whitespace, where only `Header` took it (`Preamble(strip=True)` was a `TypeError`). `Preamble`
   matches its label against the stripped first cell, and `Found` strips a cell before `heading` folds it. A
@@ -199,7 +226,8 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Report(blank_lines=...)` is gone**: a report reads its blank lines by its format's `blank_rows`.
   `Text(blank_rows="keep")` hands one to the patterns, as `blank_lines="read"` did, `"drop"` skips it, as the old
   default did, and `"refuse"`, now the default, raises naming its line: a report laid out with blank lines reads under
-  `Text(blank_rows="drop")`.
+  `Text(blank_rows="drop")`. A report's blank line is one of whitespace alone, as a printed report's is and as before,
+  where every other finder's is an empty line: a one-column CSV's line of spaces is that text.
 - **`Cut`, `Found` and `Noted` refuse a format whose `blank_rows` is not `"refuse"`** when the reader is built, as
   `Csv(quote=None, misquoted=True)` is refused: each decides its table's blank rows itself (`Cut` and `Found` drop
   them, a `Noted` table ends at one), so the format's rule would never be read. `Sheet`'s docstring listed `Noted`
@@ -215,15 +243,18 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   under `table=Headerless()`, as a `Headerless` table below a narrower grid (`skip=` past a one-cell line) now is,
   where it raised a bare `ValueError`. The trailer is the last line holding text, and a blank line after it is as its
   format's `blank_rows` says: `"refuse"` raises `ReadError`, naming it, and `"drop"` or `"keep"` reads the table,
-  where a body ending in one said it was cut, naming the blank line. A `Trailer` as its table (a `Report` reads
-  several lines of framing), or a field the trailer and its finder both state, raises `LayoutError` when the reader
-  is built.
+  where a body ending in one said it was cut, naming the blank line. A `Trailer` as its table, or under a `Given`,
+  `Beside` or `Sectioned` that is (a `Report` reads several lines of framing), or a field the trailer and its finder
+  both state, raises `LayoutError` when the reader is built.
 - **`Zip(member, source=...)` reads a zip in a zip**, its source opening the body first, as `Transcoded(encodings,
   source=...)`'s does: `Zip("data.csv", source=Zip("inner.zip"))`, nested as deep as the zips are, where only
   `stream_zip(nested=True)` read one, a level deep. The member a read notes (`ReadError.member`) is then its path
   through the zips (`inner.zip/data.csv`), and an error about a zip held in another names it (`the zip's 'inner.zip'
   holds 0 members named 'data.csv'`). A source read part by part raises `LayoutError` when built, as under
-  `Transcoded`, and so does `every=True` with a source: a zip's parts are the body's own members.
+  `Transcoded`, and so does `every=True` with a source: a zip's parts are the body's own members. So does a
+  `Transcoded` source under it, at any depth, which decodes a zip's bytes as text (`Transcoded(encodings,
+  source=Zip(...))` decodes the member), and a format that decodes its own bytes refuses a `Transcoded` anywhere in
+  its source chain, not only as its source.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
@@ -349,6 +380,16 @@ cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a 
 row whose value is `None`, and so refused where the value field admits no `None`. A word is matched as written, as
 `Cut` matches one, so a padded word that only a `Padded()` cleaner strips is still a row of no value, where 7.x's
 `PaddedCsv` dropped it.
+
+`flatread.next` reads a sheet read long whose key columns sit under group headings, as 7.x's `GroupedSheet` does, by
+`Cut(header_row=n, above=1)` and `shape=Long(keys=..., key_count=2, spacers=True)`: each column's header is its group's
+heading over its label, joined by U+001F (a heading heads its own column and those to its right with none of their own),
+and `keys` reads the group and the label from it. Three reads differ from 7.x's: every heading and label is read
+stripped of its whitespace (EIA's ` East` reads `East`), where 7.x read each as written; a spacer, a key column with no
+label, that holds a cell raises `ReadError`, naming its row, where 7.x dropped it unread; and `above=n`, for 7.x's
+`_groups_row` *n* rows over the header, stacks every row in between into each column's header too, where 7.x read the
+headings' row alone, so a `keys` that skips them reads such a sheet
+(`re.compile(r"(?P<group>[^\x1f]+)\x1f[^\x1f]*\x1f(?P<label>[^\x1f]+)")`, for one row in between).
 
 `flatread.next` reads one table of a file of several one after another, as 7.x's `SectionedCsv` does (EIA's WPSR
 tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where its raw text

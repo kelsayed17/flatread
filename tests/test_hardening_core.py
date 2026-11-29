@@ -855,8 +855,8 @@ def test_a_given_value_is_typed_as_its_field_not_coerced() -> None:
         name: Annotated[str, Label("Name")]
 
     assert fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3"})).rows(b"Name\na\n") == [Coded(3, "a")]
-    with pytest.raises(ReadError, match=r"^the 'code' cell '3\.7' is not a whole number: row 1$"):
-        fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3.7"})).rows(b"Name\na\n")
+    with pytest.raises(LayoutError, match=r"^the 'code' value '3\.7' of the given values is not a whole number$"):
+        fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3.7"}))  # refused when built: every read would refuse it
 
 
 def test_a_csv_splits_by_any_one_character_and_takes_a_quote_of_one() -> None:
@@ -1621,12 +1621,16 @@ def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
     ],
     ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's namespaces"],
 )
-def test_a_stage_holds_a_read_only_copy_of_a_mapping_it_is_built_with(
+def test_a_stage_holds_a_read_only_copy_of_a_mapping_shown_as_a_dict_and_hashed_by_its_items(
     build: Callable[[dict[str, str]], object], setting: str
 ) -> None:
     given = {"x": "urn:x"}
-    held = getattr(build(given), setting)
+    stage = build(given)
+    held = getattr(stage, setting)
     given["x"] = "urn:y"
     assert held == {"x": "urn:x"}
+    assert len(held) == 1
     with pytest.raises(TypeError):
         typing.cast("dict[str, str]", held)["x"] = "urn:y"
+    assert f"{setting}={{'x': 'urn:x'}}" in repr(stage)  # a dict's repr, not mappingproxy({...})
+    assert hash(stage) == hash(build({"x": "urn:x"}))

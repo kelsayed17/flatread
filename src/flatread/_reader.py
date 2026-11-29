@@ -117,6 +117,7 @@ class Reader[RowT: msgspec.Struct]:
         #: message's) lays out none for one.
         self._stated = frozenset(self._table.stated) | by_name
         celled = _check_layout(format, self._table, shape, self._engine, by_name, source=source)
+        _check_given(self._table, self._engine, cleaners)
         _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
         # its numbers by fastexcel's strict load, in one pass, and the grid's reading only where that read is unsure or
@@ -177,6 +178,7 @@ class Reader[RowT: msgspec.Struct]:
                 read = self._context(body)
                 read.member = match.string
                 read.stated.update(match.groupdict())
+                read.stated_at.update(dict.fromkeys(match.groupdict(), "the part's name"))
                 frame, rows = self._part(opened, read, format, empty=True)
                 parts.append(frame)
                 found += rows
@@ -371,9 +373,9 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
     ``Noted`` table of dated rows); a header rule takes no shape; a carried field takes no long table out of the wide
     table's order; a ``Label``'s alternatives need a header read by name.
     """
-    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder  # noqa: PLC0415 (built on this)
+    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder, _sources  # noqa: PLC0415
 
-    if isinstance(source, Transcoded) and getattr(format, "decodes", False):
+    if getattr(format, "decodes", False) and any(isinstance(stage, Transcoded) for stage in _sources(source)):
         msg = (
             f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
             " source, which hands it UTF-8"
@@ -443,6 +445,23 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
     # A finder's own, of the columns a read's context holds: those its cells hold that no stage states.
     _check_finder(table, [column for column in cells_hold if column.field not in table.stated], format)
     return celled
+
+
+def _check_given(table: TableFinder, engine: Engine[typing.Any], cleaners: Sequence[Cleaner]) -> None:
+    """Raise ``LayoutError`` for a ``Given`` value its field refuses, which every read would refuse.
+
+    Each is typed and checked as a read types it (:meth:`Engine.stated`), cleaned and its words for no value read, so
+    the error names the value and what refuses it (``the 'code' value '3.7' of the given values is not a whole
+    number``).
+    """
+    from flatread._stages import Given, _finders  # noqa: PLC0415 (built on this module)
+
+    for given in (finder for finder in _finders(table) if isinstance(finder, Given)):
+        for column in (column for column in engine.columns if column.field in given.values):
+            try:
+                engine.stated(column, given.values[column.field], cleaners, "the given values")
+            except ReadError as e:
+                raise LayoutError(str(e)) from e
 
 
 def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any], stated: Collection[str]) -> None:  # noqa: A002
