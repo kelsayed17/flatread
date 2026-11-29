@@ -2787,7 +2787,7 @@ class TestHtmlRecords:
 
 
 class TestACsvCellIsReadExactly:
-    """A CSV writes each cell exactly, as 7.x's CsvFile reads it: no number trimmed, no text of spaces made none."""
+    """A CSV writes each cell exactly: no number trimmed, no text of spaces made none."""
 
     class Row(msgspec.Struct, frozen=True):
         n: Annotated[int | None, Label("n")]
@@ -2795,35 +2795,33 @@ class TestACsvCellIsReadExactly:
         name: Annotated[str | None, Label("name")]
 
     @pytest.mark.parametrize(
-        "body",
+        ("body", "outcome"),
         [
-            b"n,x,name\n5,1.5,a\n",
-            b"n,x,name\n 5,1.5,a\n",
-            b"n,x,name\n5 ,1.5,a\n",
-            b"n,x,name\n5,\t1.5,a\n",
-            b'n,x,name\n 5,1.5,"a"\n',
-            b'n,x,name\n" 5",1.5,"a"\n',
-            b'n,x,name\n5,1.5," a, b"\n',
-            b"n,x,name\n5,1e-400,a\n",
-            b"n,x,name\n5,0e-400,a\n",
-            b"n,x,name\n5,1.5, \n",
-            b"n,x,name\n5,1.5, a \n",
-            b"n,x,name\n ,  ,a\n",
-            b"\xef\xbb\xbfn,x,name\n5,1.5,a\n",
-            b"\xef\xbb\xbf\xef\xbb\xbfn,x,name\n5,1.5,a\n",
-            b'n,x,name\n"5",1.5,"a\nb"\n 6,2,c\n',
+            (b"n,x,name\n5,1.5,a\n", [Row(5, 1.5, "a")]),
+            (b"n,x,name\n 5,1.5,a\n", ReadError("the 'n' cell ' 5' is not a whole number: row 2")),
+            (b"n,x,name\n5 ,1.5,a\n", ReadError("the 'n' cell '5 ' is not a whole number: row 2")),
+            (b"n,x,name\n5,\t1.5,a\n", ReadError(r"the 'x' cell '\t1.5' is not a number: row 2")),
+            (b'n,x,name\n 5,1.5,"a"\n', ReadError("the 'n' cell ' 5' is not a whole number: row 2")),
+            (b'n,x,name\n" 5",1.5,"a"\n', ReadError("the 'n' cell ' 5' is not a whole number: row 2")),
+            (b'n,x,name\n5,1.5," a, b"\n', [Row(5, 1.5, " a, b")]),
+            (
+                b"n,x,name\n5,1e-400,a\n",
+                ReadError("the 'x' cell '1e-400' is not a number a float holds: it underflows to 0.0: row 2"),
+            ),
+            (b"n,x,name\n5,0e-400,a\n", [Row(5, 0.0, "a")]),
+            (b"n,x,name\n5,1.5, \n", [Row(5, 1.5, " ")]),
+            (b"n,x,name\n5,1.5, a \n", [Row(5, 1.5, " a ")]),
+            (b"n,x,name\n ,  ,a\n", [Row(None, None, "a")]),
+            (b"\xef\xbb\xbfn,x,name\n5,1.5,a\n", [Row(5, 1.5, "a")]),
+            (
+                b"\xef\xbb\xbf\xef\xbb\xbfn,x,name\n5,1.5,a\n",
+                EncodingError("the body opens with two byte order marks: the second, U+FEFF, is the first cell's text"),
+            ),
+            (b'n,x,name\n"5",1.5,"a\nb"\n 6,2,c\n', ReadError("the 'n' cell ' 6' is not a whole number: row 4")),
         ],
     )
-    def test_as_7x_csv_file_reads_it(self, body: bytes) -> None:
-        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        def outcome(read: typing.Callable[[bytes], list[TestACsvCellIsReadExactly.Row]]) -> object:
-            try:
-                return read(body)
-            except ReadError:
-                return ReadError
-
-        assert outcome(fr.Reader(self.Row, fr.Csv()).rows) == outcome(CsvFile(self.Row).rows)
+    def test_a_cell_reads_as_written_or_raises(self, body: bytes, outcome: object) -> None:
+        _hold(body, outcome, fr.Reader(self.Row, fr.Csv()).rows)
 
     def test_a_padded_number_is_refused_by_its_cell_and_padded_reads_it(self) -> None:
         body = b"n,x,name\n5,1.5,a\n 6,2.5,b\n"
@@ -2840,48 +2838,69 @@ class TestACsvCellIsReadExactly:
             fr.Reader(self.Row, fr.Csv()).rows(b"\xef\xbb\xbf\xef\xbb\xbfn,x,name\n5,1.5,a\n")
 
 
+def _hold(body: bytes, outcome: object, *reads: typing.Callable[[bytes], typing.Any]) -> None:
+    """Hold each of *reads* of *body* to *outcome*: the error it raises, the frame it reads, or the rows it reads.
+
+    An error is held to its type and its message, a frame to its dtypes and its values, and rows to their repr: NaN is
+    no NaN's equal, but its repr is.
+    """
+    for read in reads:
+        if isinstance(outcome, ReadError):
+            with pytest.raises(ReadError) as caught:
+                read(body)
+            assert (type(caught.value), str(caught.value)) == (type(outcome), str(outcome))
+        elif isinstance(outcome, pl.DataFrame):
+            frame = read(body)
+            assert frame.schema == outcome.schema
+            assert frame.to_dicts() == outcome.to_dicts()
+        else:
+            assert repr(read(body)) == repr(outcome)
+
+
 class _Volume(msgspec.Struct, frozen=True):
     symbol: Annotated[str, Label("Symbol")]
     volume: Annotated[int, Label("Volume")]
 
 
 class TestAClosingSeparator:
-    """A separator closing every line or some, as 7.x's ``_closing_separator`` read them."""
-
-    @staticmethod
-    def _old(closing: Literal["always", "sometimes"]) -> object:
-        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        class Closed(CsvFile[_Volume]):
-            _closing_separator = closing
-
-        return Closed(_Volume, separator="|")
+    """A separator closing a line past its last cell: every line's (``"always"``) or some lines' (``"sometimes"``)."""
 
     @pytest.mark.parametrize(
-        ("closing", "body"),
+        ("closing", "body", "outcome"),
         [
-            ("always", b"Symbol|Volume|\nA|1|\nB|2|\n"),
-            ("always", b"Symbol|Volume|\r\nA|1|\r\nB|2|\r\n"),
-            ("always", b"Symbol|Volume|\nA|1|\nB|2|"),
-            ("always", b"Symbol|Volume|\nA|1|\nB|2\n"),
-            ("always", b"Symbol|Volume\nA|1|\n"),
-            ("always", b"Symbol|Volume|\nA|1|x\n"),
-            ("always", b"Symbol|Volume|\nA|1|\n\nB|2|\n"),
-            ("always", b"Symbol||Volume|\nA||1|\n"),
-            ("sometimes", b"Symbol|Volume\nA|1|\nB|2\n"),
-            ("sometimes", b"Symbol|Volume|\nA|1\n"),
-            ("sometimes", b"Symbol|Volume\nA|\n"),
+            ("always", b"Symbol|Volume|\nA|1|\nB|2|\n", [_Volume("A", 1), _Volume("B", 2)]),
+            ("always", b"Symbol|Volume|\r\nA|1|\r\nB|2|\r\n", [_Volume("A", 1), _Volume("B", 2)]),
+            ("always", b"Symbol|Volume|\nA|1|\nB|2|", [_Volume("A", 1), _Volume("B", 2)]),
+            (
+                "always",
+                b"Symbol|Volume|\nA|1|\nB|2\n",
+                RaggedRowError("line 3 does not end with its closing separator '|'"),
+            ),
+            ("always", b"Symbol|Volume\nA|1|\n", RaggedRowError("line 1 does not end with its closing separator '|'")),
+            (
+                "always",
+                b"Symbol|Volume|\nA|1|x\n",
+                RaggedRowError("line 2 does not end with its closing separator '|'"),
+            ),
+            (
+                "always",
+                b"Symbol|Volume|\nA|1|\n\nB|2|\n",
+                RaggedRowError("line 3 does not end with its closing separator '|'"),
+            ),
+            (
+                "always",
+                b"Symbol||Volume|\nA||1|\n",
+                UnknownLayoutError("the header ['Symbol', '', 'Volume'] is not ['Symbol', 'Volume']"),
+            ),
+            ("sometimes", b"Symbol|Volume\nA|1|\nB|2\n", [_Volume("A", 1), _Volume("B", 2)]),
+            ("sometimes", b"Symbol|Volume|\nA|1\n", [_Volume("A", 1)]),
+            ("sometimes", b"Symbol|Volume\nA|\n", RaggedRowError("row 2 has 1 fields, not the header's 2")),
         ],
     )
-    def test_as_7x_reads_it(self, closing: Literal["always", "sometimes"], body: bytes) -> None:
-        def outcome(read: typing.Callable[[bytes], list[_Volume]]) -> object:
-            try:
-                return read(body)
-            except ReadError:
-                return ReadError
-
-        new = fr.Reader(_Volume, fr.Csv(separator="|", quote=None, closing=closing))
-        assert outcome(new.rows) == outcome(self._old(closing).rows)  # ty: ignore[unresolved-attribute] (a 7.x reader)
+    def test_each_line_closes_as_the_setting_says_or_the_body_raises(
+        self, closing: Literal["always", "sometimes"], body: bytes, outcome: object
+    ) -> None:
+        _hold(body, outcome, fr.Reader(_Volume, fr.Csv(separator="|", quote=None, closing=closing)).rows)
 
     def test_a_line_without_it_is_named(self) -> None:
         reader = fr.Reader(_Volume, fr.Csv(separator="|", quote=None, closing="always"))
@@ -2900,10 +2919,6 @@ class _Spanned(msgspec.Struct, frozen=True):
 _FIXED = fr.Reader(_Spanned, fr.Fixed())
 _SPANNED_HEADER = b"SYM  COUNTRATE DAY     O\n"
 _SPANNED_ROWS = b"AB   00012 1.5 20261106Y\nABCD     7     20261109N\n"
-
-
-class _HeaderlessFixed(FixedWidthFile[_Spanned]):
-    _header = False
 
 
 def test_a_fixed_width_file_reads_each_cell_at_its_span_stripped_of_its_spaces() -> None:
@@ -2927,30 +2942,78 @@ def test_a_fixed_width_file_s_columns_may_touch() -> None:
     assert reader.rows(b"000000006000000000\r\n") == [Volume(6, 0)]
 
 
+_SPANNED_SCHEMA = {"symbol": pl.String, "count": pl.Int64, "rate": pl.Float64, "day": pl.Date, "open": pl.Boolean}
+#: What a headerless reader raises: it reads the header line as row 1, whose 'COUNT' is no number.
+_HEADER_AS_A_ROW = ReadError("the 'COUNT' cell 'COUNT' is not a whole number: row 1")
+
+
 @pytest.mark.parametrize(
-    "body",
+    ("body", "headed", "headerless"),
     [
-        _SPANNED_HEADER + _SPANNED_ROWS,
-        _SPANNED_HEADER + b"ABCD 12345-2.0520261106Y\r\n",
-        _SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n",
-        _SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n",
-        _SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n",
-        _SPANNED_HEADER + b"     00012 1.5 20261106Y\n",
-        b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS,
-        b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS,
-        _SPANNED_HEADER,
+        (
+            _SPANNED_HEADER + _SPANNED_ROWS,
+            pl.DataFrame(
+                {
+                    "symbol": ["AB", "ABCD"],
+                    "count": [12, 7],
+                    "rate": [1.5, None],
+                    "day": [dt.date(2026, 11, 6), dt.date(2026, 11, 9)],
+                    "open": [True, False],
+                },
+                schema=_SPANNED_SCHEMA,
+            ),
+            _HEADER_AS_A_ROW,
+        ),
+        (
+            _SPANNED_HEADER + b"ABCD 12345-2.0520261106Y\r\n",
+            pl.DataFrame(
+                {"symbol": ["ABCD"], "count": [12345], "rate": [-2.05], "day": [dt.date(2026, 11, 6)], "open": [True]},
+                schema=_SPANNED_SCHEMA,
+            ),
+            _HEADER_AS_A_ROW,
+        ),
+        (
+            _SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n",
+            RaggedRowError("row 2 has 0 fields, not the header's 5"),
+            RaggedRowError("row 2 has 0 fields, not the file's 5"),
+        ),
+        (
+            _SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n",
+            RaggedRowError("row 2 has 0 fields, not the header's 5"),
+            RaggedRowError("row 2 has 0 fields, not the file's 5"),
+        ),
+        (
+            _SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n",
+            ReadError("the 'COUNT' cell '0001x' is not a whole number: row 2"),
+            _HEADER_AS_A_ROW,
+        ),
+        (
+            _SPANNED_HEADER + b"     00012 1.5 20261106Y\n",
+            ReadError(
+                "the ['SYM'] columns have an empty cell, a short row or no column, and every cell holds a value: row 2"
+            ),
+            _HEADER_AS_A_ROW,
+        ),
+        (
+            b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS,
+            UnknownLayoutError(
+                "the header ['SYM', 'COUNT', 'RATE', 'DAY', ''] is not ['SYM', 'COUNT', 'RATE', 'DAY', 'O']"
+            ),
+            _HEADER_AS_A_ROW,
+        ),
+        (
+            b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS,
+            RaggedRowError("row 1 'SYM COUNTRATE DAY     O' is not laid out as the header"),
+            RaggedRowError("row 1 has 0 fields, not the file's 5"),
+        ),
+        (_SPANNED_HEADER, EmptyBodyError("the body is a header and no rows"), _HEADER_AS_A_ROW),
     ],
 )
-def test_a_fixed_width_file_reads_as_7x_reads_it(body: bytes) -> None:
-    def outcome(read: typing.Callable[[bytes], pl.DataFrame]) -> object:
-        try:
-            return read(body).to_dicts()
-        except ReadError as e:
-            return type(e)
-
-    assert outcome(_FIXED.frame) == outcome(FixedWidthFile(_Spanned).frame)
-    headless = fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless())
-    assert outcome(headless.frame) == outcome(_HeaderlessFixed(_Spanned).frame)
+def test_a_fixed_width_file_reads_or_raises_with_a_header_and_without(
+    body: bytes, headed: object, headerless: object
+) -> None:
+    _hold(body, headed, _FIXED.frame)
+    _hold(body, headerless, fr.Reader(_Spanned, fr.Fixed(), table=fr.Headerless()).frame)
 
 
 @pytest.mark.parametrize(
@@ -3065,7 +3128,7 @@ def test_a_span_is_refused_when_built_under_any_format_but_fixed() -> None:
 
 
 class TestAJoinedField:
-    """A date written across two columns (``Joined``), its two cells read as one text by its Format, as 7.x reads it."""
+    """A date written across two columns (``Joined``), its two cells read as one text by its Format."""
 
     class Indexed(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -3111,48 +3174,60 @@ class TestAJoinedField:
         with pytest.raises(ReadError, match=r"^the 'Index Month' cell 'March 2022.5' is not a date written %B %Y"):
             fr.Reader(self.Indexed, fr.Sheet()).rows(workbook({"S": [header, ["a", "March", 2022.5, 1]]}))
 
+    #: What a row holding one of the two cells raises.
+    _ONE_OF_THE_TWO = ReadError(
+        "row 2 holds one of the 'Index Month' and 'Index Year' cells, which write one value together: both hold it, "
+        "or neither"
+    )
+
     @pytest.mark.parametrize(
-        "body",
+        ("body", "outcome"),
         [
-            b"Name,Index Month,Index Year,Value\na,January,2022,1.5\nb,,,2\n",
-            b"Name,Index Month,Index Year,Value\na,January,,1.5\n",
-            b"Name,Index Month,Index Year,Value\na,,2022,1.5\n",
-            b"Name,Index Month,Index Year,Value\na,Janvier,2022,1.5\n",
-            b"Name,Index Month,Index Year,Value\na, ,2022,1.5\n",
-            b"Name,Index Month,Index Year\na,May,2022\n",
+            (
+                b"Name,Index Month,Index Year,Value\na,January,2022,1.5\nb,,,2\n",
+                [Indexed("a", dt.date(2022, 1, 1), 1.5), Indexed("b", None, 2.0)],
+            ),
+            (b"Name,Index Month,Index Year,Value\na,January,,1.5\n", _ONE_OF_THE_TWO),
+            (b"Name,Index Month,Index Year,Value\na,,2022,1.5\n", _ONE_OF_THE_TWO),
+            (
+                b"Name,Index Month,Index Year,Value\na,Janvier,2022,1.5\n",
+                ReadError("the 'Index Month' cell 'Janvier 2022' is not a date written %B %Y: row 2"),
+            ),
+            (
+                b"Name,Index Month,Index Year,Value\na, ,2022,1.5\n",
+                ReadError("the 'Index Month' cell '  2022' is not a date written %B %Y: row 2"),
+            ),
+            (
+                b"Name,Index Month,Index Year\na,May,2022\n",
+                UnknownLayoutError(
+                    "the header ['Name', 'Index Month', 'Index Year'] is not "
+                    "['Name', 'Index Month', 'Index Year', 'Value']"
+                ),
+            ),
         ],
     )
-    def test_a_csv_reads_or_raises_as_7x_csv_file_does(self, body: bytes) -> None:
-        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
+    def test_a_csv_reads_its_two_cells_as_one_date_or_raises(self, body: bytes, outcome: object) -> None:
+        _hold(body, outcome, fr.Reader(self.Indexed, fr.Csv()).rows)
 
-        def outcome(read: typing.Callable[[bytes], list[TestAJoinedField.Indexed]]) -> object:
-            try:
-                return read(body)
-            except ReadError as e:
-                return type(e)
-
-        assert outcome(fr.Reader(self.Indexed, fr.Csv()).rows) == outcome(CsvFile(self.Indexed).rows)
+    class Dated(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str | None, Label("Name")]
+        month: Annotated[dt.date | None, Label("Index Month"), Joined("Index Year"), Format("%B %Y")]
 
     @pytest.mark.parametrize(
-        "row",
-        [["a", "March", 2022], ["a", "March", "2022"], [None, None, None], ["a", "March", None], ["a", "March", True]],
+        ("row", "outcome"),
+        [
+            (["a", "March", 2022], [Dated("a", dt.date(2022, 3, 1))]),
+            (["a", "March", "2022"], [Dated("a", dt.date(2022, 3, 1))]),
+            ([None, None, None], EmptyBodyError("the body is a header and no rows")),
+            (["a", "March", None], _ONE_OF_THE_TWO),
+            (["a", "March", True], ReadError("the 'Index Month' cell 'March true' is not a date written %B %Y: row 2")),
+        ],
     )
-    def test_a_sheet_reads_or_raises_as_7x_sheet_file_does(self, row: list[Cell]) -> None:
-        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        class Dated(msgspec.Struct, frozen=True, gc=False):
-            name: Annotated[str | None, Label("Name")]
-            month: Annotated[dt.date | None, Label("Index Month"), Joined("Index Year"), Format("%B %Y")]
-
+    def test_a_sheet_reads_a_year_written_as_a_number_or_as_text_and_raises_otherwise(
+        self, row: list[Cell], outcome: object
+    ) -> None:
         body = workbook({"S": [["Name", "Index Month", "Index Year"], row]})
-
-        def outcome(read: typing.Callable[[bytes], list[Dated]]) -> object:
-            try:
-                return read(body)
-            except ReadError as e:
-                return type(e)
-
-        assert outcome(fr.Reader(Dated, fr.Sheet()).rows) == outcome(SheetFile(Dated, sheet="S").rows)
+        _hold(body, outcome, fr.Reader(self.Dated, fr.Sheet()).rows)
 
     def test_a_header_rule_and_a_found_table_find_the_second_column_by_its_label(self) -> None:
         named = fr.Reader(self.Indexed, fr.Csv(), table=fr.Header(header=fr.Named()))
@@ -3209,7 +3284,7 @@ _DAY = dt.date(2026, 1, 2)
 
 
 class TestACellField:
-    """A sheet's field one cell states for every row (``Cell``), read from the whole sheet by its kind, as in 7.x."""
+    """A sheet's field one cell states for every row (``Cell``), read from the whole sheet by its kind."""
 
     class Stated(msgspec.Struct, frozen=True, gc=False):
         code: Annotated[str, At("A1")]
@@ -3315,42 +3390,35 @@ class TestACellField:
             fr.Reader(row, fr.Sheet())
 
     @pytest.mark.parametrize(
-        "over",
+        ("over", "outcome"),
         [
-            ["X1", None, _DAY],
-            ["X1", None, None, None, 2.5],
-            ["X1", None, _DAY, None, "NA"],
-            [None, None, _DAY],
-            ["X1", None, "soon"],
-            ["X1", None, 46000],
-            ["X1", None, _DAY, None, "1.5"],
-            ["X1", None, _DAY, None, True],
+            (["X1", None, _DAY], [Stated("X1", _DAY, "a", 1), Stated("X1", _DAY, "b", 2)]),
+            (["X1", None, None, None, 2.5], [Stated("X1", None, "a", 1, 2.5), Stated("X1", None, "b", 2, 2.5)]),
+            (["X1", None, _DAY, None, "NA"], [Stated("X1", _DAY, "a", 1), Stated("X1", _DAY, "b", 2)]),
+            (
+                [None, None, _DAY],
+                ReadError(
+                    "the ['code'] columns have an empty cell, a short row or no column, and every cell holds a value: "
+                    "row 3"
+                ),
+            ),
+            (["X1", None, "soon"], ReadError("the 'as_of' cell 'soon' is not a date written %Y-%m-%d: row 1")),
+            (["X1", None, 46000], ReadError("the 'as_of' cell '46000' is not a date cell or text: row 1")),
+            (["X1", None, _DAY, None, "1.5"], ReadError("the 'size' cell '1.5' is not a number cell: row 1")),
+            (["X1", None, _DAY, None, True], ReadError("the 'size' cell 'true' is not a number cell: row 1")),
         ],
     )
-    def test_a_sheet_reads_or_raises_as_7x_sheet_file_does(self, over: list[Cell]) -> None:
-        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
+    def test_the_cells_over_the_table_state_every_row_or_raise(self, over: list[Cell], outcome: object) -> None:
+        _hold(self._body(*over), outcome, self._READER.rows)
 
-        body = self._body(*over)
-
-        def outcome(read: typing.Callable[[bytes], list[TestACellField.Stated]]) -> object:
-            try:
-                return read(body)
-            except ReadError as e:
-                return type(e)
-
-        seven = SheetFile(self.Stated, sheet="S", header_row=2, null_values=["NA"])
-        assert outcome(self._READER.rows) == outcome(seven.rows)
-
-    def test_a_date_and_a_time_over_numbers_read_as_7x_sheet_file_does(self) -> None:
-        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
+    def test_a_date_and_a_time_over_numbers_state_every_row(self) -> None:
         body = workbook({"S": [["As of", _DAY], ["At", dt.time(16)], ["Name", "Count"], ["a", 1], ["b", 2]]})
         reader = fr.Reader(self.Over, fr.Sheet(), table=fr.Header(header_row=3))
-        assert reader.rows(body) == SheetFile(self.Over, sheet="S", header_row=3).rows(body)
+        assert reader.rows(body) == [self.Over(_DAY, dt.time(16), "a", 1), self.Over(_DAY, dt.time(16), "b", 2)]
 
 
 class TestANonFiniteField:
-    """A float field that holds NaN and the infinities (``NonFinite``), as 7.x's ``_non_finite`` names one."""
+    """A float field that holds NaN and the infinities (``NonFinite``)."""
 
     class Ratio(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("name")]
@@ -3362,25 +3430,41 @@ class TestANonFiniteField:
 
     _TEXTS: typing.ClassVar = ["nan", "NaN", "-nan", "inf", "-inf", "+inf", "Infinity", "-Infinity", "1e999", "-1e999"]
 
-    @staticmethod
-    def _outcome(read: typing.Callable[[], object]) -> object:
-        try:
-            return repr(read())  # NaN is no NaN's equal, but its repr is
-        except ReadError as e:
-            return type(e)
-
-    @pytest.mark.parametrize("text", [*_TEXTS, "infinite", "1e-400", " inf", "1.5", ""])
-    def test_a_csv_reads_or_refuses_its_text_as_7x_csv_file_does(self, text: str) -> None:
-        from flatread.delimited import CsvFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        class Seven(CsvFile[TestANonFiniteField.Ratio]):
-            _non_finite = ("value",)
-
+    @pytest.mark.parametrize(
+        ("text", "value"),
+        [
+            ("nan", math.nan),
+            ("NaN", math.nan),
+            ("-nan", math.nan),
+            ("inf", math.inf),
+            ("-inf", -math.inf),
+            ("+inf", math.inf),
+            ("Infinity", math.inf),
+            ("-Infinity", -math.inf),
+            ("1e999", math.inf),
+            ("-1e999", -math.inf),
+            ("infinite", ReadError("the 'value' cell 'infinite' is not a number: row 2")),
+            (
+                "1e-400",
+                ReadError("the 'value' cell '1e-400' is not a number a float holds: it underflows to 0.0: row 2"),
+            ),
+            (" inf", ReadError("the 'value' cell ' inf' is not a number: row 2")),
+            ("1.5", 1.5),
+            ("", None),
+        ],
+    )
+    def test_a_csv_reads_the_words_for_nan_and_infinity_and_refuses_other_text(
+        self, text: str, value: float | ReadError | None
+    ) -> None:
         body = f"name,value\na,{text}\nb,2\n".encode()
-        seven = self._outcome(lambda: Seven(self.Ratio).rows(body))
-        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Csv()).rows(body)) == seven
-        # typed in polars, not natively: a cleaner reads the column whole
-        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Csv(), cells=[fr.Thousands()]).rows(body)) == seven
+        outcome = value if isinstance(value, ReadError) else [self.Ratio("a", value), self.Ratio("b", 2.0)]
+        _hold(
+            body,
+            outcome,
+            fr.Reader(self.Ratio, fr.Csv()).rows,
+            # typed in polars, not natively: a cleaner reads the column whole
+            fr.Reader(self.Ratio, fr.Csv(), cells=[fr.Thousands()]).rows,
+        )
 
     @pytest.mark.parametrize("text", _TEXTS)
     def test_every_other_float_field_still_refuses_them_naming_the_row(self, text: str) -> None:
@@ -3388,27 +3472,48 @@ class TestANonFiniteField:
             fr.Reader(self.Plain, fr.Csv()).rows(f"name,value\na,{text}\n".encode())
 
     @pytest.mark.parametrize(
-        "rows",
+        ("rows", "outcome", "text_numbers"),
         [
-            [["a", float("inf")], ["b", 2.0]],
-            [["a", float("-inf")], ["b", "x"]],
-            *([["a", text], ["b", 2.0]] for text in ["nan", "inf", "1e999", "Infinity"]),
+            (
+                [["a", float("inf")], ["b", 2.0]],
+                [Ratio("a", math.inf), Ratio("b", 2.0)],
+                [Ratio("a", math.inf), Ratio("b", 2.0)],
+            ),
+            (
+                [["a", float("-inf")], ["b", "x"]],
+                ReadError("the 'value' cell 'x' is not a number cell: row 3"),
+                ReadError("the 'value' cell 'x' is not a number: row 3"),
+            ),
+            (
+                [["a", "nan"], ["b", 2.0]],
+                ReadError("the 'value' cell 'nan' is not a number cell: row 2"),
+                ReadError("the 'value' cell 'nan' is not a number: row 2"),
+            ),
+            (
+                [["a", "inf"], ["b", 2.0]],
+                ReadError("the 'value' cell 'inf' is not a number cell: row 2"),
+                ReadError("the 'value' cell 'inf' is not a number: row 2"),
+            ),
+            (
+                [["a", "1e999"], ["b", 2.0]],
+                ReadError("the 'value' cell '1e999' is not a number cell: row 2"),
+                ReadError("the 'value' cell '1e999' is not a number: row 2"),
+            ),
+            (
+                [["a", "Infinity"], ["b", 2.0]],
+                ReadError("the 'value' cell 'Infinity' is not a number cell: row 2"),
+                ReadError("the 'value' cell 'Infinity' is not a number: row 2"),
+            ),
         ],
     )
-    def test_a_sheet_reads_an_infinite_number_cell_and_refuses_text_as_7x_sheet_file_does(
-        self, rows: list[list[Cell]]
+    def test_a_sheet_reads_an_infinite_number_cell_and_refuses_text(
+        self, rows: list[list[Cell]], outcome: object, text_numbers: object
     ) -> None:
-        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        class Seven(SheetFile[TestANonFiniteField.Ratio]):
-            _non_finite = ("value",)
-
         body = workbook({"S": [["name", "value"], *rows]})
-        seven = self._outcome(lambda: Seven(self.Ratio, sheet="S").rows(body))
-        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Sheet()).rows(body)) == seven
-        assert self._outcome(lambda: fr.Reader(self.Ratio, fr.Sheet(text_numbers=True)).rows(body)) == seven
+        _hold(body, outcome, fr.Reader(self.Ratio, fr.Sheet()).rows)
+        _hold(body, text_numbers, fr.Reader(self.Ratio, fr.Sheet(text_numbers=True)).rows)
 
-    def test_a_sheet_s_number_cell_of_nan_is_nan_where_7x_took_it_for_text(self) -> None:
+    def test_a_sheet_s_number_cell_of_nan_is_nan(self) -> None:
         body = workbook({"S": [["name", "value"], ["a", float("nan")]]})
         assert repr(fr.Reader(self.Ratio, fr.Sheet()).rows(body)) == repr([self.Ratio("a", float("nan"))])
         with pytest.raises(ReadError, match=r"^the \['value'\] column holds NaN"):
@@ -3425,7 +3530,7 @@ class TestANonFiniteField:
             fr.Reader(row, fr.Csv())
 
     class Observation(msgspec.Struct, frozen=True, gc=False):
-        """An SDMX-CSV observation: an ``OBS_VALUE`` of NaN or an infinity in SDMX's words alone (7.x's ``SdmxCsv``)."""
+        """An SDMX-CSV observation: an ``OBS_VALUE`` of NaN or an infinity in SDMX's words alone."""
 
         key: Annotated[str, Label("KEY")]
         obs_value: Annotated[float | None, Label("OBS_VALUE"), NonFinite(nan="NaN", inf="INF", minus_inf="-INF")]
@@ -3433,47 +3538,61 @@ class TestANonFiniteField:
 
     @staticmethod
     def _sdmx_csv(cells: Sequence[fx.Cleaner] = ()) -> fr.Reader[TestANonFiniteField.Observation]:
-        """Return 7.x's ``SdmxCsv`` as ``flatread.next`` builds it: every line ended, ``ACTION`` there only at times."""
+        """Return a reader of SDMX-CSV: every line ended, ``ACTION`` there only at times."""
         table = fr.Header(header=fr.Headers(lacking=((), ("action",))))
         return fr.Reader(
             TestANonFiniteField.Observation, fr.Csv(final_line_ending=True), table=table, cells=cells, empty=True
         )
 
     @pytest.mark.parametrize(
-        "text",
-        ["NaN", "INF", "-INF", "-1.5e-3", ".5", "1.", "", "nan", "inf", "-nan", "Infinity", "1e400", "-1e400", "1.5 "],
+        ("text", "value"),
+        [
+            ("NaN", math.nan),
+            ("INF", math.inf),
+            ("-INF", -math.inf),
+            ("-1.5e-3", -1.5e-3),
+            (".5", 0.5),
+            ("1.", 1.0),
+            ("", None),
+            ("nan", ReadError("the 'OBS_VALUE' cell 'nan' is not a number: row 2")),
+            ("inf", ReadError("the 'OBS_VALUE' cell 'inf' is not a number: row 2")),
+            ("-nan", ReadError("the 'OBS_VALUE' cell '-nan' is not a number: row 2")),
+            ("Infinity", ReadError("the 'OBS_VALUE' cell 'Infinity' is not a number: row 2")),
+            ("1e400", ReadError("the 'OBS_VALUE' cell '1e400' is not a number: row 2")),
+            ("-1e400", ReadError("the 'OBS_VALUE' cell '-1e400' is not a number: row 2")),
+            ("1.5 ", ReadError("the 'OBS_VALUE' cell '1.5 ' is not a number: row 2")),
+        ],
     )
     @pytest.mark.parametrize("action", [b"", b",ACTION"])
-    def test_an_sdmx_csv_reads_or_refuses_its_obs_value_as_7x_sdmx_csv_does(self, text: str, action: bytes) -> None:
-        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
-
+    def test_an_sdmx_csv_reads_sdmx_s_words_for_nan_and_infinity_and_refuses_other_text(
+        self, text: str, value: float | ReadError | None, action: bytes
+    ) -> None:
         rows = [b"K," + text.encode() + action.replace(b"ACTION", b"I"), b"K,2" + action.replace(b"ACTION", b"I")]
         body = b"\r\n".join([b"KEY,OBS_VALUE" + action, *rows, b""])
-        seven = self._outcome(lambda: SdmxCsv(self.Observation).rows(body))
-        assert self._outcome(lambda: self._sdmx_csv().rows(body)) == seven
-        # typed in polars, not natively: a cleaner reads the column whole
-        assert self._outcome(lambda: self._sdmx_csv([fr.Thousands()]).rows(body)) == seven
+        acted = "I" if action else None
+        outcome = (
+            value
+            if isinstance(value, ReadError)
+            else [self.Observation("K", value, acted), self.Observation("K", 2.0, acted)]
+        )
+        _hold(
+            body,
+            outcome,
+            self._sdmx_csv().rows,
+            # typed in polars, not natively: a cleaner reads the column whole
+            self._sdmx_csv([fr.Thousands()]).rows,
+        )
 
     def test_an_sdmx_csv_s_header_alone_is_no_rows_and_a_wrong_word_names_its_row_in_the_file(self) -> None:
-        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        assert self._sdmx_csv().rows(b"KEY,OBS_VALUE\r\n") == SdmxCsv(self.Observation).rows(b"KEY,OBS_VALUE\r\n") == []
+        assert self._sdmx_csv().rows(b"KEY,OBS_VALUE\r\n") == []
         body = b"KEY,OBS_VALUE\r\nK,1\r\nK,inf\r\n"
-        # 7.x numbered the cell by its place among the rows (2), next by its line in the file (3)
-        with pytest.raises(ReadError, match=r"^the OBS_VALUE cell 'inf' is not a number: row 2$"):
-            SdmxCsv(self.Observation).rows(body)
         with pytest.raises(ReadError, match=r"^the 'OBS_VALUE' cell 'inf' is not a number: row 3$") as caught:
             self._sdmx_csv().rows(body)
         assert caught.value.row == 3
 
     @pytest.mark.parametrize("cells", [(), (fr.Thousands(),)], ids=["native", "polars"])
-    def test_an_obs_value_of_spaces_alone_is_refused_as_7x_sdmx_csv_refuses_it(
-        self, cells: Sequence[fx.Cleaner]
-    ) -> None:
-        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
-
+    def test_an_obs_value_of_spaces_alone_is_refused_unless_padded(self, cells: Sequence[fx.Cleaner]) -> None:
         body = b"KEY,OBS_VALUE\r\nK, \r\n"
-        assert self._outcome(lambda: SdmxCsv(self.Observation).rows(body)) is ReadError
         with pytest.raises(ReadError, match=r"^the 'OBS_VALUE' cell ' ' is not a number: row 2$"):
             self._sdmx_csv(cells).rows(body)
         # a file a Padded() cleaner reads pads its cells, so one of spaces alone is empty
@@ -3497,11 +3616,8 @@ class TestANonFiniteField:
         with pytest.raises(LayoutError, match=words):
             fr.Reader(row, fr.Csv(), null_values=["NaN", "N"])
 
-    def test_a_signed_infinity_7x_read_is_no_word_of_sdmx_s(self) -> None:
-        from flatread.sdmx import SdmxCsv  # noqa: PLC0415 (the 7.x reader it replaces)
-
+    def test_a_signed_infinity_is_no_word_of_sdmx_s(self) -> None:
         body = b"KEY,OBS_VALUE\r\nK,+INF\r\n"
-        assert SdmxCsv(self.Observation).rows(body) == [self.Observation("K", math.inf)]
         for reader in (self._sdmx_csv(), self._sdmx_csv([fr.Thousands()])):
             with pytest.raises(ReadError, match=r"^the 'OBS_VALUE' cell '\+INF' is not a number: row 2$"):
                 reader.rows(body)
@@ -3553,7 +3669,7 @@ class TestANonFiniteField:
 
 
 class TestACarriedField:
-    """A group's label written on its first row alone (``Carried``), each empty cell the one above, as 7.x's Carried."""
+    """A group's label written on its first row alone (``Carried``), each empty cell the one above."""
 
     class Holding(msgspec.Struct, frozen=True, gc=False):
         sector: Annotated[str, Label("SECTOR"), Carried()]
@@ -3572,31 +3688,31 @@ class TestACarriedField:
         key: str
         value: int | None
 
-    @staticmethod
-    def _outcome(read: typing.Callable[[], object]) -> object:
-        try:
-            return read()
-        except ReadError as e:
-            return type(e)
-
     @pytest.mark.parametrize(
-        "body",
+        ("body", "outcome"),
         [
-            b"SECTOR,NAME,VALUE\nBanks,a,1\n,b,2\nOil,c,3\n,d,4\n",
-            b"SECTOR,NAME,VALUE\n,a,1\nBanks,b,2\n",
-            b"SECTOR,NAME,VALUE\nBanks,a,1\n,b,x\n",
+            (
+                b"SECTOR,NAME,VALUE\nBanks,a,1\n,b,2\nOil,c,3\n,d,4\n",
+                [
+                    Holding("Banks", "a", 1.0),
+                    Holding("Banks", "b", 2.0),
+                    Holding("Oil", "c", 3.0),
+                    Holding("Oil", "d", 4.0),
+                ],
+            ),
+            (
+                b"SECTOR,NAME,VALUE\n,a,1\nBanks,b,2\n",
+                ReadError(
+                    "the ['SECTOR'] columns have an empty cell, a short row or no column, and every cell holds a "
+                    "value: row 2"
+                ),
+            ),
+            (b"SECTOR,NAME,VALUE\nBanks,a,1\n,b,x\n", ReadError("the 'VALUE' cell 'x' is not a number: row 3")),
         ],
         ids=["groups", "a first row without its group", "a bad cell below"],
     )
-    def test_a_csv_carries_its_groups_down_as_7x_carried_does(self, body: bytes) -> None:
-        from flatread.core import Carried as SevenCarried  # noqa: PLC0415 (the 7.x reader it replaces)
-        from flatread.delimited import CsvFile  # noqa: PLC0415
-
-        class Seven(SevenCarried[TestACarriedField.Holding], CsvFile[TestACarriedField.Holding]):
-            _carried = ("sector",)
-
-        seven = self._outcome(lambda: Seven(self.Holding).rows(body))
-        assert self._outcome(lambda: fr.Reader(self.Holding, fr.Csv()).rows(body)) == seven
+    def test_a_csv_carries_its_groups_down(self, body: bytes, outcome: object) -> None:
+        _hold(body, outcome, fr.Reader(self.Holding, fr.Csv()).rows)
 
     def test_a_first_row_without_its_group_is_refused_as_an_empty_cell(self) -> None:
         with pytest.raises(ReadError, match=r"^the \['SECTOR'\] columns have an empty cell, .*: row 2$"):
@@ -3611,41 +3727,42 @@ class TestACarriedField:
         ]
 
     @pytest.mark.parametrize(
-        "rows",
+        ("rows", "outcome"),
         [
-            [[_DAY, "x", 1], [None, None, 2], [dt.date(2026, 2, 3), None, 3], [None, "y", 4]],
-            [[None, "x", 1], [_DAY, None, 2]],
-            [[_DAY, None, 1], [None, None, 2]],
+            (
+                [[_DAY, "x", 1], [None, None, 2], [dt.date(2026, 2, 3), None, 3], [None, "y", 4]],
+                [
+                    Dated(_DAY, "x", 1),
+                    Dated(_DAY, "x", 2),
+                    Dated(dt.date(2026, 2, 3), "x", 3),
+                    Dated(dt.date(2026, 2, 3), "y", 4),
+                ],
+            ),
+            (
+                [[None, "x", 1], [_DAY, None, 2]],
+                ReadError(
+                    "the ['Day'] columns have an empty cell, a short row or no column, and every cell holds a value: "
+                    "row 2"
+                ),
+            ),
+            ([[_DAY, None, 1], [None, None, 2]], [Dated(_DAY, None, 1), Dated(_DAY, None, 2)]),
         ],
         ids=["groups", "a first row without its date", "no note at all"],
     )
-    def test_a_sheet_carries_each_cell_by_its_kind_as_7x_carried_does(self, rows: list[list[Cell]]) -> None:
-        from flatread.core import Carried as SevenCarried  # noqa: PLC0415 (the 7.x reader it replaces)
-        from flatread.sheets import SheetFile  # noqa: PLC0415
-
-        class Seven(SevenCarried[TestACarriedField.Dated], SheetFile[TestACarriedField.Dated]):
-            _carried = ("day", "note")
-
+    def test_a_sheet_carries_each_cell_by_its_kind(self, rows: list[list[Cell]], outcome: object) -> None:
         body = workbook({"S": [["Day", "Note", "Count"], *rows]})
-        seven = self._outcome(lambda: Seven(self.Dated, sheet="S").rows(body))
-        assert self._outcome(lambda: fr.Reader(self.Dated, fr.Sheet()).rows(body)) == seven
+        _hold(body, outcome, fr.Reader(self.Dated, fr.Sheet()).rows)
 
-    def test_a_long_table_s_record_is_carried_as_7x_carried_after_long_file_does(self) -> None:
-        from flatread.core import Carried as SevenCarried  # noqa: PLC0415 (the 7.x reader it replaces)
-        from flatread.delimited import CsvFile  # noqa: PLC0415
-        from flatread.layout import LongFile  # noqa: PLC0415
-
-        class Seven(
-            LongFile[TestACarriedField.Record],
-            SevenCarried[TestACarriedField.Record],
-            CsvFile[TestACarriedField.Record],
-        ):
-            _keys = re.compile(r"VX\d")
-            _carried = ("group",)
-
-        body = b"g,VX1,VX2\na,1,2\n,3,\nb,,4\n"
+    def test_a_long_table_s_record_is_carried_down_its_wide_rows(self) -> None:
         reader = fr.Reader(self.Record, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX\d")))
-        assert reader.rows(body) == Seven(self.Record).rows(body)
+        assert reader.rows(b"g,VX1,VX2\na,1,2\n,3,\nb,,4\n") == [
+            self.Record("a", "VX1", 1),
+            self.Record("a", "VX2", 2),
+            self.Record("a", "VX1", 3),
+            self.Record("a", "VX2", None),
+            self.Record("b", "VX1", None),
+            self.Record("b", "VX2", 4),
+        ]
 
     @pytest.mark.parametrize(
         "shape",
@@ -3666,7 +3783,7 @@ class TestACarriedField:
 
 
 class TestANumberedField:
-    """``Numbered(of=...)``: a field no cell holds, each row's number, as 7.x's ``_numbered`` fills it (by file)."""
+    """``Numbered(of=...)``: a field no cell holds, each row's number in its file or its place in its table."""
 
     class Named(msgspec.Struct, frozen=True, gc=False):
         row: Annotated[int, fr.Numbered(of="file")]
@@ -3684,16 +3801,17 @@ class TestANumberedField:
         below = fr.Reader(self.Named, fr.Csv(), table=fr.Header(header_row=2))
         assert below.rows(b"A title\nName\na\n") == [self.Named(3, "a")]
 
-    @pytest.mark.parametrize("header_row", [1, 3])  # row 1: the sheet's one-load read
-    def test_a_sheet_row_is_its_sheet_row_as_7x_sheet_file_numbers_it(self, header_row: int) -> None:
-        from flatread.sheets import SheetFile  # noqa: PLC0415 (the 7.x reader it replaces)
-
-        class Seven(SheetFile[TestANumberedField.Named]):
-            _numbered = "row"
-
+    @pytest.mark.parametrize(
+        ("header_row", "rows"),
+        [
+            (1, [Named(2, "a"), Named(3, "b")]),  # the sheet's one-load read
+            (3, [Named(4, "a"), Named(5, "b")]),
+        ],
+    )
+    def test_a_sheet_row_is_its_sheet_row(self, header_row: int, rows: list[TestANumberedField.Named]) -> None:
         body = workbook({"S": [*([["A title"]] * (header_row - 1)), ["Name"], ["a"], ["b"]]})
         reader = fr.Reader(self.Named, fr.Sheet(), table=fr.Header(header_row=header_row))
-        assert reader.rows(body) == Seven(self.Named, sheet="S", header_row=header_row).rows(body)
+        assert reader.rows(body) == rows
 
     def test_a_place_counts_from_start_wherever_the_field_stands(self) -> None:
         assert fr.Reader(self.Placed, fr.Csv()).rows(b"Name\na\nb\n") == [self.Placed("a", 0), self.Placed("b", 1)]
@@ -3713,36 +3831,25 @@ class TestANumberedField:
 
     _YEARS = re.compile(r"\d{4}")
 
-    @staticmethod
-    def _seven(row: type[msgspec.Struct], **switches: object) -> typing.Any:  # noqa: ANN401 (a 7.x reader)
-        """Return 7.x's ``LongFile`` of a sheet for *row*, its record numbered by the sheet's row, with *switches*."""
-        from flatread.layout import LongFile  # noqa: PLC0415 (the 7.x reader it replaces)
-        from flatread.sheets import SheetFile  # noqa: PLC0415
-
-        bases = (LongFile[row], SheetFile[row])  # ty: ignore[invalid-type-form] (a reader of the case's row)
-        named = {"_keys": TestANumberedField._YEARS, "_numbered": "row", **switches}
-        seven = types.new_class("Seven", bases, exec_body=lambda namespace: namespace.update(named))
-        return seven(row, sheet="S", header_row=2)
-
     @pytest.mark.parametrize("empty_cells", ["keep", "drop"])
-    def test_a_long_table_reads_as_7x_long_file_numbers_it(self, empty_cells: Literal["keep", "drop"]) -> None:
+    def test_a_long_table_s_rows_are_numbered_by_the_sheet_row_they_come_from(
+        self, empty_cells: Literal["keep", "drop"]
+    ) -> None:
         body = workbook({"S": [["A title"], ["Name", "2025", "2026"], ["a", 1.5, None], ["a", 2.5, 3.5]]})
         long = fr.Long(keys=self._YEARS, empty_cells=empty_cells)
         reader = fr.Reader(self.Dated, fr.Sheet(), table=fr.Header(header_row=2), shape=long)
         expected = [self.Dated(3, "a", "2025", 1.5), self.Dated(4, "a", "2025", 2.5), self.Dated(4, "a", "2026", 3.5)]
         if empty_cells == "keep":
             expected.insert(1, self.Dated(3, "a", "2026", None))
-        assert reader.rows(body) == self._seven(self.Dated, _empty_cells=empty_cells).rows(body) == expected
+        assert reader.rows(body) == expected
 
-    def test_a_long_header_opening_with_a_key_is_refused_as_7x_refuses_it(self) -> None:
+    def test_a_long_header_opening_with_a_key_is_refused(self) -> None:
         body = workbook({"S": [["A title"], ["2025", "Name", "2026"], [1.5, "a", 2.5]]})
         reader = fr.Reader(self.Dated, fr.Sheet(), table=fr.Header(header_row=2), shape=fr.Long(keys=self._YEARS))
         with pytest.raises(UnknownLayoutError, match=r"^the header opens \['2025'\], not the record's \['Name'\]$"):
             reader.rows(body)
-        with pytest.raises(UnknownLayoutError):
-            self._seven(self.Dated).rows(body)
 
-    def test_a_scattered_record_of_an_empty_label_is_the_first_column_as_7x_reads_it(self) -> None:
+    def test_a_scattered_record_of_an_empty_label_is_the_first_column(self) -> None:
         class Unheaded(msgspec.Struct, frozen=True, gc=False):
             row: Annotated[int, fr.Numbered(of="file")]
             name: Annotated[str, Label("")]
@@ -3753,7 +3860,7 @@ class TestANumberedField:
         long = fr.Long(keys=self._YEARS, scattered=True)
         reader = fr.Reader(Unheaded, fr.Sheet(), table=fr.Header(header_row=2), shape=long)
         expected = [Unheaded(3, "a", "2025", 1.5), Unheaded(3, "a", "2026", 2.5)]
-        assert reader.rows(body) == self._seven(Unheaded, _scattered=True).rows(body) == expected
+        assert reader.rows(body) == expected
 
     def test_a_long_table_s_rows_from_one_row_share_its_place(self) -> None:
         class Keyed(msgspec.Struct, frozen=True, gc=False):
