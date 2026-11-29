@@ -34,8 +34,9 @@ from flatread.errors import (
     UnknownLayoutError,
 )
 from flatread.fields import AsWritten, Flag, Format, Label, NonFinite, Shape
+from tests.support import sdmx
 from tests.support.xlsx import workbook
-from tests.support.zips import chunked
+from tests.support.zips import HOSTILE, chunked
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable
@@ -91,36 +92,6 @@ def _patched(body: bytes, local: int, central: int, value: Callable[[int], int])
     return bytes(patched)
 
 
-def _bad_name() -> bytes:
-    body = _patched(_zip(("xx.csv", _CSV)), 6, 8, lambda flags: flags | 0x800)  # its name UTF-8, by its flags
-    return body.replace(b"xx.csv", b"\xff\xfe.csv")
-
-
-def _damaged(method: int) -> bytes:
-    body = bytearray(_zip(("x.csv", _CSV * 50), method=method))
-    at = body.find(b"PK\x03\x04") + 30 + len("x.csv") + 9
-    body[at : at + 6] = b"\x00" * 6
-    return bytes(body)
-
-
-def _offset_past_its_start() -> bytes:
-    body = bytearray(_zip(("x.csv", _CSV)))
-    end = body.find(b"PK\x05\x06")
-    struct.pack_into("<I", body, end + 16, 0x7FFFFFFF)  # the central directory stated far past where it sits
-    return bytes(body)
-
-
-#: Zips of one member, ``x.csv`` (the first names it otherwise), that :mod:`zipfile` fails to open or to inflate.
-_HOSTILE = {
-    "a name not its flag's UTF-8": _bad_name(),
-    "an encrypted member": _patched(_zip(("x.csv", _CSV)), 6, 8, lambda flags: flags | 1),
-    "method 6, which zipfile lacks": _patched(_zip(("x.csv", _CSV)), 8, 10, lambda _: 6),
-    "a damaged bzip2 stream": _damaged(zipfile.ZIP_BZIP2),
-    "a damaged LZMA stream": _damaged(zipfile.ZIP_LZMA),
-    "a header offset before the body": _offset_past_its_start(),
-}
-
-
 def _listed_twice(body: bytes) -> bytes:
     """Return the one-member zip *body* with its central directory listing its member twice."""
     start, end = body.find(b"PK\x01\x02"), body.find(b"PK\x05\x06")
@@ -163,7 +134,7 @@ _ZIP_READERS: dict[str, fr.Reader[typing.Any]] = {
 
 
 @pytest.mark.parametrize("reader", _ZIP_READERS)
-@pytest.mark.parametrize("body", _HOSTILE.values(), ids=_HOSTILE)
+@pytest.mark.parametrize("body", HOSTILE.values(), ids=HOSTILE)
 def test_a_zip_zipfile_fails_on_raises_a_corrupt_archive(reader: str, body: bytes) -> None:
     with pytest.raises(CorruptArchiveError, match=r"^the (zip's 'x\.csv' will not inflate|body is (a )?(not )?a zip)"):
         _ZIP_READERS[reader].frame(body)
@@ -840,36 +811,8 @@ def test_a_csv_splits_by_any_one_character_and_takes_a_quote_of_one() -> None:
 
 # --- SDMX -------------------------------------------------------------------------------------------------------------
 
-_M = b'xmlns:message="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message"'
-_X = b'xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common" xmlns:x="urn:x"'
-_NOTE = (
-    b"<x:Annotations><common:Annotation><common:AnnotationType>Title</common:AnnotationType>"
-    b"<common:AnnotationText>%s</common:AnnotationText></common:Annotation></x:Annotations>"
-)
 
-
-def _message(*series: bytes) -> bytes:
-    return (
-        b"<message:MessageGroup "
-        + _M
-        + b" "
-        + _X
-        + b'><x:DataSet id="D" xmlns:k="urn:k">'
-        + b"".join(series)
-        + b"</x:DataSet></message:MessageGroup>"
-    )
-
-
-def _one(name: bytes, obs: bytes, *, note: bytes = _NOTE % b"T") -> bytes:
-    return b'<k:Series SERIES_NAME="' + name + b'" FREQ="M">' + note + obs + b"</k:Series>"
-
-
-_TWO = (
-    b'<x:Obs TIME_PERIOD="2026-01" OBS_VALUE="1.5" OBS_STATUS="A"/>'
-    b'<x:Obs OBS_STATUS="M" OBS_VALUE="" TIME_PERIOD="2026-02"/>'
-)
-_GOOD = _one(b"S1", _TWO)
-_MANY = _message(*[_one(f"S{n}".encode(), _TWO) for n in range(2000)])
+_MANY = sdmx.message(*[sdmx.one(f"S{n}".encode(), sdmx.TWO) for n in range(2000)])
 
 
 def test_a_streamed_message_s_end_is_its_last_byte_that_is_no_whitespace() -> None:
@@ -886,8 +829,8 @@ def test_a_streamed_message_s_end_is_its_last_byte_that_is_no_whitespace() -> No
 def test_a_message_holding_too_much_outside_its_series_raises_as_it_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_sdmx, "_LOOSE", 1 << 16)
     header = b"<message:Header>" + b"<h/>" * (1 << 16) + b"</message:Header>"
-    body = _message(_GOOD).replace(b"><x:DataSet", b">" + header + b"<x:DataSet", 1)
-    stray = _message(b"<x:note>" + b"<h/>" * (1 << 16) + b"</x:note>", _GOOD)
+    body = sdmx.message(sdmx.GOOD).replace(b"><x:DataSet", b">" + header + b"<x:DataSet", 1)
+    stray = sdmx.message(b"<x:note>" + b"<h/>" * (1 << 16) + b"</x:note>", sdmx.GOOD)
     for held in (body, stray):
         with pytest.raises(ReadError, match=r"^the body holds over 65536 bytes outside its series$"):
             _observations().frame(held)
@@ -896,7 +839,7 @@ def test_a_message_holding_too_much_outside_its_series_raises_as_it_is_read(monk
 
 
 def test_a_stray_element_between_series_is_named_by_its_tag_alone() -> None:
-    body = _message(b"<x:note>" + b"<h/>" * 1000 + b"</x:note>", _GOOD)
+    body = sdmx.message(b"<x:note>" + b"<h/>" * 1000 + b"</x:note>", sdmx.GOOD)
     with pytest.raises(
         UnknownLayoutError, match=r"^in the D data set, the body holds <\{urn:x\}note> where a series should be$"
     ):
@@ -904,7 +847,9 @@ def test_a_stray_element_between_series_is_named_by_its_tag_alone() -> None:
 
 
 def test_a_series_whose_prefix_no_namespace_binds_is_other_than_series() -> None:
-    body = _message(_GOOD).replace(b"<x:DataSet", b'<x:DataSet id="E">' + _GOOD + b"</x:DataSet><x:DataSet", 1)
+    body = sdmx.message(sdmx.GOOD).replace(
+        b"<x:DataSet", b'<x:DataSet id="E">' + sdmx.GOOD + b"</x:DataSet><x:DataSet", 1
+    )
     with pytest.raises(UnknownLayoutError, match=r"^in the E data set, the body holds other than series$"):
         _observations().frame(body)
 
@@ -913,11 +858,11 @@ def test_a_series_whose_prefix_no_namespace_binds_is_other_than_series() -> None
     ("body", "message"),
     [
         (
-            _message(_one(b"S1", _TWO + _NOTE % b"T", note=b"")),
+            sdmx.message(sdmx.one(b"S1", sdmx.TWO + sdmx.NOTE % b"T", note=b"")),
             r"^a series of the D data set of the body holds other than its annotations and observations$",
         ),
         (
-            _message(_one(b"S1", _TWO.replace(b"/>", b' OBS_CONF="F"/>', 1))),
+            sdmx.message(sdmx.one(b"S1", sdmx.TWO.replace(b"/>", b' OBS_CONF="F"/>', 1))),
             r"of the D data set of the body carries other than \['TIME_PERIOD', 'OBS_VALUE', 'OBS_STATUS'\]$",
         ),
     ],
@@ -930,11 +875,11 @@ def test_a_series_the_observations_cannot_read_raises(body: bytes, message: str)
 
 def test_a_message_cut_short_is_truncated() -> None:
     with pytest.raises(TruncatedFileError, match=r"^the body is not well-formed XML: expected '>'"):
-        _observations().frame(_message(_GOOD)[:-20])
+        _observations().frame(sdmx.message(sdmx.GOOD)[:-20])
 
 
 def test_a_zipped_message_whose_member_will_not_inflate_raises_naming_it() -> None:
-    body = bytearray(_zip(("T.xml", _message(*[_one(f"S{n}".encode(), _TWO) for n in range(50)]))))
+    body = bytearray(_zip(("T.xml", sdmx.message(*[sdmx.one(f"S{n}".encode(), sdmx.TWO) for n in range(50)]))))
     body[60] ^= 0xFF
     with pytest.raises(CorruptArchiveError, match=r"^the zip's 'T\.xml' will not inflate") as raised:
         _observations(fr.Zip(re.compile(r"[^/]*\.xml"))).frame(bytes(body))

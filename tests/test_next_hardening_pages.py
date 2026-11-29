@@ -26,6 +26,7 @@ from flatread._pdf import text_layer
 from flatread._xml import parse_xml
 from flatread.errors import EmptyBodyError, RaggedRowError, ReadError
 from flatread.next import extend as fx
+from tests.support import html
 from tests.support.pdf import document, pdf
 
 if TYPE_CHECKING:
@@ -561,11 +562,9 @@ class _Holding(msgspec.Struct, frozen=True, gc=False):
 
 
 _HOLDINGS = fr.Reader(_Holding, fr.Html())
-_HEADER = ("#", "Date", "Asset Name", "Rate", "Held")
-_ROW = ("1", "04/24/2025", "Acme", "4.5", "Y")
 
 
-def _holdings(*found: tuple[str, ...], header: tuple[str, ...] = _HEADER) -> bytes:
+def _holdings(*found: tuple[str, ...], header: tuple[str, ...] = html.HEADER) -> bytes:
     """Return a page of one table, its *header* in a ``<thead>`` and the rows *found* in its ``<tbody>``."""
 
     def tr(values: tuple[str, ...], tag: str) -> str:
@@ -579,7 +578,7 @@ class TestAnHtmlTable:
     """A page's one table as Html reads it: its header the struct's labels, each cell's text typed by its field."""
 
     def test_a_clean_table_reads_typed(self) -> None:
-        body = _holdings(_ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N"))
+        body = _holdings(html.ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N"))
         assert _HOLDINGS.rows(body) == [
             _Holding(1, dt.date(2025, 4, 24), "Acme", 4.5, held=True),
             _Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False),
@@ -600,9 +599,9 @@ class TestAnHtmlTable:
         ids=["fraction", "unpadded date", "text in float", "another flag", "a blank required cell"],
     )
     def test_a_cell_not_its_fields_type_raises_naming_its_row(self, cell: dict[int, str], message: str) -> None:
-        wrong = tuple(cell.get(i, value) for i, value in enumerate(_ROW))
+        wrong = tuple(cell.get(i, value) for i, value in enumerate(html.ROW))
         with pytest.raises(ReadError, match=message):
-            _HOLDINGS.rows(_holdings(_ROW, wrong))
+            _HOLDINGS.rows(_holdings(html.ROW, wrong))
 
     def test_a_wide_table_reads_long(self) -> None:
         class Rate(msgspec.Struct, frozen=True, gc=False):

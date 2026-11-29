@@ -6,6 +6,7 @@ import io
 import math
 import pickle
 import re
+import struct
 import typing
 import zipfile
 from pathlib import Path
@@ -32,12 +33,10 @@ from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
 from flatread.next import extend as fx
 from flatread.next.extend import Column, PdfLine
-from tests import test_pages as _page_tests
-from tests import test_sdmx as _sdmx_tests
+from tests.support import html, sdmx
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
-from tests.test_flat_stacks import _DASH, _WPSR, _Stub
-from tests.test_hardening_archives import _HOSTILE
+from tests.support.zips import HOSTILE
 from tests.test_native import _reference as _by_csv
 
 if TYPE_CHECKING:
@@ -436,13 +435,9 @@ class _Observation(msgspec.Struct, frozen=True):
     obs_status: str
 
 
-_M = b'xmlns:message="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message"'
-_X = b'xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common" xmlns:x="urn:x"'
-
-
 def _message(*obs: bytes, name: bytes = b'SERIES_NAME="S1"') -> bytes:
     return (
-        b"<message:MessageGroup " + _M + b" " + _X + b'><x:DataSet id="D" xmlns:k="urn:k">'
+        b"<message:MessageGroup " + sdmx.M + b" " + sdmx.X + b'><x:DataSet id="D" xmlns:k="urn:k">'
         b"<k:Series " + name + b">" + b"".join(obs) + b"</k:Series></x:DataSet></message:MessageGroup>"
     )
 
@@ -472,7 +467,7 @@ def test_an_sdmx_data_set_s_observations_with_their_status() -> None:
 
 def test_an_sdmx_series_of_no_observations_is_no_row_between_two_that_hold_some() -> None:
     body = (
-        b"<message:MessageGroup " + _M + b" " + _X + b'><x:DataSet id="D" xmlns:k="urn:k">'
+        b"<message:MessageGroup " + sdmx.M + b" " + sdmx.X + b'><x:DataSet id="D" xmlns:k="urn:k">'
         b'<k:Series SERIES_NAME="S1">' + _obs() + b'</k:Series><k:Series SERIES_NAME="S2"></k:Series>'
         b'<k:Series SERIES_NAME="S3">' + _obs(b"2026-02") + b"</k:Series></x:DataSet></message:MessageGroup>"
     )
@@ -886,7 +881,7 @@ def test_an_sdmx_message_streams_from_a_zip_and_its_faults_are_named() -> None:
 
 def test_a_zip_member_too_large_or_that_will_not_inflate_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = fr.Reader(_Price, fr.Csv(), source=fr.Zip(re.compile(r"x\.csv")))
-    for body in _HOSTILE.values():
+    for body in HOSTILE.values():
         with pytest.raises(ReadError):
             reader.frame(body)
     monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", 4)
@@ -894,7 +889,7 @@ def test_a_zip_member_too_large_or_that_will_not_inflate_raises(monkeypatch: pyt
         reader.frame(_zipped({"x.csv": b"symbol,close,day\n"}))
 
 
-_ROOT = b"<message:MessageGroup " + _M + b" " + _X + b">"
+_ROOT = b"<message:MessageGroup " + sdmx.M + b" " + sdmx.X + b">"
 _SERIES = b'<k:Series SERIES_NAME="S1">' + _obs() + b"</k:Series>"
 
 
@@ -2141,6 +2136,46 @@ class TestFound:
             fr.Reader(Shared, fr.Csv(), table=fr.Found(key="a")).rows(b"a\nx\n")
 
 
+class _Sale(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, Format("%m/%d/%Y")]
+    region: str
+    store: str
+    units: int
+    price: float | None
+
+
+_SALES = b"""SALES REPORT   DAY 11/06/2026   PAGE 1
+
+ STORE      UNITS   UNIT
+             SOLD  PRICE
+-------------------------
+REGION NORTH
+ MAIN ST       12   1.50
+ MILL           3   n.a.
+SALES REPORT   DAY 11/06/2026   PAGE 2
+ STORE      UNITS   UNIT
+             SOLD  PRICE
+REGION SOUTH
+ PIER           7   2.25
+"""
+
+
+class _Shares(msgspec.Struct, frozen=True, gc=False):
+    holder: str
+    month: Annotated[dt.date, Format("%Y-%m")]
+    value: float
+    share: float | None
+
+
+_HELD = b"""HOLDER  2026-02  2026-01
+Japan   1.5 10   2.5 20
+Peru    3.5 30   4.5 -
+
+HOLDER  2025-12
+Japan   5.5 50
+"""
+
+
 class TestReport:
     """ReportFile's report as Text and Report, and KeyedReport's as Keyed."""
 
@@ -2158,7 +2193,6 @@ class TestReport:
         return dataclasses.replace(sales, **report)
 
     def test_rows_are_read_among_their_framing(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), null_values=["n.a."])
         assert reader.rows(_SALES) == [
@@ -2169,7 +2203,6 @@ class TestReport:
         assert len(reader.rows(_SALES)) == 3
 
     def test_a_line_of_no_kind_raises_naming_it(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), null_values=["n.a."])
         with pytest.raises(
@@ -2179,7 +2212,6 @@ class TestReport:
         assert e.value.row == 8
 
     def test_a_report_cut_short_of_its_last_line_raises(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         last_line = re.compile(r" +\*+ END OF REPORT \*+ *")
         reader = fr.Reader(_Sale, fr.Text(), table=self._sales(last_line=last_line), null_values=["n.a."])
@@ -2193,7 +2225,6 @@ class TestReport:
             reader.rows(_SALES)
 
     def test_a_report_of_no_rows_is_one_where_the_reader_takes_none(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         framing = (*self._FRAMING, re.compile(r"NO SALES"))
         report = fr.Report(line=self._LINE, header_lines=self._HEADER_LINES, framing=framing)
@@ -2207,7 +2238,6 @@ class TestReport:
             )
 
     def test_a_format_checks_its_lines_by_subclassing(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class Counted(fr.Report):
@@ -2230,7 +2260,6 @@ class TestReport:
             reader.rows(_SALES + b"STORES 4\n")
 
     def test_thousands_cleans_a_report_s_numbers_naming_the_line(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), cells=[fr.Thousands()], null_values=["n.a."])
         assert reader.rows(_SALES.replace(b"MAIN ST       12", b"MAIN ST    1,200"))[0].units == 1200
@@ -2238,7 +2267,6 @@ class TestReport:
             reader.rows(_SALES.replace(b"MAIN ST       12", b"MAIN ST    12,00"))
 
     def test_a_preamble_is_dropped_to_the_header_s_first_run(self) -> None:
-        from tests.test_flat import _Sale  # noqa: PLC0415 (the report's row, from test_flat)
 
         body = (
             b"anything, ( at all\n STORE      UNITS   UNIT\n             SOLD  PRICE\n"
@@ -2285,7 +2313,6 @@ class TestReport:
             fr.Report(**report)
 
     def test_a_report_whose_groups_are_not_its_fields_is_refused(self) -> None:
-        from tests.test_flat import _SALES, _Sale  # noqa: PLC0415 (the report and its row, from test_flat)
 
         stray = self._sales(framing=(*self._FRAMING, re.compile(r"CLERK (?P<clerk>\w+)")))
         both = self._sales(framing=(*self._FRAMING, re.compile(r"STORE (?P<store>\w+)")))
@@ -2295,7 +2322,6 @@ class TestReport:
             fr.Reader(_Sale, fr.Text(), table=both).rows(_SALES)
 
     def test_a_keyed_report_reads_long(self) -> None:
-        from tests.test_flat import _HELD, _Shares  # noqa: PLC0415 (the report and its row, from test_flat)
 
         reader = fr.Reader(
             _Shares,
@@ -2402,31 +2428,25 @@ class TestARepeatedLabel:
 class TestHtml:
     """HtmlFile's table as Html, on its tests' pages."""
 
-    _HOLDINGS = fr.Reader(_page_tests._Holding, fr.Html())
-    _ACME = _page_tests._Holding(1, dt.date(2025, 4, 24), "Acme", 4.5, held=True)
+    _HOLDINGS = fr.Reader(html.Holding, fr.Html())
+    _ACME = html.Holding(1, dt.date(2025, 4, 24), "Acme", 4.5, held=True)
 
     @pytest.mark.parametrize(
         ("body", "rows"),
         [
             (
-                _page_tests._page(
-                    _page_tests._ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N")
-                ),
-                [_ACME, _page_tests._Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False)],
+                html.page(html.ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N")),
+                [_ACME, html.Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False)],
             ),
-            (_page_tests._page(_page_tests._ROW).replace(b"<tbody>", b"<tbody><tr></tr>"), [_ACME]),
+            (html.page(html.ROW).replace(b"<tbody>", b"<tbody><tr></tr>"), [_ACME]),
             (
-                _page_tests._page(_page_tests._ROW).replace(
-                    b"</tbody>", b"</tbody><tfoot><tr><td>total</td></tr></tfoot>"
-                ),
+                html.page(html.ROW).replace(b"</tbody>", b"</tbody><tfoot><tr><td>total</td></tr></tfoot>"),
                 [_ACME],
             ),
         ],
         ids=["clean", "a row of no cells", "a footer"],
     )
-    def test_a_table_reads_its_body_rows_each_cell_as_its_text(
-        self, body: bytes, rows: list[_page_tests._Holding]
-    ) -> None:
+    def test_a_table_reads_its_body_rows_each_cell_as_its_text(self, body: bytes, rows: list[html.Holding]) -> None:
         assert self._HOLDINGS.rows(body) == rows
 
     @pytest.mark.parametrize(
@@ -2435,19 +2455,19 @@ class TestHtml:
             (b" \n", EmptyBodyError, "the body is empty"),
             (b"<p>no table</p>", UnknownLayoutError, "the page holds 0 of the file's tables, not one"),
             (
-                _page_tests._page(_page_tests._ROW, tables=2),
+                html.page(html.ROW, tables=2),
                 UnknownLayoutError,
                 "the page holds 2 of the file's tables, not one",
             ),
             (b"<table></table>", ReadError, "the table has no row"),
             (
-                _page_tests._page(header=("#", "Day")),
+                html.page(header=("#", "Day")),
                 UnknownLayoutError,
                 "the header ['#', 'Day'] is not ['#', 'Date', 'Asset Name', 'Rate', 'Held']",
             ),
-            (_page_tests._page(), EmptyBodyError, "the body is a header and no rows"),
+            (html.page(), EmptyBodyError, "the body is a header and no rows"),
             (
-                _page_tests._page(_page_tests._ROW[:4]),
+                html.page(html.ROW[:4]),
                 RaggedRowError,
                 (
                     "row 1 of the table under header ['#', 'Date', 'Asset Name', 'Rate', 'Held'] has 4 cells: "
@@ -2455,27 +2475,27 @@ class TestHtml:
                 ),
             ),
             (
-                _page_tests._page(_page_tests._ROW, header=("#", "#", "Asset Name", "Rate", "Held")),
+                html.page(html.ROW, header=("#", "#", "Asset Name", "Rate", "Held")),
                 UnknownLayoutError,
                 "the table's header ['#', '#', 'Asset Name', 'Rate', 'Held'] names ['#'] more than once",
             ),
             (
-                _page_tests._page(("<table><tr><td>1</td></tr></table>", *_page_tests._ROW[1:])),
+                html.page(("<table><tr><td>1</td></tr></table>", *html.ROW[1:])),
                 UnknownLayoutError,
                 "the page holds 2 of the file's tables, not one",
             ),
             (
-                _page_tests._page(_page_tests._ROW, ("1.5", *_page_tests._ROW[1:])),
+                html.page(html.ROW, ("1.5", *html.ROW[1:])),
                 ReadError,
                 "the '#' cell '1.5' is not a whole number: row 2",
             ),
             (
-                _page_tests._page(_page_tests._ROW, ("1<sup>2</sup>", *_page_tests._ROW[1:])),
+                html.page(html.ROW, ("1<sup>2</sup>", *html.ROW[1:])),
                 ReadError,
                 "row 2: its '#' cell holds the text runs ['1', '2'], not one",
             ),
             (
-                _page_tests._page(_page_tests._ROW, (_page_tests._ROW[0], " ", *_page_tests._ROW[2:])),
+                html.page(html.ROW, (html.ROW[0], " ", *html.ROW[2:])),
                 ReadError,
                 (
                     "the ['Date'] columns have an empty cell, a short row or no column, and every cell holds a value: "
@@ -2483,7 +2503,7 @@ class TestHtml:
                 ),
             ),
             (
-                _page_tests._page(_page_tests._ROW).replace(b"</table>", b""),
+                html.page(html.ROW).replace(b"</table>", b""),
                 TruncatedFileError,
                 "the page was cut: a <table> has no </table>",
             ),
@@ -2510,22 +2530,22 @@ class TestHtml:
         assert type(caught.value) is error
 
     def test_a_format_narrows_its_selector(self) -> None:
-        body = _page_tests._page(_page_tests._ROW, tables=2).replace(b"<table>", b'<table class="etf">', 1)
-        assert len(fr.Reader(_page_tests._Holding, fr.Html(table="table.etf")).rows(body)) == 1
+        body = html.page(html.ROW, tables=2).replace(b"<table>", b'<table class="etf">', 1)
+        assert len(fr.Reader(html.Holding, fr.Html(table="table.etf")).rows(body)) == 1
 
     def test_a_reader_that_takes_no_rows_reads_no_table_as_none(self) -> None:
-        reader = fr.Reader(_page_tests._Holding, fr.Html(), empty=True)
+        reader = fr.Reader(html.Holding, fr.Html(), empty=True)
         frame = reader.frame(b"<p>none</p>")
         assert frame.is_empty()
-        assert frame.columns == list(_page_tests._Holding.__struct_fields__)
-        assert reader.rows(_page_tests._page()) == []
+        assert frame.columns == list(html.Holding.__struct_fields__)
+        assert reader.rows(html.page()) == []
 
     def test_fields_sharing_a_cell_each_read_it_their_own_way(self) -> None:
-        files = fr.Reader(_page_tests._File, fr.Html())
-        page = _page_tests.TestAnHtmlFilesLinks()._page
+        files = fr.Reader(html.File, fr.Html())
+        page = html.linked
         empty = "the ['File'] columns have an empty cell, a short row or no column, and every cell holds a value: row 1"
         for cell, expected in [
-            ('<a href="/a.zip">A <b>file</b></a>', [_page_tests._File("Afile", "/a.zip", 7)]),
+            ('<a href="/a.zip">A <b>file</b></a>', [html.File("Afile", "/a.zip", 7)]),
             ("A", (ReadError, empty)),
             (
                 '<a href="/a">A</a><a href="/b">B</a>',
@@ -2542,7 +2562,7 @@ class TestHtml:
     def test_a_label_written_twice_is_two_fields_by_place(self) -> None:
         head = b"<tr><th>LONG</th><th>%</th><th>SHORT</th><th>%</th></tr>"
         body = b"<table>" + head + b"<tr><td>4</td><td>0.5</td><td>2</td><td>0.25</td></tr></table>"
-        assert fr.Reader(_page_tests._Shares, fr.Html()).rows(body) == [_page_tests._Shares(4, 0.5, 2, 0.25)]
+        assert fr.Reader(html.Shares, fr.Html()).rows(body) == [html.Shares(4, 0.5, 2, 0.25)]
 
     def test_a_wide_table_reads_long_each_value_one_text_run(self) -> None:
         class Rate(msgspec.Struct, frozen=True, gc=False):
@@ -2551,21 +2571,21 @@ class TestHtml:
             rate: float | None
 
         reader = fr.Reader(Rate, fr.Html(unread_cells="value"), shape=fr.Long(keys=re.compile("[A-Z]+")))
-        page = _page_tests._page(("04/24/2025", "4.5", ""), header=("Date", "IBIT", "GBTC"))
+        page = html.page(("04/24/2025", "4.5", ""), header=("Date", "IBIT", "GBTC"))
         assert reader.rows(page) == [Rate(dt.date(2025, 4, 24), "IBIT", 4.5), Rate(dt.date(2025, 4, 24), "GBTC", None)]
-        split = _page_tests._page(("04/24/2025", "4.<b>5</b>", ""), header=("Date", "IBIT", "GBTC"))
+        split = html.page(("04/24/2025", "4.<b>5</b>", ""), header=("Date", "IBIT", "GBTC"))
         with pytest.raises(ReadError, match=r"^row 1: its 'IBIT' cell holds the text runs \['4\.', '5'\], not one$"):
             reader.rows(split)
         as_text = fr.Reader(Rate, fr.Html(), shape=fr.Long(keys=re.compile("[A-Z]+")))
         assert as_text.rows(split)[0].rate == 4.5
 
     def test_a_cell_no_field_reads_is_dropped_by_a_header_rule(self) -> None:
-        header = (*_page_tests._HEADER, "Follow")
+        header = (*html.HEADER, "Follow")
         rule = fr.Header(header=fr.Headers(blank=["Follow"]))
-        reader = fr.Reader(_page_tests._Holding, fr.Html(), table=rule)
-        assert reader.rows(_page_tests._page((*_page_tests._ROW, " "), header=header))[0].name == "Acme"
+        reader = fr.Reader(html.Holding, fr.Html(), table=rule)
+        assert reader.rows(html.page((*html.ROW, " "), header=header))[0].name == "Acme"
         with pytest.raises(ReadError, match=r"^the 'Follow' column holds 'x', and it never holds a value: row 1$"):
-            reader.rows(_page_tests._page((*_page_tests._ROW, "x"), header=header))
+            reader.rows(html.page((*html.ROW, "x"), header=header))
 
     def test_a_header_read_by_name_finds_a_label_s_alternative(self) -> None:
         class Named(msgspec.Struct, frozen=True, gc=False):
@@ -2573,10 +2593,10 @@ class TestHtml:
             rate: Annotated[float, Label("Rate")]
 
         reader = fr.Reader(Named, fr.Html(), table=fr.Header(header=fr.Named()))
-        body = _page_tests._page(("4.5", "Acme"), header=("Rate", "Asset"))
+        body = html.page(("4.5", "Acme"), header=("Rate", "Asset"))
         assert reader.rows(body) == [Named("Acme", 4.5)]
         with pytest.raises(ReadError, match=r"^row 1: its 'Rate' cell holds the text runs"):
-            reader.rows(_page_tests._page(("4<b>5</b>", "Acme"), header=("Rate", "Asset")))
+            reader.rows(html.page(("4<b>5</b>", "Acme"), header=("Rate", "Asset")))
 
     def test_a_format_lays_out_a_table_of_its_own_by_subclassing(self) -> None:
         class Dated(msgspec.Struct, frozen=True, gc=False):
@@ -2632,7 +2652,7 @@ class TestHtml:
                 raise LayoutError(msg)
 
         with pytest.raises(LayoutError, match=r"^declared wrong$"):
-            fr.Reader(_page_tests._Holding, Wrong()).rows(_page_tests._page(_page_tests._ROW))
+            fr.Reader(html.Holding, Wrong()).rows(html.page(html.ROW))
 
     def test_an_unknown_way_of_reading_a_cell_is_refused_when_built(self) -> None:
         with pytest.raises(LayoutError, match="as text or as a value"):
@@ -2643,7 +2663,7 @@ class TestHtmlRecords:
     """HtmlRecords' records as fr.HtmlRecords, on its tests' pages."""
 
     _MEETINGS = fr.Reader(
-        _page_tests._Meeting,
+        html.Meeting,
         fr.HtmlRecords(record="div.meeting", heading="h4", heading_pattern=re.compile(r"(?P<year>\d{4}) meetings")),
     )
     _UNHEADED = r"record 1 sits under no heading matching '(?P<year>\\d{4}) meetings'"
@@ -2652,41 +2672,41 @@ class TestHtmlRecords:
         ("body", "outcome"),
         [
             (
-                _page_tests._meetings(
+                html.meetings(
                     "<h4>2026 meetings</h4>",
-                    _page_tests._meeting("January"),
+                    html.meeting("January"),
                     "<section><h4>2025 meetings</h4>",
-                    _page_tests._meeting("March"),
-                    _page_tests._meeting("May"),
+                    html.meeting("March"),
+                    html.meeting("May"),
                     "</section>",
                 ),
                 [
-                    _page_tests._Meeting(2026, "January", None),
-                    _page_tests._Meeting(2025, "March", None),
-                    _page_tests._Meeting(2025, "May", None),
+                    html.Meeting(2026, "January", None),
+                    html.Meeting(2025, "March", None),
+                    html.Meeting(2025, "May", None),
                 ],
             ),
             (b" ", (EmptyBodyError, "the body is empty")),
             (b"<h4>2026 meetings</h4>", (EmptyBodyError, "the page holds none of the file's records")),
-            (_page_tests._meetings(_page_tests._meeting("May")), (ReadError, _UNHEADED)),
-            (_page_tests._meetings("<h4>Search</h4>", _page_tests._meeting("May")), (ReadError, _UNHEADED)),
+            (html.meetings(html.meeting("May")), (ReadError, _UNHEADED)),
+            (html.meetings("<h4>Search</h4>", html.meeting("May")), (ReadError, _UNHEADED)),
             (
-                _page_tests._meetings("<h4>2026 meetings</h4>", _page_tests._meeting("May"), "<h4>2025 meetings</h4>"),
+                html.meetings("<h4>2026 meetings</h4>", html.meeting("May"), "<h4>2025 meetings</h4>"),
                 (ReadError, "the headings ['2025 meetings'] head no record"),
             ),
             (
-                _page_tests._meetings("<h4>2026 meetings</h4>", '<div class="meeting"></div>'),
+                html.meetings("<h4>2026 meetings</h4>", '<div class="meeting"></div>'),
                 (ReadError, "record 1 holds 0 elements '.month' finds, not one"),
             ),
             (
-                _page_tests._meetings(
+                html.meetings(
                     "<h4>2026 meetings</h4>",
                     '<div class="meeting"><div class="month">May</div><a href="/a">a</a><a href="/b">b</a></div>',
                 ),
                 (ReadError, "record 1: its cell holds 2 links, not one: 'Mayab'"),
             ),
             (
-                _page_tests._meetings("<h4>2026 meetings</h4>", _page_tests._meeting("May"), "<h4>2026 meetings</h4>"),
+                html.meetings("<h4>2026 meetings</h4>", html.meeting("May"), "<h4>2026 meetings</h4>"),
                 (ReadError, "the headings ['2026 meetings'] head no record"),
             ),
         ],
@@ -2711,19 +2731,19 @@ class TestHtmlRecords:
 
     def test_a_record_reads_its_own_link(self) -> None:
         reader = fr.Reader(
-            _page_tests._Meeting,
+            html.Meeting,
             fr.HtmlRecords(record="a.meeting", heading="h4", heading_pattern=re.compile(r"(?P<year>\d{4}) meetings")),
         )
-        body = _page_tests._meetings("<h4>2026 meetings</h4>", _page_tests._meeting("June", "/june.htm"))
-        assert reader.rows(body) == [_page_tests._Meeting(2026, "June", "/june.htm")]
+        body = html.meetings("<h4>2026 meetings</h4>", html.meeting("June", "/june.htm"))
+        assert reader.rows(body) == [html.Meeting(2026, "June", "/june.htm")]
 
     def test_records_without_headings_and_an_optional_element(self) -> None:
         class Month(msgspec.Struct, frozen=True, gc=False):
             name: Annotated[str, Label(".month")]
             pdf: Annotated[str | None, Label('a[href$=".pdf" i]'), Link()]
 
-        body = _page_tests._meetings(
-            _page_tests._meeting("July"),
+        body = html.meetings(
+            html.meeting("July"),
             '<div class="meeting"><div class="month">May</div><a href="/m.PDF">p</a></div>',
         )
         reader = fr.Reader(Month, fr.HtmlRecords(record="div.meeting"))
@@ -2743,10 +2763,8 @@ class TestHtmlRecords:
                 return super().value(cell, column, read).upper()
 
         stage = NoMay(record="div.meeting", heading="h4", heading_pattern=re.compile(r"(?P<year>\d{4}) meetings"))
-        body = _page_tests._meetings(
-            "<h4>2026 meetings</h4>", _page_tests._meeting("May"), _page_tests._meeting("June")
-        )
-        assert fr.Reader(_page_tests._Meeting, stage).rows(body) == [_page_tests._Meeting(2026, "JUNE", None)]
+        body = html.meetings("<h4>2026 meetings</h4>", html.meeting("May"), html.meeting("June"))
+        assert fr.Reader(html.Meeting, stage).rows(body) == [html.Meeting(2026, "JUNE", None)]
 
     def test_an_optional_group_states_no_value(self) -> None:
         class Maybe(msgspec.Struct, frozen=True, gc=False):
@@ -2756,9 +2774,7 @@ class TestHtmlRecords:
         stage = fr.HtmlRecords(
             record="div.meeting", heading="h4", heading_pattern=re.compile(r"(?:(?P<year>\d{4}) )?meetings")
         )
-        body = _page_tests._meetings(
-            "<h4>meetings</h4>", _page_tests._meeting("May"), "<h4>2026 meetings</h4>", _page_tests._meeting("June")
-        )
+        body = html.meetings("<h4>meetings</h4>", html.meeting("May"), "<h4>2026 meetings</h4>", html.meeting("June"))
         assert fr.Reader(Maybe, stage).rows(body) == [Maybe(None, "May"), Maybe(2026, "June")]
 
     def test_fields_sharing_the_record_each_read_it_their_own_way(self) -> None:
@@ -2773,7 +2789,7 @@ class TestHtmlRecords:
         stage = fr.HtmlRecords(
             record="div.meeting", heading="h4", heading_pattern=re.compile(r"(?P<year>\d{4}) meetings")
         )
-        reader = fr.Reader(_page_tests._Meeting, stage, empty=True)
+        reader = fr.Reader(html.Meeting, stage, empty=True)
         assert reader.rows(b"<p>none</p>") == []
 
     def test_a_stage_read_with_no_struct_reads_each_cell_as_its_text(self) -> None:
@@ -4359,7 +4375,7 @@ class TestAZipOfParts:
 
     def test_members_past_the_cap_in_all_or_that_will_not_inflate_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
         reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Zip(re.compile(r"x\.csv"), every=True))
-        for body in _HOSTILE.values():
+        for body in HOSTILE.values():
             with pytest.raises(ReadError):
                 reader.frame(body)
         monkeypatch.setattr("flatread.next._stages._INFLATED_MAX", len(b"Name\na\n") + 1)  # each part under it
@@ -4598,6 +4614,51 @@ class TestAWorkbookOfParts:
             fr.Sheet(sheet=sheet, every=True)
 
 
+def _record(kind: int, body: bytes) -> bytes:
+    """Return a BIFF record: its kind and length, then *body*."""
+    return struct.pack("<HH", kind, len(body)) + body
+
+
+def _at(row: int, column: int, xf: int = 0) -> bytes:
+    """Return a BIFF3 cell record's opening: its row, column and format (XF 1 a date's)."""
+    return struct.pack("<HHH", row, column, xf)
+
+
+def _label(row: int, column: int, text: str) -> bytes:
+    return _record(0x0204, _at(row, column) + struct.pack("<H", len(text)) + text.encode("latin-1"))
+
+
+def _number(row: int, column: int, number: float, xf: int = 0) -> bytes:
+    return _record(0x0203, _at(row, column, xf) + struct.pack("<d", number))
+
+
+def _boolerr(row: int, column: int, value: int, *, error: bool) -> bytes:
+    return _record(0x0205, _at(row, column) + bytes([value, error]))
+
+
+def _biff3(*cells: bytes) -> bytes:
+    """Return a BIFF3 worksheet of *cells*: its BOF, a general format and a date's, an XF of each, then its end."""
+    formats = b"".join(_record(0x001E, bytes([len(f)]) + f.encode()) for f in ("General", "mm/dd/yyyy"))
+    xfs = b"".join(_record(0x0243, bytes([0, f]) + bytes(10)) for f in (0, 1))
+    return _record(0x0209, struct.pack("<HHH", 0, 0x10, 0)) + formats + xfs + b"".join(cells) + _record(0x000A, b"")
+
+
+#: A sheet from column B (A is empty): a date, a boolean, an error, a whole number and a fraction, then ``#N/A``.
+_BIFF3 = _biff3(
+    *(_label(0, column, label) for column, label in enumerate(["When", "Flag", "Error", "Whole", "Part"], 1)),
+    _number(1, 1, 37803.0, xf=1),
+    _boolerr(1, 2, 1, error=False),
+    _boolerr(1, 3, 0x07, error=True),
+    _number(1, 4, 4.0),
+    _number(1, 5, 0.1),
+    _label(2, 1, "2003-07-02"),
+    _boolerr(2, 2, 0, error=False),
+    _boolerr(2, 3, 0x2A, error=True),
+    _number(2, 4, -3.0),
+    _label(2, 5, "  "),
+)
+
+
 class TestABiffWorkbook:
     """A BIFF3 or BIFF4 workbook, which calamine cannot open: ``Sheet`` reads it by xlrd."""
 
@@ -4619,7 +4680,6 @@ class TestABiffWorkbook:
 
     @staticmethod
     def _biff(version: int = 3) -> bytes:
-        from tests.test_flat import _BIFF3  # noqa: PLC0415 (7.x's BIFF3 fixture)
 
         # A BIFF4 worksheet opens with BOF 0x0409, its records a BIFF3's for these cells.
         return _BIFF3 if version == 3 else (0x0409).to_bytes(2, "little") + _BIFF3[2:]
@@ -4638,7 +4698,6 @@ class TestABiffWorkbook:
             self.Typed(dt.date(2003, 7, 1), flag=True, error="#DIV/0!", whole=4, part=0.1),
             self.Typed(dt.date(2003, 7, 2), flag=False, error=None, whole=-3, part=None),
         ]
-        from tests.test_flat import _biff3, _label, _number  # noqa: PLC0415 (7.x's BIFF3 records)
 
         numbered = _biff3(_label(0, 0, "Flag"), _number(1, 0, 1.0))
         with pytest.raises(ReadError, match=r"'Flag' cell '1' is not a boolean or text cell: row 2"):
@@ -4698,7 +4757,6 @@ class TestABiffWorkbook:
         assert reader.rows(self._biff()) == fr.Reader(self.Typed, fr.Sheet(), null_values=["#N/A"]).rows(self._biff())
 
     def test_a_sheet_of_no_cells_is_empty(self) -> None:
-        from tests.test_flat import _biff3  # noqa: PLC0415 (7.x's BIFF3 records)
 
         with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
             fr.Reader(_WhereName, fr.Sheet()).rows(_biff3())
@@ -4884,6 +4942,24 @@ class TestANumberTextField:
     ) -> None:
         with pytest.raises(LayoutError, match=words):
             build()
+
+
+class _Stub(msgspec.Struct, frozen=True, gc=False):
+    stub: Annotated[str, Label("STUB_1")]
+    column: int
+    heading: str
+    value: float | None
+
+
+_DASH = chr(0x2013)  # an en dash, the WPSR's no value
+
+
+_WPSR = (
+    f'"STUB_1","Week"," Difference ","Difference"\r\n'
+    f'"Crude"," 1,234.5 ","{_DASH}","-12"\r\n'
+    f'"Café","7","{_DASH} {_DASH}"," 1,000 "\r\n'
+    f'"STUB_1","Year"\r\n"Total","5"\r\n'
+).encode("cp1252") + bytes([0x1A])
 
 
 class TestASectionedFile:
@@ -5228,7 +5304,7 @@ class TestAnSdmxDataSetsSeries:
     _SERIES: typing.ClassVar = fr.Reader(Series, dataclasses.replace(_SDMX_FORMAT, rows="series"))
 
     def test_each_series_is_a_row_of_its_attributes_and_its_annotations_texts(self) -> None:
-        body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO), _sdmx_tests._one(b"S2", b""))
+        body = sdmx.message(sdmx.one(b"S1", sdmx.TWO), sdmx.one(b"S2", b""))
         assert self._SERIES.rows(body) == [self.Series("S1", "M", "T"), self.Series("S2", "M", "T")]
 
     class Released(msgspec.Struct, frozen=True, gc=False):
@@ -5239,7 +5315,7 @@ class TestAnSdmxDataSetsSeries:
 
     def test_a_field_a_stage_states_is_no_series_attribute(self) -> None:
         series = dataclasses.replace(_SDMX_FORMAT, rows="series")
-        body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO))
+        body = sdmx.message(sdmx.one(b"S1", sdmx.TWO))
         given = fr.Reader(self.Released, series, table=fr.Given({"release": "H15"}))
         assert given.rows(body) == [self.Released("S1", "M", "T", "H15")]
         zipped = io.BytesIO()
@@ -5256,19 +5332,19 @@ class TestAnSdmxDataSetsSeries:
         ):
             fr.Reader(self.Series, series, shape=shape)
 
-    @pytest.mark.parametrize("note", _sdmx_tests._UNANNOTATED)
+    @pytest.mark.parametrize("note", sdmx.UNANNOTATED)
     def test_a_series_without_exactly_its_annotations_is_refused(self, note: bytes) -> None:
         with pytest.raises(
             UnknownLayoutError,
             match=r"^the series 'S1' of the D data set of the body lacks its annotations \['Title'\]$",
         ):
-            self._SERIES.rows(_sdmx_tests._message(_sdmx_tests._one(b"S1", b"", note=note)))
+            self._SERIES.rows(sdmx.message(sdmx.one(b"S1", b"", note=note)))
 
     @pytest.mark.parametrize(
         ("body", "error", "words"),
         [
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD).replace(b"MessageGroup", b"Other"),
+                sdmx.message(sdmx.GOOD).replace(b"MessageGroup", b"Other"),
                 UnknownLayoutError,
                 (
                     r"^the root of the body is <\{http://www\.SDMX\.org/resources/SDMXML/schemas/v1_0/message\}Other>, "
@@ -5276,74 +5352,70 @@ class TestAnSdmxDataSetsSeries:
                 ),
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD)[:-20],
+                sdmx.message(sdmx.GOOD)[:-20],
                 TruncatedFileError,
                 r"^the body is not well-formed XML: ",  # then libxml2's own words, as its version writes them
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD).replace(b'id="D"', b'id="E"'),
+                sdmx.message(sdmx.GOOD).replace(b'id="D"', b'id="E"'),
                 UnknownLayoutError,
                 r"^the body holds no D data set; it holds \['E'\]$",
             ),
-            (_sdmx_tests._message(), ReadError, r"^the D data set of the body holds no series$"),
+            (sdmx.message(), ReadError, r"^the D data set of the body holds no series$"),
             (
-                _sdmx_tests._message()
-                .replace(b"<x:DataSet", _sdmx_tests._GOOD + b"<x:DataSet")
-                .replace(b'xmlns:k="urn:k"', b""),
+                sdmx.message().replace(b"<x:DataSet", sdmx.GOOD + b"<x:DataSet").replace(b'xmlns:k="urn:k"', b""),
                 UnknownLayoutError,
                 r"^a <k:Series> of the body sits outside any <\{urn:x\}DataSet>$",
             ),
             (
-                _sdmx_tests._message(b"<x:note/>", _sdmx_tests._GOOD),
+                sdmx.message(b"<x:note/>", sdmx.GOOD),
                 UnknownLayoutError,
                 r"^in the D data set, the body holds <\{urn:x\}note> where a series should be$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD, b"text", _sdmx_tests._GOOD),
+                sdmx.message(sdmx.GOOD, b"text", sdmx.GOOD),
                 UnknownLayoutError,
                 r"^in the D data set, the body holds 'text' where a series should be$",
             ),
             (
-                _sdmx_tests._message(b"text", _sdmx_tests._GOOD),
+                sdmx.message(b"text", sdmx.GOOD),
                 UnknownLayoutError,
                 r"^in the D data set, the body holds 'text' where a series should be$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD, b"<x:note/>"),
+                sdmx.message(sdmx.GOOD, b"<x:note/>"),
                 UnknownLayoutError,
                 r"^in the D data set, the body holds other than series$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD, _sdmx_tests._GOOD),
+                sdmx.message(sdmx.GOOD, sdmx.GOOD),
                 ReadError,
                 r"^the D data set of the body lists the series 'S1' twice$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD).replace(
-                    b"</x:DataSet>", b'</x:DataSet><x:note/><x:DataSet id="E"/>'
-                ),
+                sdmx.message(sdmx.GOOD).replace(b"</x:DataSet>", b'</x:DataSet><x:note/><x:DataSet id="E"/>'),
                 UnknownLayoutError,
                 r"^the body holds a data set somewhere other than after the last, in its root$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD).replace(b"</x:DataSet>", b"</x:DataSet>text"),
+                sdmx.message(sdmx.GOOD).replace(b"</x:DataSet>", b"</x:DataSet>text"),
                 UnknownLayoutError,
                 r"^the body holds other than data sets after its last$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD).replace(b"</x:DataSet>", b"</x:DataSet><x:note/>"),
+                sdmx.message(sdmx.GOOD).replace(b"</x:DataSet>", b"</x:DataSet><x:note/>"),
                 UnknownLayoutError,
                 r"^the body holds other than data sets after its last$",
             ),
             (
-                _sdmx_tests._message()
+                sdmx.message()
                 .replace(b'<x:DataSet id="D" xmlns:k="urn:k">', b'<x:a><x:DataSet id="D" xmlns:k="urn:k">')
                 .replace(b"</x:DataSet>", b"</x:DataSet></x:a>"),
                 UnknownLayoutError,
                 r"^the body holds a data set somewhere other than after the last, in its root$",
             ),
             (
-                _sdmx_tests._message(_sdmx_tests._GOOD.replace(b' FREQ="M"', b"")),
+                sdmx.message(sdmx.GOOD.replace(b' FREQ="M"', b"")),
                 UnknownLayoutError,
                 (
                     r"^the series 'S1' of the D data set of the body carries \['SERIES_NAME'\], "
@@ -5389,7 +5461,9 @@ class TestAnSdmxDataSetsSeries:
     def _release(self, *series: bytes) -> bytes:
         """Return a release zip, its ``H15_data.xml`` a data set of *series* in the Board's names."""
         message = (
-            b"<message:MessageGroup " + _M + b' xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common"'
+            b"<message:MessageGroup "
+            + sdmx.M
+            + b' xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common"'
             b' xmlns:frb="'
             + self._FRB.encode()
             + b'"><frb:DataSet id="H15" xmlns:kf="urn:kf">'
@@ -5444,10 +5518,10 @@ class TestAnSdmxDataSetsSeries:
 
         reader = fr.Reader(Bare, dataclasses.replace(_SDMX_FORMAT, rows="series"))
         for note in (b"", b"<x:Annotations/>"):
-            body = _sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO, note=note))
+            body = sdmx.message(sdmx.one(b"S1", sdmx.TWO, note=note))
             assert reader.rows(body) == [Bare("S1", "M")]
         with pytest.raises(UnknownLayoutError, match=r"lacks its annotations \[\]$"):
-            reader.rows(_sdmx_tests._message(_sdmx_tests._one(b"S1", _sdmx_tests._TWO)))
+            reader.rows(sdmx.message(sdmx.one(b"S1", sdmx.TWO)))
 
     def test_an_empty_text_is_an_empty_cell(self) -> None:
         class Written(msgspec.Struct, frozen=True, gc=False):
@@ -5455,8 +5529,8 @@ class TestAnSdmxDataSetsSeries:
             freq: Annotated[str, AsWritten()]
             title: Annotated[str, fr.Annotation("Title"), AsWritten()]
 
-        series = _sdmx_tests._one(b"S1", b"", note=_sdmx_tests._NOTE % b"").replace(b'FREQ="M"', b'FREQ=""')
-        body = _sdmx_tests._message(series)
+        series = sdmx.one(b"S1", b"", note=sdmx.NOTE % b"").replace(b'FREQ="M"', b'FREQ=""')
+        body = sdmx.message(series)
         with pytest.raises(ReadError, match=r"^the \['freq', 'title'\] columns have an empty cell, .*: row 1$"):
             self._SERIES.rows(body)
         assert fr.Reader(Written, dataclasses.replace(_SDMX_FORMAT, rows="series")).rows(body) == [
