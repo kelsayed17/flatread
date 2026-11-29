@@ -185,8 +185,7 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   built. `Report`'s check of a read's lines is `check_lines(read)`, where it was `check(read)`: a report of one's own
   overrides `check_lines`.
 - **`Observations(number=...)` takes a compiled pattern**, `re.compile(r"-?[0-9]+(?:\.[0-9]+)?")` by default, as
-  every other regex setting does, where it took a `str`. It is fullmatched as before, and one polars' regex engine
-  does not read (a look-around) raises `LayoutError` when built, where a read let polars' own error escape.
+  every other regex setting does, where it took a `str`. It is fullmatched as before.
 - **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`
   takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where a `str` raised
   `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by a pattern.

@@ -1,6 +1,7 @@
 """A row struct's fields as columns, their cells' text typed (numbers, flags, dates, periods), and a body's text.
 
-A body is decoded, split into lines and its end checked here too, and a regex made one polars' engine reads.
+A body is decoded, split into lines and its end checked here too, and a Python regex read to its meaning: in polars'
+engine where it reads the regex alike, in Python's otherwise.
 """
 
 import codecs
@@ -13,6 +14,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Final, Literal
 
 import polars as pl
+import polars.selectors as cs
 
 from flatread import _native
 from flatread.errors import (
@@ -658,26 +660,6 @@ def _check_ending(body: bytes, *, final_line_ending: bool) -> None:
         raise TruncatedFileError(msg)
 
 
-#: The flags of a Python regex that polars' engine reads too, each as its inline flag.
-_INLINE_FLAGS: Final = {re.IGNORECASE: "i", re.MULTILINE: "m", re.DOTALL: "s", re.VERBOSE: "x"}
-
-
-def _polars_regex(pattern: re.Pattern[str], switch: str) -> str:
-    """Return *pattern* as polars' regex engine reads it, its flags inline, or raise ``LayoutError`` naming *switch*."""
-    flags = re.RegexFlag(pattern.flags & ~re.UNICODE)
-    if unread := flags & ~(re.IGNORECASE | re.MULTILINE | re.DOTALL | re.VERBOSE):
-        msg = f"the {switch} regex {pattern.pattern!r} has the flags {unread!r}, which polars' engine does not read"
-        raise LayoutError(msg)
-    inline = "".join(letter for flag, letter in _INLINE_FLAGS.items() if flags & flag)
-    written = f"(?{inline}){pattern.pattern}" if inline else pattern.pattern
-    try:
-        pl.Series([""], dtype=pl.String).str.extract_all(written)
-    except pl.exceptions.PolarsError as e:
-        msg = f"the {switch} regex {pattern.pattern!r} is none polars' engine reads: {e}"
-        raise LayoutError(msg) from e
-    return written
-
-
 #: Python's ``\s`` in polars' engine, the whitespace ``str.isspace`` and ``str.strip`` read: polars' ``\s`` and the
 #: four information separators (U+001C to U+001F), which only Python's holds.
 _SPACE: Final = r"\s\x1C-\x1F"
@@ -691,37 +673,98 @@ _CODE_POINTS: Final = {"x": 2, "u": 4, "U": 8}
 #: What polars' ``\d``, ``\w`` and ``\b`` may read otherwise than Python's, by Unicode's tables of another version
 #: (U+00B2, a combining accent): every character but ASCII.
 _UNICODE: Final = r"\x{80}-\x{10FFFF}"
+#: An anchor or a word boundary in a regex :func:`_translated` writes, where a ``^`` that opens no class is one and a
+#: literal is its code point: what may let a pattern match an empty text beside others, matching no empty text alone.
+_ASSERTIONS: Final = re.compile(r"(?<!\[)\^|\$|\\[AbBz]")
+
+
+def _fullmatch_all(pattern: re.Pattern[str], texts: pl.Series) -> pl.Series:
+    """Return whether each of *texts* fullmatches *pattern*, as Python's ``re`` reads it (null where a text is null).
+
+    polars' engine reads them all at once where it reads the pattern on them as Python's does (:func:`_polars_lines`),
+    and Python's reads them one by one otherwise.
+    """
+    if (regexes := _polars_lines([pattern], texts)) is not None:
+        return _at_once(texts, pl.first().str.contains(_whole(regexes[0])))
+    found = [None if text is None else pattern.fullmatch(text) is not None for text in texts.to_list()]
+    return pl.Series(found, dtype=pl.Boolean)
+
+
+def _search_all(pattern: re.Pattern[str], texts: pl.Series) -> pl.Series:
+    """Return whether *pattern* is found in each of *texts*, as Python's ``re.search`` finds it (null for a null text).
+
+    In polars' engine or Python's, as :func:`_fullmatch_all` reads them.
+    """
+    if (regexes := _polars_lines([pattern], texts)) is not None:
+        return _at_once(texts, pl.first().str.contains(regexes[0]))
+    found = [None if text is None else pattern.search(text) is not None for text in texts.to_list()]
+    return pl.Series(found, dtype=pl.Boolean)
+
+
+def _find_all(pattern: re.Pattern[str], texts: pl.Series) -> pl.Expr | pl.Series:
+    """Return each match of *pattern* in each of *texts*, as Python's ``finditer`` finds them (null for a null text).
+
+    polars' engine's are an expression of the column *texts* is, by its name, for its frame to read beside its others
+    (a frame reads its columns in parallel); Python's a Series of that name. Python's reads them where it reads the
+    other texts (:func:`_fullmatch_all`), and for a pattern that may match an empty text (one that matches ``""``, an
+    anchor's or a word boundary's): polars' engine finds no empty match where the match before it ends, and Python's
+    does.
+    """
+    regexes = _polars_lines([pattern], texts)
+    if regexes is not None and pattern.fullmatch("") is None and _ASSERTIONS.search(regexes[0]) is None:
+        return cs.by_name(texts.name).str.extract_all(regexes[0])
+    found = [None if text is None else [match.group() for match in pattern.finditer(text)] for text in texts.to_list()]
+    return pl.Series(texts.name, found, dtype=pl.List(pl.String))
 
 
 def _polars_lines(patterns: Sequence[re.Pattern[str]], lines: pl.Series) -> list[str] | None:
-    """Return each of *patterns* as polars' engine fullmatches *lines* by exactly where it does, groups and all.
+    """Return each of *patterns* as polars' engine reads it on *lines* to Python's meaning (:func:`_translated`).
 
-    ``None`` where the engine might read one of them otherwise than Python's on any of *lines*
-    (:func:`_polars_fullmatch`), for Python's to read the lines one by one.
+    ``None`` where it might read one of them otherwise than Python's on any of *lines*, for Python's to read the lines
+    one by one.
     """
-    found = [regex for pattern in patterns if (regex := _polars_fullmatch(pattern)) is not None]
+    found = [regex for pattern in patterns if (regex := _translated(pattern)) is not None]
+    if len(found) < len(patterns):
+        return None
     unsafe = {held for _, held in found if held is not None}
-    if len(found) < len(patterns) or any(lines.str.contains(held).any() for held in unsafe):
+    if any(_at_once(lines, pl.first().str.contains(held).any()).item() for held in unsafe):
         return None
     return [regex for regex, _ in found]
 
 
-@functools.cache
-def _polars_fullmatch(pattern: re.Pattern[str]) -> tuple[str, str | None] | None:
-    r"""Return a regex polars' engine fullmatches a line by exactly where *pattern* does, its groups capturing alike.
+def _at_once(texts: pl.Series, expression: pl.Expr) -> pl.Series:
+    """Return *expression* of *texts*, read by polars' lazy engine.
 
-    The whole match is a group too, the first, which polars' ``extract_groups`` names ``"1"``: a line that fullmatches
-    holds it, though every named group is null. Each literal is written as its code point, so polars' engine reads it
-    as Python's does where it would read the text otherwise (``[[a]]``, ``[a&&b]``, ``\<``, ``x{1, 2}``, each Python's
-    literals), and ``\s`` as Python's. And a regex of what a line must not hold for the two to agree (``None`` where any
-    line reads alike): polars' ``\d``, ``\w`` and ``\b`` agree on ASCII alone, and Python's ``$`` matches before a last
-    LF too. ``None`` for a pattern the two may read apart on any line: one of a flag, a look-around, a reference or a
-    possessive repeat, which polars' engine lacks, or a group under a quantifier but ``?``, which the two capture apart
-    (``(?P<x>a|)*``).
+    It reads a column in pieces, in parallel, where a Series' own methods read it in one: a regex's search several times
+    as fast on a large column, given the cores.
+    """
+    return texts.to_frame().lazy().select(expression).collect().to_series()
+
+
+def _whole(regex: str) -> str:
+    """Return a regex of polars' engine that fullmatches a text where *regex* does, its whole match its first group.
+
+    polars' ``extract_groups`` names that group ``"1"``: a text that fullmatches holds it, though every named group is
+    null.
+    """
+    return rf"\A({regex})\z"
+
+
+@functools.lru_cache(maxsize=256)
+def _translated(pattern: re.Pattern[str]) -> tuple[str, str | None] | None:
+    r"""Return *pattern* as polars' engine reads it to Python's meaning, a match and its groups alike, where it does.
+
+    Each literal is written as its code point, so polars' engine reads it as Python's does where it would read the text
+    otherwise (``[[a]]``, ``[a&&b]``, ``\<``, ``x{1, 2}``, each Python's literals), and ``\s`` as Python's. And a regex
+    of what a text must not hold for the two to agree (``None`` where any text reads alike): polars' ``\d``, ``\w`` and
+    ``\b`` agree on ASCII alone, and Python's ``$`` matches before a last LF too. ``None`` for a pattern the two may
+    read apart on any text: one of a flag, a look-around, a reference or a possessive repeat, which polars' engine
+    lacks, or a group under a quantifier but ``?``, which the two capture apart (``(?P<x>a|)*``). The 256 patterns read
+    last are kept, each read once.
     """
     if pattern.flags != re.UNICODE:
         return None
-    text, written, unsafe = pattern.pattern, [], set()
+    text, written, unsafe = pattern.pattern, list[str](), set[str]()
     captures: list[bool] = [False]  # whether each group open, the pattern itself first, holds a capturing group
     at, closed = 0, False  # closed: whether the item before is a group holding one
     while at < len(text):
@@ -744,7 +787,7 @@ def _polars_fullmatch(pattern: re.Pattern[str]) -> tuple[str, str | None] | None
             return None
         written.append(found[0])
         at, closed = found[1], held
-    regex = rf"\A({''.join(written)})\z"
+    regex = "".join(written)
     try:
         pl.Series([""], dtype=pl.String).str.contains(regex)
     except pl.exceptions.PolarsError:  # a group's name, or a repeat past the size, polars' engine refuses

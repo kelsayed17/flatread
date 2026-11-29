@@ -23,9 +23,8 @@ from flatread._columns import (
     _check_ending,
     _count,
     _decoded,
+    _fullmatch_all,
     _lines,
-    _polars_lines,
-    _polars_regex,
     _stacked,
     _stored_moments,
 )
@@ -1964,10 +1963,7 @@ class Sectioned:
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds in table *at*'s rows."""
-        if (regexes := _polars_lines([self.pattern], grid.raw)) is not None:
-            starts = grid.raw.str.contains(regexes[0]).arg_true().to_list()
-        else:  # a pattern polars' engine might read otherwise: Python's, row by row
-            starts = [at for at, raw in enumerate(grid.raw.to_list()) if self.pattern.fullmatch(raw)]
+        starts = _fullmatch_all(self.pattern, grid.raw).arg_true().to_list()
         if starts[:1] != [0] or len(starts) != self.count:
             rows = grid.numbers.gather(starts).to_list()
             msg = f"the body has {_count(len(starts), 'table')}, at rows {rows}, not {self.count} from its first row"
@@ -2630,9 +2626,8 @@ class Observations:
     The table's columns are named by *value* and *status*; an observation's period is its field's to read, as any
     field's is (a date by its ``Format``, ``%q`` a quarter's number). A status not one of *statuses*, a value under
     *normal* not fullmatching *number*, or one under any other status not one of *absent*, raises ``ReadError`` naming
-    the observation, its row and its column. Each value under another status becomes no value. polars' regex engine
-    fullmatches *number*, so it is one that engine reads (no look-around), its flags among ``IGNORECASE``,
-    ``MULTILINE``, ``DOTALL`` and ``VERBOSE``, as :class:`Keyed`'s are; another raises ``LayoutError`` when built.
+    the observation, its row and its column. Each value under another status becomes no value. *number* is fullmatched
+    as Python's ``re`` reads it (in polars' engine where it reads the pattern as Python's does).
     """
 
     statuses: Collection[str]
@@ -2644,8 +2639,7 @@ class Observations:
 
     def __post_init__(self) -> None:
         _freeze(self)
-        _check_settings(self)  # its pattern, before polars reads it
-        _polars_regex(self.number, "number")
+        _check_settings(self)  # its pattern compiled from str
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
         """Raise ``LayoutError`` for a struct whose columns' labels name no *value* or *status*."""
@@ -2661,10 +2655,10 @@ class Observations:
         cells = table.cells
         status, value = cs.by_name(self.status), cs.by_name(self.value)  # by name as written, not as patterns
         normal = status == self.normal
-        number = _polars_regex(self.number, "number")
+        numbers = _fullmatch_all(self.number, cells.get_column(self.value))
         checks = (
             (~status.is_in(list(self.statuses)), "has no status of its code list", self.status),
-            (normal & ~value.str.contains(f"^(?:{number})$"), "is not a number", self.value),
+            (normal & ~numbers, "is not a number", self.value),
             (~normal & ~value.is_in(list(self.absent)), "is not the format's no-value marker", self.value),
         )
         wrong = cells.select(condition.alias(str(at)) for at, (condition, _, _) in enumerate(checks))  # in one pass

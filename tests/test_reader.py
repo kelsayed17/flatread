@@ -1472,7 +1472,7 @@ def test_an_observation_s_period_is_its_field_s_to_read_a_quarter_too() -> None:
         reader.rows(_message(_obs(period=b"2026Q5", status=b"Z")))  # the observation's own rule, before its period
 
 
-def test_an_observation_s_number_is_a_pattern_polars_fullmatches() -> None:
+def test_an_observation_s_number_is_a_pattern_it_fullmatches() -> None:
     shape = fr.Observations(statuses=("A",), absent=("",), number=re.compile(r"[0-9]+"))
     reader = fr.Reader(_Observation, _SDMX_FORMAT, shape=shape)
     assert reader.rows(_message(_obs(value=b"15"))) == [_Observation("S1", dt.date(2026, 1, 1), 15.0, "A")]
@@ -1481,17 +1481,21 @@ def test_an_observation_s_number_is_a_pattern_polars_fullmatches() -> None:
 
 
 @pytest.mark.parametrize(
-    ("number", "words"),
-    [
-        (re.compile(r"(?=1)[0-9.]+"), r"^the number regex '\(\?=1\)\[0-9\.\]\+' is none polars' engine reads: "),
-        (re.compile(r"[0-9]+", re.ASCII), r"^the number regex '\[0-9\]\+' has the flags re\.ASCII, "),
-        (r"[0-9]+", r"^the Observations' number is '\[0-9\]\+', not a compiled pattern of str$"),
-    ],
-    ids=["look-around", "flag", "text"],
+    ("number", "refused"),
+    [(re.compile(r"(?!0)[0-9.]+"), b"0.5"), (re.compile(r"\d+(?:\.\d+)?", re.ASCII), "\u0661.\u0665".encode())],
+    ids=["a look-ahead", "ASCII digits alone"],
 )
-def test_an_observation_s_number_polars_cannot_read_is_refused_when_built(number: object, words: str) -> None:
-    with pytest.raises(LayoutError, match=words):
-        fr.Observations(statuses=("A",), absent=("",), number=typing.cast("typing.Any", number))
+def test_an_observation_s_number_is_read_as_python_reads_it(number: re.Pattern[str], refused: bytes) -> None:
+    shape = fr.Observations(statuses=("A",), absent=("",), number=number)
+    reader = fr.Reader(_Observation, _SDMX_FORMAT, shape=shape)
+    assert reader.rows(_message(_obs(value=b"1.5"))) == [_Observation("S1", dt.date(2026, 1, 1), 1.5, "A")]
+    with pytest.raises(ReadError, match=r"is not a number: row 1$"):
+        reader.frame(_message(_obs(value=refused)))
+
+
+def test_an_observation_s_number_of_text_is_refused_when_built() -> None:
+    with pytest.raises(LayoutError, match=r"^the Observations' number is '\[0-9\]\+', not a compiled pattern of str$"):
+        fr.Observations(statuses=("A",), absent=("",), number=typing.cast("typing.Any", r"[0-9]+"))
 
 
 def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_built() -> None:
@@ -2906,7 +2910,8 @@ class TestReport:
     def engine(self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
         """Read each report both ways: polars' engine every line at once, Python's line by line."""
         if request.param == "python":
-            monkeypatch.setattr("flatread._reports._polars_lines", lambda *_: None)
+            for module in ("_reports", "_columns"):  # a report's lines, and a keyed report's cells
+                monkeypatch.setattr(f"flatread.{module}._polars_lines", lambda *_: None)
 
     @staticmethod
     def _sales(**report: typing.Any) -> fr.Report:  # noqa: ANN401 (Report's switches)
@@ -3139,19 +3144,20 @@ class TestReport:
         reader = fr.Reader(Row, fr.Text(), table=report, shape=keyed)
         assert reader.rows(b"Name 2020 2021\nabc X1 x2\n") == [Row("abc", 2020, "X1"), Row("abc", 2021, "x2")]
 
-    @pytest.mark.parametrize(
-        ("keyed", "words"),
-        [
-            ({"cell": re.compile(r"(?<=\s)\d+")}, "none polars' engine reads"),
-            ({"cell": re.compile(r"\d+", re.ASCII)}, "ASCII"),
-            ({"key_cell": re.compile(r"(?<=\s)\d+")}, "none polars' engine reads"),
-        ],
-    )
-    def test_a_keyed_pattern_polars_cannot_read_is_refused_when_built(
-        self, keyed: Mapping[str, typing.Any], words: str
-    ) -> None:
-        with pytest.raises(LayoutError, match=words):
-            fr.Keyed(**keyed)
+    def test_a_keyed_report_s_patterns_mean_what_python_s_mean(self) -> None:
+        class Row(msgspec.Struct, frozen=True, gc=False):
+            name: str
+            year: int
+            value: str
+
+        report = fr.Report(
+            line=re.compile(r"(?P<name>[a-z]+)\s+(?P<value>.*)"), framing=[re.compile(r"Name\s+(?P<year>.*)")]
+        )
+        expected = [Row("abc", 2020, "1"), Row("abc", 2021, "2")]
+        looking = fr.Keyed(cell=re.compile(r"(?<=x)\d"), key_cell=re.compile(r"\d{4}(?= |$)"))  # look-arounds
+        assert fr.Reader(Row, fr.Text(), table=report, shape=looking).rows(b"Name 2020 2021\nabc x1 x2\n") == expected
+        spaced = fr.Keyed(cell=re.compile(r"[^\s]+"))  # U+001F is a space to Python's \s, and to none of polars'
+        assert fr.Reader(Row, fr.Text(), table=report, shape=spaced).rows(b"Name 2020 2021\nabc 1\x1f2\n") == expected
 
     def test_a_keyed_report_its_row_does_not_fit_is_refused(self) -> None:
         class Row(msgspec.Struct, frozen=True, gc=False):
