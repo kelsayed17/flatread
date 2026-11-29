@@ -1,19 +1,19 @@
-"""flatread's next reader, a preview: a row struct and a pipeline of stage values, not a class hierarchy.
+"""Read publishers' flat files strictly into typed rows: every cell its value, a word for no value, or an error.
 
-``Reader(Row, Csv(separator="|"), table=Trailer(...), shape=Long(...), cells=[Padded()], source=Zip(...))``: each
-stage is one frozen value with one job, configured by keyword. A read has two outputs, ``reader.frame(body)`` (a
-polars DataFrame of the struct's fields) and ``reader.rows(body)`` (a list of the struct). A field's markers are here
-too, beside the stages that read them (defined in :mod:`flatread.fields`); a read's errors are in
-:mod:`flatread.errors`, and the protocols for a stage of a format's own in :mod:`flatread.extend`.
+A reader is a row struct and the stages that read its file: ``Reader(Row, Csv(separator="|"), table=Trailer(...),
+shape=Long(...), cells=[Padded()], source=Zip(...))``. Each stage is one frozen value with one job, configured by
+keyword. A read has two outputs: ``reader.frame(body)``, a polars DataFrame of the struct's fields, and
+``reader.rows(body)``, a list of the struct. A cell that is not its field's value raises
+:class:`~flatread.errors.ReadError`, naming its row and its column; a reader declared wrong raises
+:class:`~flatread.errors.LayoutError` when it is built.
 
-* field markers: :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`, :class:`Joined`, :class:`Span`,
-  :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`, :class:`Carried`, :class:`Numbered` (a
-  field no cell holds, each row's number), :class:`Spilled` (an unquoted file's text field that may hold its
-  separator), :class:`Annotation` (an SDMX series' field read from its annotation of a type); a text field's pattern
-  is msgspec's own ``Meta(pattern=...)``, which every read checks (7.x's ``Shape`` marker, still read, is not
-  exported);
-* sources: :class:`Zip`, :class:`Transcoded`; and beside the reader, :func:`stream_zip`, one member of a zip too
-  large to hold, its bytes yielded as an async download arrives;
+* field markers (:mod:`flatread.fields`): :class:`Label`, :class:`Format`, :class:`AsWritten`, :class:`Flag`,
+  :class:`Joined`, :class:`Span`, :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`,
+  :class:`Carried`, :class:`Numbered` (a field no cell holds, each row's number), :class:`Spilled` (an unquoted file's
+  text field that may hold its separator), :class:`Annotation` (an SDMX series' field read from its annotation of a
+  type); a text field's pattern is msgspec's own ``Meta(pattern=...)``, which every read checks;
+* sources: :class:`Zip`, :class:`Transcoded`; and beside the reader, :func:`stream_zip`, one member of a zip too large
+  to hold, its bytes yielded as an async download arrives;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a
   :class:`Layout`), :class:`Sdmx` (a row per observation, or per series), :class:`Html`, :class:`HtmlRecords`,
   :class:`Xml`, :class:`XmlRecords`, and :class:`Derived` (a file another reader reads first);
@@ -24,8 +24,13 @@ too, beside the stages that read them (defined in :mod:`flatread.fields`); a rea
 * shapes: :class:`Long`, :class:`Keyed`, :class:`Observations`;
 * cleaners: :class:`Padded`, :class:`Thousands`.
 
-Not yet stable: this module's names may change in any 0.x release.
+A read's errors are in :mod:`flatread.errors`, and what a stage of one's own implements in :mod:`flatread.extend`. The
+markers load with this module and each stage on its first use, so a module that only declares row structs imports no
+polars; a format loads its parser, an extra's, only when a body of it is read.
 """
+
+import importlib
+import typing
 
 from flatread.fields import (
     Annotation,
@@ -43,38 +48,93 @@ from flatread.fields import (
     Span,
     Spilled,
 )
-from flatread._headers import Headers, Named
-from flatread._markup import Xml, XmlRecords
-from flatread._pages import Html, HtmlRecords
-from flatread._reader import Reader
-from flatread._reports import Keyed, Report, Text
-from flatread._stages import (
-    Beside,
-    Csv,
-    Cut,
-    Derived,
-    Fixed,
-    Found,
-    Given,
-    Header,
-    Headerless,
-    Layout,
-    Long,
-    Noted,
-    Observations,
-    Padded,
-    Pdf,
-    Preamble,
-    Sdmx,
-    Sectioned,
-    Sheet,
-    Thousands,
-    Titled,
-    Trailer,
-    Transcoded,
-    Zip,
-    stream_zip,
-)
+
+if typing.TYPE_CHECKING:
+    from flatread._headers import Headers, Named
+    from flatread._markup import Xml, XmlRecords
+    from flatread._pages import Html, HtmlRecords
+    from flatread._reader import Reader
+    from flatread._reports import Keyed, Report, Text
+    from flatread._stages import (
+        Beside,
+        Csv,
+        Cut,
+        Derived,
+        Fixed,
+        Found,
+        Given,
+        Header,
+        Headerless,
+        Layout,
+        Long,
+        Noted,
+        Observations,
+        Padded,
+        Pdf,
+        Preamble,
+        Sdmx,
+        Sectioned,
+        Sheet,
+        Thousands,
+        Titled,
+        Trailer,
+        Transcoded,
+        Zip,
+        stream_zip,
+    )
+
+#: Each stage's module, imported on the stage's first use: what declares row structs alone imports no polars.
+_STAGES: typing.Final = {
+    "flatread._headers": ("Headers", "Named"),
+    "flatread._markup": ("Xml", "XmlRecords"),
+    "flatread._pages": ("Html", "HtmlRecords"),
+    "flatread._reader": ("Reader",),
+    "flatread._reports": ("Keyed", "Report", "Text"),
+    "flatread._stages": (
+        "Beside",
+        "Csv",
+        "Cut",
+        "Derived",
+        "Fixed",
+        "Found",
+        "Given",
+        "Header",
+        "Headerless",
+        "Layout",
+        "Long",
+        "Noted",
+        "Observations",
+        "Padded",
+        "Pdf",
+        "Preamble",
+        "Sdmx",
+        "Sectioned",
+        "Sheet",
+        "Thousands",
+        "Titled",
+        "Trailer",
+        "Transcoded",
+        "Zip",
+        "stream_zip",
+    ),
+}
+_WHERE: typing.Final = {name: module for module, names in _STAGES.items() for name in names}
+
+
+def __getattr__(name: str) -> object:
+    """Return the stage *name*, importing its module on its first use."""
+    if (module := _WHERE.get(name)) is None:
+        msg = f"module 'flatread' has no attribute {name!r}"
+        raise AttributeError(msg)
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value  # its later uses find it without this function
+    return value
+
+
+def __dir__() -> list[str]:
+    """Return the module's names, every stage's among them before its first use."""
+    return sorted({*globals(), *__all__})
+
 
 __all__ = [
     "Annotation",

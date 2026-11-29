@@ -19,8 +19,8 @@ import msgspec
 import polars as pl
 import pytest
 
-from flatread import _sdmx
 import flatread as fr
+from flatread import _sdmx
 from flatread._zip import _zip64_sizes
 from flatread.errors import (
     ControlTotalError,

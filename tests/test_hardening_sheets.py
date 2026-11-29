@@ -22,10 +22,10 @@ import msgspec
 import pytest
 from xlrd import compdoc
 
-from flatread import _excel
 import flatread as fr
-from flatread.errors import ReadError, UnknownLayoutError
+from flatread import _excel
 from flatread import extend as fx
+from flatread.errors import ReadError, UnknownLayoutError
 from tests.support.xlsx import Cell, workbook
 
 if TYPE_CHECKING:

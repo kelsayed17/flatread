@@ -11,7 +11,6 @@ import msgspec
 import polars as pl
 
 from flatread._columns import Column, _panicked
-from flatread.errors import EmptyBodyError, LayoutError, ReadError
 from flatread._engine import Engine
 from flatread._model import (
     Cleaner,
@@ -24,6 +23,7 @@ from flatread._model import (
     _check_settings,
     _check_stage,
 )
+from flatread.errors import EmptyBodyError, LayoutError, ReadError
 
 __all__ = ["Reader", "frame_and_context"]
 
@@ -261,7 +261,7 @@ class Reader[RowT: msgspec.Struct]:
 def frame_and_context(reader: Reader[typing.Any], body: bytes) -> tuple[pl.DataFrame, ReadContext]:
     """Read *body* as ``reader.frame`` does, and return the read's context with the frame: what the read learned.
 
-    For a stage of one's own built on another reader, as :class:`~flatread.next.Derived` is: the context holds what
+    For a stage of one's own built on another reader, as :class:`~flatread.Derived` is: the context holds what
     each stage noted (a trailer's match, the zip member read, the fields a finder stated). A read in parts (``every``)
     reads each part with a context of its own, and returns the last part's. A reader's own outputs are
     :meth:`Reader.frame` and :meth:`Reader.rows`.

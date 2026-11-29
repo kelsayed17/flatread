@@ -40,7 +40,7 @@ class _Metered:
         #: Whether the parse is outside any series: the reader sets it as each series starts and ends.
         self.outside = True
         self._loose = 0
-        #: The line and column of the last byte read that is no whitespace, as :func:`~flatread.markup._end` gives a
+        #: The line and column of the last byte read that is no whitespace, as :func:`~flatread._xml._end` gives a
         #: whole body's, once the stream is spent: where a fault stands if the message was cut.
         self.end: tuple[int, int] | None = None
         self._last = (1, 0)

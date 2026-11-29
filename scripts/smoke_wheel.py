@@ -2,7 +2,7 @@
 
 import msgspec
 
-import flatread.next as fr
+import flatread as fr
 from flatread.errors import ReadError
 
 

@@ -17,6 +17,7 @@ import polars as pl
 import pytest
 
 import flatread as fr
+from flatread import extend as fx
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -28,11 +29,10 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
+from flatread.extend import Column, PdfLine
 from flatread.fields import AsWritten, Carried, Flag, Format, Joined, Label, Link, NonFinite, NumberText, Span
 from flatread.fields import Cell as At
 from flatread.fields import Shape as Shaped
-from flatread import extend as fx
-from flatread.extend import Column, PdfLine
 from tests.support import html, sdmx
 from tests.support.pdf import pdf
 from tests.support.xlsx import Cell, workbook
@@ -4513,26 +4513,26 @@ class TestAWorkbookOfParts:
         expected = [self.Yearly(2026, "b", 2), self.Yearly(2026, "c", None), self.Yearly(2025, "a", 1)]
         assert self._READER.rows(body) == expected
 
-    def test_the_workbook_opens_once_keeping_one_sheet_s_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from flatread import _excel  # noqa: PLC0415 (the workbook's opener, which next's Sheet loads with)
+    def test_the_workbook_opens_once_and_bounds_each_sheet_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from flatread import _excel  # noqa: PLC0415 (the workbook's opener, which Sheet loads with)
 
-        opened, kept = [], []
-        opener, forget = _excel._workbook, _excel._BoundedXlsx.forget
+        opened, bounded = [], []
+        opener, bound = _excel._workbook, _excel._check_xlsx_span
 
         def counted(body: bytes) -> object:
             opened.append(book := opener(body))
             return book
 
-        def forgotten(book: _excel._BoundedXlsx) -> None:
-            kept.append(sorted(book._kept))
-            forget(book)
+        def recorded(body: bytes, parts: list[str]) -> None:
+            bounded.append(list(parts))
+            bound(body, parts)
 
         monkeypatch.setattr(_excel, "_workbook", counted)
-        monkeypatch.setattr(_excel._BoundedXlsx, "forget", forgotten)
+        monkeypatch.setattr(_excel, "_check_xlsx_span", recorded)
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2024, 2025, 2026)})
         assert [row.count for row in self._READER.rows(body)] == [2024, 2025, 2026]
         assert len(opened) == 1
-        assert kept == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
+        assert bounded == [["xl/worksheets/sheet1.xml"], ["xl/worksheets/sheet2.xml"], ["xl/worksheets/sheet3.xml"]]
 
     def test_a_part_handed_another_workbook_reads_that_one(self) -> None:
         body = workbook({f"stats {year}": [["Name", "Count"], ["a", year]] for year in (2025, 2026)})

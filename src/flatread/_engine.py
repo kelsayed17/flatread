@@ -2,12 +2,11 @@
 
 The engine is built once per reader, from its row struct: each field's column (its label, type and markers), the
 fields that must hold a value, the defaults. It holds no read's state: a read hands it the table and the read's
-:class:`ReadContext`, and it returns the frame. A text cell is typed by the rules 7.x's text readers share (the same
-functions: a whole number or a number trimmed, ``true`` or ``false`` or a ``Flag``'s words, a date by its ``Format``,
-exactly), but in a format that writes each cell exactly (a CSV's, as 7.x's ``CsvFile`` reads it) a padded number is
-refused and a text cell of spaces kept. A cell its format stored as a number, a boolean or a moment (a sheet's) is
-taken as that value, and a cell of another kind than its field reads is refused, so a sheet's number never becomes
-text without a word.
+:class:`ReadContext`, and it returns the frame. A text cell is typed strictly: a whole number or a number trimmed,
+``true`` or ``false`` or a ``Flag``'s words, a date exactly by its ``Format``; but in a format that writes each cell
+exactly (a CSV's) a padded number is refused and a text cell of spaces kept. A cell its format stored as a number, a
+boolean or a moment (a sheet's) is taken as that value, and a cell of another kind than its field reads is refused, so
+a sheet's number never becomes text without a word.
 """
 
 import datetime as dt
@@ -44,6 +43,7 @@ from flatread._columns import (
     _temporal,
     _typed,
 )
+from flatread._model import Cleaner, ReadContext, Table, _check_settings
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 from flatread.fields import (
     Annotation,
@@ -62,7 +62,6 @@ from flatread.fields import (
     Span,
     Spilled,
 )
-from flatread._model import Cleaner, ReadContext, Table, _check_settings
 
 __all__ = ["Engine"]
 
@@ -71,7 +70,7 @@ __all__ = ["Engine"]
 _SCALARS: typing.Final[dict[object, str]] = {str: "str", int: "int", float: "float", bool: "bool"}
 #: A bare date field's format: ISO 8601's, exactly.
 _ISO_DATE: typing.Final = Format("%Y-%m-%d")
-#: A number written as text, as a sheet of ``text_numbers`` writes one: an int's, and a float's (7.x's patterns).
+#: A number written as text, as a sheet of ``text_numbers`` writes one: an int's, and a float's strictly.
 _WHOLE_TEXT: typing.Final = r"^-?[0-9]+$"
 _DECIMAL_TEXT: typing.Final = r"^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$"
 
@@ -82,9 +81,9 @@ class Engine[RowT: msgspec.Struct]:
     *null_values* are the file's words for no value; a field marked ``AsWritten()`` keeps its text exactly as the
     file writes it, whitespace included, and a cell its format stored as a number, a boolean or a moment as its
     text. A table of no rows is the reader's to refuse or take.
-    *exact* is whether the format writes each cell exactly as its value (a CSV's, as 7.x's ``CsvFile`` reads it): a
+    *exact* is whether the format writes each cell exactly as its value (a CSV's): a
     number cell padded with whitespace (`` 5``) is refused, not trimmed, and a text cell of spaces is that text, not
-    no value; a :class:`~flatread.next.Padded` cleaner strips them first. In every format a float cell whose digits
+    no value; a :class:`~flatread.Padded` cleaner strips them first. In every format a float cell whose digits
     are not all zero but which reads as ``0.0`` (``1e-400``, an underflow) is refused.
     """
 
@@ -541,7 +540,7 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         raise LayoutError(msg)
     written = _marker(metadata, Format)
     if written is None and scalar is dt.date and joined is None:
-        written = _ISO_DATE  # flatread.next: a bare date is ISO 8601's, exactly
+        written = _ISO_DATE  # a bare date is ISO 8601's, exactly
     if written is None and scalar in _MOMENTS - {dt.date} and not moments and joined is None:
         msg = f"the field {field.name!r} needs the Format its text is written in"
         raise LayoutError(msg)
@@ -715,7 +714,7 @@ def _booleans(text: pl.Series, column: Column, numbers: int | pl.Series) -> pl.S
 
 #: The whole numbers an ``int`` field holds, 64 bits' (a float load reads ``1e20`` as one), as floats: low, high.
 _INT_RANGE: typing.Final = (-(2.0**63), 2.0**63)
-#: The bound below which a sheet's number cell, a double, holds a whole number exactly (``flatread.sheets._EXACT_INT``).
+#: The bound below which a sheet's number cell, a double, holds a whole number exactly (``flatread._excel._EXACT_INT``).
 _EXACT_INT: typing.Final = 2.0**53
 
 

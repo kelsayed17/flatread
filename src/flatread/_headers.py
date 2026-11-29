@@ -1,8 +1,8 @@
 """The header rules: how a header's labels name the struct's columns, when it is not the struct's labels in order.
 
 A table finder finds the header row; a rule (its ``header=``) reads the labels in it. :class:`Headers` takes a file
-published under several headers, each the struct's labels in order with some left out (``HeadersCsv``); :class:`Named`
-one whose header names its columns in any order (``NamedCsv``). Each drops the columns no field reads (*unread*) and
+published under several headers, each the struct's labels in order with some left out; :class:`Named` one
+whose header names its columns in any order. Each drops the columns no field reads (*unread*) and
 checks the ones that never hold a value (*blank*) first, and returns the table under the struct's labels, in order, a
 column the header lacks null, for the engine to type.
 """
@@ -15,8 +15,8 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _second
-from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 from flatread._model import ReadContext, Table
+from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 
 __all__ = ["Headers", "Named"]
 

@@ -24,8 +24,8 @@ from flatread.fields import Flag, Format, Joined, Shape, Span
 
 #: The NUL character, which no line of text holds: the separator polars splits a body's lines on.
 _NUL: Final = chr(0)
-#: The unit separator (U+001F), which no heading holds: what joins a stacked header's cells, top to bottom, and a
-#: GroupedSheet's group and label, and what it calls a spacer column's header.
+#: The unit separator (U+001F), which no heading holds: what joins a stacked header's cells, top to bottom (a group
+#: over its labels), and what a long table calls a spacer column's header.
 _UNIT: Final = chr(0x1F)
 
 
@@ -168,7 +168,7 @@ class Column(typing.NamedTuple):
     shape: Shape | None = None
     #: A ``Literal`` field's values, the only ones its cells hold.
     literal: tuple[object, ...] | None = None
-    #: An :class:`~flatread.fields.Annotation` field's annotation type: ``flatread.next`` reads an SDMX series' text.
+    #: An :class:`~flatread.fields.Annotation` field's annotation type: a read of an SDMX series reads its text.
     annotation: str | None = None
 
 

@@ -26,8 +26,8 @@ from pdfminer.psexceptions import PSException
 from pdfminer.utils import Matrix
 
 from flatread._columns import _NUL
-from flatread.errors import EmptyBodyError, ReadError
 from flatread._model import PdfLine
+from flatread.errors import EmptyBodyError, ReadError
 
 # What pdfminer raises on bytes it cannot open or read. PSException is the base of its own tree (PDFSyntaxError, PSEOF,
 # PDFEncryptionError, …): every failure on 221 damaged copies of a real filing was one. pdfminer is pure Python and

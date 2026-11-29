@@ -11,6 +11,7 @@ import zlib
 
 import pytest
 
+from flatread import Zip, stream_zip
 from flatread.errors import (
     CorruptArchiveError,
     EncodingError,
@@ -19,7 +20,6 @@ from flatread.errors import (
     TruncatedFileError,
     UnknownLayoutError,
 )
-from flatread import Zip, stream_zip
 from tests.support.zips import chunked, damaged, zipped
 
 if typing.TYPE_CHECKING:

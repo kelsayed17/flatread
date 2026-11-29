@@ -1,6 +1,6 @@
 """The two things that go wrong: a body that is not its file, and a reader declared wrong.
 
-* :class:`ReadError` is raised by :meth:`~flatread.core.File.frame` and :meth:`~flatread.core.File.rows` for a body
+* :class:`ReadError` is raised by :meth:`~flatread.Reader.frame` and :meth:`~flatread.Reader.rows` for a body
   that is not the file its reader describes: a cell that is not its column's type, a row of the wrong width, a header
   that is not the struct's labels, a cut or damaged body, and a body on which polars' or fastexcel's Rust code panics
   (pyo3's ``PanicException``, no ``Exception`` of its own). Its message names where: the column by its label, the row,
@@ -9,8 +9,8 @@
   :class:`CorruptArchiveError` and :class:`EncodingError`. A cell that is not its type, or a body past a reader's
   cap, is a plain :class:`ReadError`.
 * :class:`LayoutError` is raised for a reader declared wrong: a field with no ``Label`` where its format needs one, a
-  ``Format`` on a field that is no date or that polars cannot read it by, a ``Shape`` polars cannot compile, spans that
-  overlap, a required switch left unset, a switch naming a field the struct lacks. Most are raised when the reader is
+  ``Format`` on a field that is no date or that polars cannot read it by, spans that overlap, a stage's setting its
+  annotation does not admit, a stage stating a field the struct lacks. Most are raised when the reader is
   built; a few only show once a body is read (an inner reader's columns that are not the struct's).
 
 To tell a download to fetch again from a file the publisher changed: a text body cut short (CSV, XML, a trailer missing)
