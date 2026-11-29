@@ -296,7 +296,7 @@ ZYME  ZYME  L000000029000000000000000029OSTK
 
 ### `Text`
 
-[`text_file.txt`](text_file.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]))` ([`Text`](../../src/flatread/_reports.py)).
+[`text_file.txt`](text_file.txt), an excerpt of a file the Federal Reserve Bank of Philadelphia publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., framing=[...]))` ([`Text`](../../src/flatread/_reports.py)).
 
 Title, note, header, a survey per line, the `*`/`**` marks and their notes (lines 1-9, 141-144, 185-188, 191-196). `Text` makes each line one cell, and [`Report`](#report) reads each line by the regex its whole text matches: a row's named groups are its fields' cells, a later row TAB-laid as well as spaced, and the titles, header and notes are framing it drops. A year's first row alone writes its year, which a field marked `Carried()` takes down.
 
@@ -394,7 +394,7 @@ SEC's filings feed: records nested at `channel/item/edgar:xbrlFiling`, the `edga
 
 ### `XmlRecords`, an SDMX structure message
 
-[`sdmx_structure.txt`](sdmx_structure.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.XmlRecords(root="message:Structure", record="message:CodeLists/structure:CodeList/structure:Code", namespaces=...), source=fr.Zip(re.compile(r"DSR_struct\.xml")))` ([`XmlRecords`](../../src/flatread/_markup.py)).
+[`sdmx_structure.txt`](sdmx_structure.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.XmlRecords(root="message:Structure", record="message:CodeLists/structure:CodeList/structure:Code", namespaces=...), source=fr.Zip("DSR_struct.xml"))` ([`XmlRecords`](../../src/flatread/_markup.py)).
 
 The zip's `DSR_struct.xml`, an SDMX-ML 1.0 structure message, cut to one code list (`CL_OBS_STATUS`, two codes), closing tags kept. Its codes are records: `namespaces` binds SDMX-ML 1.0's `message`, `structure` and `common` prefixes, and a code's fields are its `@value`, its `structure:Description` and its list's `../@id`.
 
@@ -445,11 +445,11 @@ A clean `File / Format / Size` table: header row, one row (page lines 1079-1098)
   </table>
 ```
 
-### `Html(table=...)`
+### `Html(selector=...)`
 
-[`html_file-table.html`](html_file-table.html), an excerpt of a file Farside Investors publishes. Read by `Reader(Row, fr.Html(table="table.etf"))` ([`Html`](../../src/flatread/_pages.py)).
+[`html_file-table.html`](html_file-table.html), an excerpt of a file Farside Investors publishes. Read by `Reader(Row, fr.Html(selector="table.etf"))` ([`Html`](../../src/flatread/_pages.py)).
 
-The page's `table.etf` (three header rows, a day's row) among other tables (`table.tfooter`): `table` is the CSS selector of the one table read, and a page holding another count of them raises. `Html` takes the table's first row for its header, so the ticker and fee rows under it read as rows: a format of one's own lays out such a table, subclassing `Html` and its `rows`.
+The page's `table.etf` (three header rows, a day's row) among other tables (`table.tfooter`): `selector` is the CSS selector of the one table read, and a page holding another count of them raises. `Html` takes the table's first row for its header, so the ticker and fee rows under it read as rows: a format of one's own lays out such a table, subclassing `Html` and its `rows`.
 
 ```
 <table class="etf">
@@ -618,7 +618,7 @@ p1 top 466.0: SP@64.95 Broadcom@103.95 Inc.@147.11 -@164.62 Common@170.15 Stock@
 
 ### `Sdmx(rows="series")`
 
-[`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip(re.compile(r"DSR_data\.xml")))` ([`Sdmx`](../../src/flatread/_stages.py)).
+[`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip("DSR_data.xml"))` ([`Sdmx`](../../src/flatread/_stages.py)).
 
 The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
 
@@ -649,7 +649,7 @@ Its twin: [`Observations`](#observations) reads a row per observation.
 
 ### `Derived`
 
-[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner, monthly))` ([`Derived`](../../src/flatread/_stages.py)).
+[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner=..., shape=monthly))` ([`Derived`](../../src/flatread/_stages.py)).
 
 An inner reader reads it long (a row per series and month heading); the shape, `monthly`, names each heading's month, the one before the one left of it, and returns the row's cells as text for the reader to type. Unlike [`Long`](#long), which reads a wide table long itself, it reshapes a frame another reader made.
 
@@ -1136,9 +1136,9 @@ Request Type: Exhibit,,,,,,,,,,
 
 ### `Report`
 
-[`report_file.txt`](report_file.txt), an excerpt of a file NOAA publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...]), cells=[fr.Padded()], null_values=["-999"])` ([`Report`](../../src/flatread/_reports.py)).
+[`report_file.txt`](report_file.txt), an excerpt of a file NOAA publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., header_lines=[...], framing=[...]), cells=[fr.Padded()], null_values=["-999"])` ([`Report`](../../src/flatread/_reports.py)).
 
-A report laid out for a page: titles stating the period and season start, a legend, a five-line column header, then row lines (first four and the last). `Report` reads each line by the regex its whole text matches: `line`, a row's, its named groups the fields' cells; `header_lines`, the header's five lines in order; `framing`, the titles and legend, dropped. `-999` is the legend's word for no value.
+A report laid out for a page: titles stating the period and season start, a legend, a five-line column header, then row lines (first four and the last), blank lines between them, which `Text(blank_rows="drop")` skips (the default refuses one, naming it). `Report` reads each line by the regex its whole text matches: `line`, a row's, its named groups the fields' cells; `header_lines`, the header's five lines in order; `framing`, the titles and legend, dropped. `-999` is the legend's word for no value.
 
 Its twin: [`Keyed`](#keyed) reads a row's last cells as a run of values, one per key a header line names, and gives a row per key, where this gives a record per row line.
 
@@ -1190,7 +1190,7 @@ CIK|Company Name|Form Type|Date Filed|Filename
 
 ### `Report(last_line=...)`
 
-[`report_file-end.txt`](report_file-end.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., header_lines=[...], framing=[...], last_line=re.compile(r" +\*{5} END OF REPORT \*{5} *")))` ([`Report`](../../src/flatread/_reports.py)).
+[`report_file-end.txt`](report_file-end.txt), an excerpt of a file the OCC publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., header_lines=[...], framing=[...], last_line=re.compile(r" +\*{5} END OF REPORT \*{5} *")))` ([`Report`](../../src/flatread/_reports.py)).
 
 The report's last line that is not blank is `***** END OF REPORT *****`, after class and grand totals; its head kept too (lines 1-14, 26553-26563). A report whose last such line is another was cut short: `TruncatedFileError`. Each class's name (` American Airlines Group, Inc.`) is a framing line whose group states the `name` field for the rows below it.
 
@@ -1224,7 +1224,7 @@ The report's last line that is not blank is `***** END OF REPORT *****`, after c
 
 ### `Report`, at fixed places
 
-[`fixed_width_file.txt`](fixed_width_file.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=re.compile(r"(?P<name>.{27}) +(?P<rank>\d+) +..."), framing=[...]), cells=[fr.Padded(), fr.Thousands()])` ([`Report`](../../src/flatread/_reports.py)).
+[`fixed_width_file.txt`](fixed_width_file.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=re.compile(r"(?P<name>.{27}) +(?P<rank>\d+) +..."), framing=[...]), cells=[fr.Padded(), fr.Thousands()])` ([`Report`](../../src/flatread/_reports.py)).
 
 The large bank list: titles, a three-line header over a rule of dashes per column, banks at fixed places, each holding company's name wrapping onto the line below, the closing rule and summary (lines 1-14, 10256-10264). [`Fixed`](#fixed) reads a clean table, a laid-out line per row; here the wrapped names and blank lines stand among the rows, so a `Report` reads each bank's line by its places and drops the rest as framing, the wrapped names too. The `As of` title states the date on every row.
 
@@ -1425,7 +1425,7 @@ The record's `Explanation` column stands after the region keys: with `scattered=
 
 ### `Long(key_count=...)`
 
-[`long_file-keycount.txt`](long_file-keycount.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), source=fr.Zip(re.compile(r"gov_bonds_data_table\.csv")), shape=fr.Long(keys=re.compile(r"(?P<measure>\w+?)_(?P<year>\d{4})"), key_count=2))` ([`Long`](../../src/flatread/_stages.py)).
+[`long_file-keycount.txt`](long_file-keycount.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), source=fr.Zip("gov_bonds_data_table.csv"), shape=fr.Long(keys=re.compile(r"(?P<measure>\w+?)_(?P<year>\d{4})"), key_count=2))` ([`Long`](../../src/flatread/_stages.py)).
 
 One header cell names two keys, measure and year (`market_value_residence_2003`): the `key_count` fields before the value each take the text of the group named for it. The excerpt elides the years between as `...`, which the file does not write.
 
@@ -1452,7 +1452,7 @@ cntry_code,cntry_name,market_value_residence_2003,market_value_nationality_2003,
 
 ### `Keyed`
 
-[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key_field="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
+[`keyed_report.txt`](keyed_report.txt), an excerpt of a file the U.S. Treasury publishes. Read by `Reader(Row, fr.Text(blank_rows="drop"), table=fr.Report(line=..., framing=[...]), shape=fr.Keyed(key="month"))` ([`Keyed`](../../src/flatread/_reports.py)).
 
 TIC table 5: titles, a `Country` header naming 13 months (the keys), each row a country then a run of 13 TAB-separated values, read a row per month; notes below. The header line is framing whose group, named for the key field, states the keys, and a row's group named for the value field holds its run of values.
 
@@ -1477,9 +1477,9 @@ The data in this table are collected primarily from U.S.-based custodians and br
 
 ### `Observations`
 
-[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip(re.compile(r"G20_data\.xml")), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"], date_format="%Y-%m-%d"))` ([`Observations`](../../src/flatread/_stages.py)).
+[`sdmx_observations.txt`](sdmx_observations.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="TERMS", ...), source=fr.Zip("G20_data.xml"), shape=fr.Observations(statuses=["A", "ND"], absent=["-9999"]))` ([`Observations`](../../src/flatread/_stages.py)).
 
-The zip's `G20_data.xml` cut to one TERMS series: five `frb:Obs`, three `ND` with the `-9999` sentinel, closing tags kept. `Sdmx` reads a row per observation, its series' key first, and `Observations` checks each: a number under the normal status `A`, one of `absent` under another, read as no value, and a period written `date_format` exactly.
+The zip's `G20_data.xml` cut to one TERMS series: five `frb:Obs`, three `ND` with the `-9999` sentinel, closing tags kept. `Sdmx` reads a row per observation, its series' key first, and `Observations` checks each: a number under the normal status `A`, one of `absent` under another, read as no value. The period is its field's to read, a date by its `Format` (`%q` writes a quarter's number).
 
 Its twin: [`Sdmx(rows="series")`](#sdmxrowsseries) reads a row per series.
 
@@ -1575,7 +1575,7 @@ File_No,CIK,Registrant_Name,Address_1,Address_2,City,State,Zip_Code,Filing Date,
 
 [`zipped_file.txt`](zipped_file.txt), an excerpt of a file the Clerk of the U.S. House publishes. Read by `Reader(Row, fr.Xml(root="GiftTravel", record="Travel"), source=fr.Zip(re.compile(r"[^/]*\.xml")))` ([`Zip`](../../src/flatread/_stages.py)).
 
-A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`.
+A zip of `2018Travel.txt` and `2018Travel.xml`; only the member whose whole name fullmatches `[^/]*\.xml` is read, as it inflates (its first record shown). A zip of no such member, or of several, raises `UnknownLayoutError`. A `str` names a member by its whole name exactly (`fr.Zip("2018Travel.xml")`), as `Sheet(sheet=...)` names a sheet.
 
 Its twins: [`Zip(every=True)`](#zipeverytrue) reads every member the pattern matches, in name order, as one table; [`Zip(bare=True)`](#zipbaretrue) reads a body with no matching member whole.
 
@@ -1820,6 +1820,5 @@ Only the synthetic bodies in the tests reach these, so they have no excerpt:
 - `Spilled` (SEC files): the 2004 Q3 to 2005 Q1 files whose descriptions hold a bar are not recorded.
 - `Header(strip=True)` (EIA files): no recorded header cell is padded.
 - `AsWritten()` on a text file's field (SEC files): every recorded index, log and roster reads the same without it.
-- `Report(blank_lines="read")` (SEC files): no recorded index has a blank line below its rule.
+- `Text(blank_rows="keep")` under `Report` (SEC files): no recorded index has a blank line below its rule.
 - `Text(splitlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
-- `Long(needs_rows=True)` (EIA files): it refuses a cut file, which no recording is.

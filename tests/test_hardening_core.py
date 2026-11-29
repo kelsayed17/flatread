@@ -114,13 +114,13 @@ _SDMX = fr.Sdmx(
     data_set_element="x:DataSet",
     observation="x:Obs",
     annotations="x:Annotations",
-    prefixes={"x": "urn:x"},
+    namespaces={"x": "urn:x"},
 )
 
 
 def _observations(source: fx.Source | None = None) -> fr.Reader[_Obs]:
     """Return a reader of the D data set's observations: the bare body's, or the message *source* opens."""
-    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
+    shape = fr.Observations(statuses=("A", "M"), absent=("",))
     return fr.Reader(_Obs, _SDMX, shape=shape, source=source)
 
 
@@ -188,7 +188,7 @@ def test_a_reader_declared_wrong_raises_as_one_from_a_zip_s_member_and_its_parts
     """A LayoutError raised reading a part passes the handlers that name a member: it is no fault of the body."""
     body = _zip(("x.xlsx", workbook({"S": [["name", "year", "count"], ["a", "2026", 1]]})))
     for source in (fr.Zip(re.compile(r"x\.xlsx")), fr.Zip(re.compile(r"x\.xlsx"), every=True)):
-        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key_field="year"), source=source)
+        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key="year"), source=source)
         with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
             reader.rows(body)
 
@@ -1198,7 +1198,7 @@ _KEYED = fr.Reader(
     _KeyedCount,
     fr.Text(splitlines=True),
     table=fr.Report(line=re.compile(r"(?P<name>[a-z]+) +(?P<count>.*)"), framing=[re.compile(r"YEARS *(?P<year>.*)")]),
-    shape=fr.Keyed(key_field="year"),
+    shape=fr.Keyed(key="year"),
 )
 
 
@@ -1250,7 +1250,7 @@ def _exactly(message: str) -> str:
             "the Long's beside is 'day', not a collection of str",
         ),
         (
-            lambda: fr.Reader(_Obs, _SDMX, shape=fr.Observations(statuses="AM", absent=("",), date_format="%Y-%m")),
+            lambda: fr.Reader(_Obs, _SDMX, shape=fr.Observations(statuses="AM", absent=("",))),
             "the Observations' statuses is 'AM', not a collection of str",
         ),
         (
@@ -1381,7 +1381,7 @@ class _Text(msgspec.Struct, frozen=True, gc=False):
         (_Text, fr.HtmlRecords(record="p")),
         (_Text, fr.Sheet()),
         (_Text, fr.Pdf(_NoRecords())),
-        (_Text, fr.Derived(fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), lambda frame, _: frame)),
+        (_Text, fr.Derived(inner=fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), shape=lambda frame, _: frame)),
     ],
     ids=["Xml", "XmlRecords", "Sdmx", "Html", "HtmlRecords", "Sheet", "Pdf", "Derived"],
 )
@@ -1398,7 +1398,7 @@ def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
 
 
 def test_a_derived_format_over_a_reader_of_text_takes_a_transcoded_source() -> None:
-    derived = fr.Derived(fr.Reader(_Text, fr.Csv()), lambda frame, _: frame.rename({"name": "Name"}))
+    derived = fr.Derived(inner=fr.Reader(_Text, fr.Csv()), shape=lambda frame, _: frame.rename({"name": "Name"}))
     reader = fr.Reader(_Text, derived, source=fr.Transcoded(["cp1252"]))
     assert reader.rows("Name\nCaf\u00e9\n".encode("cp1252")) == [_Text("Caf\u00e9")]
 
@@ -1444,11 +1444,11 @@ _REPORTED = fr.Report(line=re.compile(r"(?P<name>\S+) (?P<value>.*)"), framing=[
             "the key fields ['day', 'key'] are named by no group of '[A-Z]', and no heading repeats",
         ),
         (
-            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key_field="nope")),
+            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key="nope")),
             "the key field 'nope' is no field of the row read from its cells",
         ),
         (
-            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key_field="value")),
+            lambda: fr.Reader(_Reported, fr.Text(), table=_REPORTED, shape=fr.Keyed(key="value")),
             "a keyed report's row has a key field and a value field after it",
         ),
         (
@@ -1573,7 +1573,7 @@ def test_as_written_reads_a_number_field_s_cells_as_written_too() -> None:
         (fr.Titled, [re.compile("Daily")]),
         (lambda given: fr.Report(line=re.compile("x"), header_lines=given, framing=given), [re.compile("y")]),
         (lambda given: fr.Long(keys=re.compile("[A-Z]"), beside=given), ["day"]),
-        (lambda given: fr.Observations(statuses=given, absent=given, date_format="%Y"), ["A"]),
+        (lambda given: fr.Observations(statuses=given, absent=given), ["A"]),
         (fr.Transcoded, ["cp1252"]),
         (lambda given: fr.Headerless(fields=given), ["name"]),
         (lambda given: fr.Beside(at=given), [0]),
@@ -1602,9 +1602,9 @@ def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
         (fr.Given, "values"),
         (lambda given: fr.Xml(root="x:r", record="e", namespaces=given), "namespaces"),
         (lambda given: fr.XmlRecords(root="x:r", record="e", namespaces=given), "namespaces"),
-        (lambda given: dataclasses.replace(_SDMX, prefixes=given), "prefixes"),
+        (lambda given: dataclasses.replace(_SDMX, namespaces=given), "namespaces"),
     ],
-    ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's prefixes"],
+    ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's namespaces"],
 )
 def test_a_stage_holds_a_read_only_copy_of_a_mapping_it_is_built_with(
     build: Callable[[dict[str, str]], object], setting: str

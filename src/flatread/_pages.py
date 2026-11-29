@@ -4,8 +4,8 @@ Both formats know their fields, as an HTML cell is read its field's way: as its 
 :class:`~flatread.fields.Link` field, and as one text run for a field that is no text (a number, a date or time, a
 boolean), so that markup splitting a cell (``5.3<sup>1</sup>``, ``1<br>25``) raises rather than reading ``5.31``.
 Several fields may read one cell, each its own way (a link's text and its ``href``). A format reads a page its own way
-by subclassing: :meth:`Html.tables`, :meth:`Html.rows` and either format's ``value``. The page is parsed as
-:mod:`flatread._html` parses it, with its helpers (``parse_html``, ``table_header``, ``table_cells``, ``cell_text``).
+by subclassing: :meth:`Html.tables`, :meth:`Html.rows` and either format's ``value``, with the helpers that
+:mod:`flatread.extend` exports (``table_header``, ``table_cells``, ``cell_text``), as :meth:`Html.rows` reads a table.
 """
 
 import dataclasses
@@ -99,7 +99,7 @@ def _read_cell(  # noqa: PLR0913 (the cell, and where it stands)
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Html:
-    """A page's one table, the one *table* (a CSS selector) finds: its first row the header, a row a record.
+    """A page's one table, the one the CSS *selector* finds: its first row the header, a row a record.
 
     The grid is the table's header over its rows, each cell read by the field its header cell names (by its label or
     one of its alternatives): a label the header writes as often as fields read it is theirs by place, and one it
@@ -112,13 +112,15 @@ class Html:
     A format reads a page its own way by subclassing: :meth:`tables` picks the page's tables, :meth:`rows` lays out a
     table of another shape (a title row above its header, a spanning cell carried down), and :meth:`value` reads a
     field's cell (a suffix dropped); a ``ValueError`` it raises is a ``ReadError`` naming the cell and its row.
+    :mod:`flatread.extend` exports the helpers :meth:`rows` lays a table out by: ``table_header``, ``table_cells`` and
+    ``cell_text``.
     """
 
     #: A page is read in the charset it declares: its reader takes no ``Transcoded`` source.
     decodes: typing.ClassVar[bool] = True
     #: A ``Link`` field's cell is its link's ``href``, which only a page's format reads.
     links: typing.ClassVar[bool] = True
-    table: str = "table"
+    selector: str = "table"
     unread_cells: typing.Literal["text", "value"] = "text"
 
     def __post_init__(self) -> None:
@@ -127,8 +129,8 @@ class Html:
             raise LayoutError(msg)
 
     def tables(self, doc: Element) -> list[Element]:
-        """Return the page's tables for this file: every one *table* finds."""
-        return list(doc.css(self.table))
+        """Return the page's tables for this file: every one *selector* finds."""
+        return list(doc.css(self.selector))
 
     def rows(self, table: Element) -> HtmlRows:
         """Return *table* as its header's cells and its rows' cells: its first row the header, the rest its rows."""
@@ -233,7 +235,7 @@ class HtmlRecords:
     decodes: typing.ClassVar[bool] = True
     #: A ``Link`` field's element is its link's ``href``, which only a page's format reads.
     links: typing.ClassVar[bool] = True
-    record: str
+    record: str = dataclasses.field(kw_only=False)
     heading: str | None = None
     heading_pattern: re.Pattern[str] | None = None
 

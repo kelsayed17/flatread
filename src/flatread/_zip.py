@@ -67,6 +67,20 @@ def _files(archive: zipfile.ZipFile) -> list[str]:
     return [info.filename for info in archive.infolist() if not info.is_dir()]
 
 
+#: The member a reader names: its whole name (a ``str``), or a compiled pattern its whole name fullmatches.
+type _Member = str | re.Pattern[str]
+
+
+def _is(member: _Member, name: str) -> bool:
+    """Return whether the zip's member *name* is the one *member* names: that name, or one its pattern fullmatches."""
+    return name == member if isinstance(member, str) else member.fullmatch(name) is not None
+
+
+def _shown(member: _Member) -> str:
+    """Return how an error names the members *member* names: by the name, quoted, or as matching the pattern."""
+    return f"named {member!r}" if isinstance(member, str) else f"matching {member.pattern}"
+
+
 def _folder(name: str) -> bool:
     """Return whether a zip's entry *name* is a folder's, as :mod:`zipfile` tells one (:func:`_files`)."""
     return zipfile.ZipInfo(name).is_dir()
@@ -323,10 +337,10 @@ class _Forward:
 class _Streamed:
     """One member of a zip read forward as it arrives, as :func:`flatread.stream_zip` reads it.
 
-    *member* is the pattern its whole name fullmatches; *alone* and *nested* are ``stream_zip``'s.
+    *member* is its whole name, or the pattern its whole name fullmatches; *alone* and *nested* are ``stream_zip``'s.
     """
 
-    member: re.Pattern[str]
+    member: _Member
     alone: bool
     nested: bool
 
@@ -339,7 +353,7 @@ class _Streamed:
         async for text in self._records(archive, found, inside=False):
             yield text
         if not found:
-            msg = f"the zip holds no member matching {self.member.pattern}"
+            msg = f"the zip holds no member {_shown(self.member)}"
             raise UnknownLayoutError(msg)
 
     async def _records(self, archive: _Forward, found: list[str], *, inside: bool) -> AsyncIterator[bytes]:
@@ -367,7 +381,7 @@ class _Streamed:
                 if self.nested and await _stores_a_zip(archive, header):
                     async for text in self._stored_zip(archive, header, found, inside=inside):
                         yield text
-                elif self.member.fullmatch(name) and not _folder(name):
+                elif _is(self.member, name) and not _folder(name):
                     async for text in _member(archive, header):
                         yield text
                     found.append(name)

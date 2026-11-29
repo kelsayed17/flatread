@@ -6,14 +6,16 @@ Exchanges, regulators and statistics agencies publish data as CSV and pipe files
 print reports, XML, HTML pages, PDFs and SDMX messages, often inside a zip or in a legacy encoding. Their files carry
 preambles and trailers, titled tables, carried-down cells, thousands separators, tokens like `.` or `ND` for a missing
 value, and headers that change without notice. flatread reads each one strictly: every cell is its value, one of its
-column's missing-value tokens, or an error naming where it is. Nothing is silently `None`, no short row is padded, no
-digit is rounded.
+column's missing-value tokens, or an error naming where it is. Nothing is silently `None`. No short row is padded, but
+in an irregular grid that `Cut` reads, where a short row's missing cells are no value. No digit is rounded but a float
+field's, which holds the float nearest its cell's number (no field is a `Decimal`).
 
 ## A reader
 
 A reader is a [msgspec](https://jcristharif.com/msgspec/) row struct, whose fields say where each value comes from,
 and the stages that read its file: a format, then a stage for each quirk the file has. Each stage is a frozen value,
-configured by keyword:
+configured by keyword; a stage with one required setting may take it first, unnamed (`Trailer(pattern)`,
+`Zip(member)`):
 
 ```python
 import datetime as dt
@@ -173,9 +175,11 @@ A stage the built-in ones lack is a class implementing one protocol of `flatread
 a stream), `Parser` (a format: reads it into a grid of `Lines` or `Cells`), `TableFinder` (finds its `Table`),
 `HeaderRule` (names its columns), `Shaper` (reshapes it), `Cleaner` (cleans a column's text) or `Records` (a PDF's
 records out of its lines, each a `PdfLine`). Each but a cleaner is handed the read's `ReadContext`, where it notes what
-the stages after it need; a header rule, a shaper and a cleaner are handed the struct's fields as `Column` values. A
-stage built on another reader reads it through `frame_and_context(reader, body)`, the frame beside the read's context.
-A cleaner is the smallest:
+the stages after it need; a header rule, a shaper and a cleaner are handed the struct's fields as `Column` values.
+Each protocol's docstring names the members beside its methods that the reader reads off a stage of it (a finder's
+`header` rule, a format's `exact`). A stage built on another reader reads it through `frame_and_context(reader, body)`,
+the frame beside the read's context, and an `Html` subclass lays a table out by `table_header`, `table_cells` and
+`cell_text`, which load the HTML parser on their first use. A cleaner is the smallest:
 
 ```python
 import polars as pl

@@ -11,7 +11,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 `pages`, `pdf`, `reports`, `sdmx`, `sheets`). What a reader declared for 0.5.0 must change:
 
 - **On `flatread.next`:** import `flatread` where it imported `flatread.next` (`import flatread as fr`), and
-  `flatread.extend` for `flatread.next.extend`. Nothing else changes.
+  `flatread.extend` for `flatread.next.extend`, and spell each setting as *One way to say each thing*, below, does.
 - **On a 7.x reader:** build its `Reader` from the stage, option or marker each 7.x reader and switch became, in the
   table below. Each section of `docs/examples/README.md` shows one on a file that needs it. The paragraphs after the
   table say where a read differs from 7.x's; they name the API by its 0.5.0 name, `flatread.next`.
@@ -31,22 +31,30 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `Thousands`, `ThousandsCsv`; `PaddedCsv`, `PaddedSheet` | `cells=[Thousands()]`; `cells=[Padded()]` |
 | `FoundTable` (`FoundCsv`), its `_open`, `_numbered_rows`, `_section_prefix` | `Found(key=...)`, `open=True`, `numbered_rows=True`, `section=` |
 | `SheetFile`, its `_blank_rows`, `_strip`, `_above` | `Sheet()`, `Sheet(blank_rows=...)`, `Header(strip=True)`, `Cut(above=n)` |
-| `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` or a pattern, `Sheet(sheet=re.compile(...), every=True)` |
+| `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` with `table=Found(key=...)` (`AsWritten` for a cell as its text), `Sheet(sheet=re.compile(...), every=True)` |
 | `BiffSheet`, `TextNumbersSheet` | `Sheet()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
-| `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(above=n)` |
+| `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(header_row=n, above=1)` with `shape=Long(keys=..., key_count=2, spacers=True)` |
+| `TypedHeaderSheet` | `Sheet()`, which reads every header cell as its text (a date cell as `2026-10-29 00:00:00`) |
+| `sheet_grid` | gone: `Sheet()` under `Cut()` reads the grid it returned, and a finder of one's own is handed it (`Cells`, in `flatread.extend`) |
 | `NotedSheet`, `DatedSheet`, `BesideSheet` | `Noted()`, `Noted(ends="undated")`, `Beside(at=...)` |
-| `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
-| `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option, `Long(repeats=True)` |
+| `GridFile`, `BlankEnded`, `TitledGrid`, `BesideGrid`, `FilledHeader` | `Cut()` under the format (a `Parser` of one's own for a grid of its own), `Cut(ends="blank")`, `Cut(title=...)`, `Cut(band=...)`, `Cut(filled=...)` |
+| `LongFile`, its switches, `File._repeats` | `shape=Long(keys=...)`, each switch an option but `_header_needs_rows`, the reader's `empty`, `Long(repeats=True)` |
 | `FixedWidthFile` | `Fixed()` and `Span` fields; a file laid out for print, `Text()` under `Report(...)` |
-| `TextFile`, `ReportFile`, `KeyedReport` | `Text()`, `Text()` under `Report(...)`, `shape=Keyed(...)` |
-| `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(table=...)`; `HtmlRecords(record=...)` |
+| `TextFile`, `ReportFile`, its `_blank_lines`, `KeyedReport` | `Text()`, `Text(blank_rows="drop")` under `Report(...)`, `Text(blank_rows="keep")` for `"read"`, `shape=Keyed(...)` |
+| `HtmlFile`, its `_table_selector`; `HtmlRecords` | `Html()`, `Html(selector=...)`; `HtmlRecords(record=...)` |
+| `pages.cell_text`, `pages.table_header`, `pages.table_cells` | `flatread.extend`'s `cell_text`, `table_header` and `table_cells`, the helpers an `Html` subclass lays a table out by |
+| `pages.anchor`, `pages.href` | the `Link` marker: a field read as the `href` of its cell's one link |
+| `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
+| `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
+| `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
 | `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
+| `zip_names`, `zipped_member` | gone: `zipfile` lists a zip's members, `source=Zip(name)` reads the one a `str` names, and `stream_zip(chunks, member=...)` yields a member's bytes, for one that is no table |
 | `StreamedZip`, `Transcoded` | `stream_zip(chunks, member=...)`, `source=Transcoded(encodings)` |
-| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner, shape)` |
+| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner=, shape=)` |
 | the `Shape` marker | msgspec's `Meta(pattern=...)`, which searches where `Shape` fullmatched |
 | the `_label` and `_format` hooks, `CsvFile._check`, `ZippedFiles._part`, `SheetFile._value` | dropped: a field states its label and a type alias its format; a check reads `frame()` or `rows()`; a `Cleaner` of one's own reads what `_value` did |
 
@@ -76,10 +84,10 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   `multiple_of`, `min_length`, `max_length` and `pattern`, a pattern in polars' (Rust) regex dialect, not Python's. A
   key that documents a field (`title`, `description`, `examples`, `extra_json_schema`, `extra`) is taken.
 - A stage its struct or its format cannot read, which was refused at the first read: `Long(beside=...)` naming no
-  record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key_field=...)` naming no field or the
+  record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key=...)` naming no field or the
   last, `Found(key=...)` or `Found(section_field=...)` naming no field, `Headerless(fields=...)` naming one, a `Report`
   group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
-  of one's own checks so by defining `check_layout(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
+  of one's own checks so by defining `check(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
   their own finder.
 - A declaration that never reads: `HtmlRecords(heading=...)` without `heading_pattern`, or the reverse (its
   `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
@@ -88,7 +96,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 
 A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
-values, `Xml`'s and `XmlRecords`' namespaces, `Sdmx`'s prefixes), shown as `mappingproxy({...})`. A stage whose
+values, `Xml`'s, `XmlRecords`' and `Sdmx`'s namespaces), shown as `mappingproxy({...})`. A stage whose
 settings are hashable is hashable, where `Headers(lacking=[...])`, `Titled([...])` and the like were not.
 
 **Reads that went wrong silently, and errors that named the wrong place, read right.** A review of 1.0 found each
@@ -128,6 +136,69 @@ of these; a body read before to the right rows reads to the same rows:
   sets `ReadError.row`, and `label` where it names one: the CSV tokenizer's (the row by its first line), `Html`'s and
   `HtmlRecords`' text runs, `HtmlRecords`' elements and headings, an HTML table's ragged row, and `Xml`'s and
   `XmlRecords`' records.
+
+**One way to say each thing.** A second review of 1.0 found one idea spelled several ways, and rules some stages
+kept and their peers did not. Each is one now; a reader that spelled it another way changes so:
+
+- **A stage's settings are keyword-only**, but for the one required setting of a stage that has one, which may come
+  first, unnamed: `Trailer(pattern)`, `Titled(titles)`, `Sectioned(pattern)`, `Report(line)`, `Found(key)`,
+  `Long(keys)`, `Given(values)`, `Zip(member)`, `Transcoded(encodings)`, `Pdf(records)`, `Layout(row_gap)` and
+  `HtmlRecords(record)`. `Header(3)` is `Header(header_row=3)`, `Noted(3, "undated")` is `Noted(header_row=3,
+  ends="undated")`, `Headers([...])` is `Headers(lacking=[...])`, `Zip(member, True)` is `Zip(member, bare=True)`
+  and `Derived(inner, shape)` is `Derived(inner=..., shape=...)`, where fifteen stages took every setting by place
+  and their peers none.
+- **`Html(table=...)` is `Html(selector=...)`**: `table` is a table finder everywhere else.
+- **`Sdmx(prefixes=...)` is `Sdmx(namespaces=...)`**, as `Xml`'s and `XmlRecords`' are, and `Sdmx(data_set_id=...)`
+  is `Sdmx(id_attribute=...)`, the data set element's attribute that holds its id. `Sdmx`'s docstring says what it
+  and `series` are.
+- **`Keyed(key_field=...)` is `Keyed(key=...)`**, as `Found(key=...)` names its field.
+- **`Long(key=...)`'s default is `operator.itemgetter(0)`**, the match's whole text, as before: a `Long`'s `repr()`
+  and `help(fr.Long)` show it, where they showed a lambda's address.
+- **A table finder's build-time check is `check(columns, format)`**, where it was `check_layout(columns, format)`,
+  as a format's, a shape's and a header rule's is `check`: every `check` a stage defines runs when the reader is
+  built. `Report`'s check of a read's lines is `check_lines(read)`, where it was `check(read)`: a report of one's own
+  overrides `check_lines`.
+- **`Observations(number=...)` takes a compiled pattern**, `re.compile(r"-?[0-9]+(?:\.[0-9]+)?")` by default, as
+  every other regex setting does, where it took a `str`. It is fullmatched as before, and one polars' regex engine
+  does not read (a look-around) raises `LayoutError` when built, where a read let polars' own error escape.
+- **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`
+  takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where a `str` raised
+  `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by a pattern.
+- **`Found` vouches for no table of no rows**: a header alone raises `EmptyBodyError`, as under every other finder
+  that reads a header, unless the reader takes a table of none (`Reader(empty=True)`), where `Found` alone took it.
+- **`Long(needs_rows=...)` is gone**: the reader's `empty` judges the table its finder found, before a shape reshapes
+  it, summed over a read's parts (`Zip(every=True)`, `Sheet(every=True)`), so `EmptyBodyError`'s "a header and no
+  rows" is true wherever it is raised. A header and no rows under `Long` is refused unless the reader takes a table
+  of none, as `needs_rows=True` refused it; a wide table of rows whose every value `Long(empty_cells="drop")` drops is
+  an answer of no rows, where a reader that takes none refused it as a header and no rows.
+- **`Observations(date_format=...)` is gone**: the period field's own type and `Format` read the period, as any
+  field's do, `%q` included, where `date_format` restated the field's `Format` and read no quarter. A period its
+  field refuses raises the engine's error, naming its cell and row; a status, a number or a no-value marker
+  `Observations` refuses still names the observation.
+- **`Preamble`, `Trailer`, `Noted`, `Titled`, `Cut` and `Found` take `strip`**, as `Header` does: each header cell is
+  read stripped of its whitespace, where only `Header` took it (`Preamble(strip=True)` was a `TypeError`).
+  `Preamble` matches its label against the stripped first cell, and `Found` strips a cell before `heading` folds it.
+- **The extension surface is declared.** Each protocol's docstring names the members beside its methods that the
+  reader reads off a stage: a `TableFinder`'s `header`, `by_name`, `spills` and `check`; a `Parser`'s `exact`,
+  `moments`, `text_numbers`, `decodes`, `links` and `check`, and `every`, `stated` and `each`, as a `Source`'s; a
+  `HeaderRule`'s `by_name` and `heading`; a `Shaper`'s `check`. A finder of one's own over `Header(header=Named())`
+  that declares its `header` reads a `Label`'s alternatives, as the docstring says. `flatread.extend` exports
+  `table_header`, `table_cells` and `cell_text`, the helpers an `Html` subclass lays a table out by, each loading the
+  HTML parser on its first use, and `Root`, the root an `XmlRecords`' namespaces callable is handed, where each was
+  private to `flatread._html` or `flatread._markup`.
+- **`Text` and `Fixed` take `blank_rows`**, as `Csv` and `Sheet` do, carried on the grid and held by every finder that
+  reads a table's rows to its end: `"refuse"` (the default) raises `ReadError` naming its line, `"drop"` reads no row,
+  and `"keep"` a row of no values. A fixed-width blank line refused raises that `ReadError`, a CSV's, where it raised
+  `RaggedRowError`.
+- **`Report(blank_lines=...)` is gone**: a report reads its blank lines by its format's `blank_rows`.
+  `Text(blank_rows="keep")` hands one to the patterns, as `blank_lines="read"` did, `"drop"` skips it, as the old
+  default did, and `"refuse"`, now the default, raises naming its line: a report laid out with blank lines reads under
+  `Text(blank_rows="drop")`.
+- **`Cut`, `Found` and `Noted` refuse a format whose `blank_rows` is not `"refuse"`** when the reader is built, as
+  `Csv(quote=None, misquoted=True)` is refused: each decides its table's blank rows itself (`Cut` and `Found` drop
+  them, a `Noted` table ends at one), so the format's rule would never be read. `Sheet`'s docstring listed `Noted`
+  among the finders that hold it. A format of one's own states its rule as `blank_rows`, which `Parser`'s docstring
+  names.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
@@ -225,9 +296,10 @@ error cell is its code as text, `#N/A`), its text as fastexcel would write it, u
 
 `flatread.next`'s `Sheet` says what an empty row inside its table is with `blank_rows`, as 7.x's `_blank_rows` does:
 `"refuse"` (the default, as before) raises; `"drop"` reads it as no row; `"keep"`, a row of no values. It holds under
-every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Noted`, `Headerless`,
-and `Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name
-the sheet's own row. `Cut` and `Found` drop their empty rows, as before. A sheet's `Headerless` table now refuses an
+every finder that reads a table's rows to its end (`Header`, `Preamble`, `Titled`, `Trailer`, `Headerless`, and
+`Beside` or `Given` over one), and each row keeps the sheet's number, so an error and `Numbered(of="file")` name the
+sheet's own row. `Cut` and `Found` drop their empty rows, as before, and a `Noted` table ends at one, so each refuses a
+rule other than `"refuse"` when the reader is built. A sheet's `Headerless` table now refuses an
 empty row too, as 7.x's does, where it read a row of no values: `Sheet(blank_rows="keep")` reads it so. The grid
 carries the rule (`Cells.blank_rows`, in `flatread.next.extend`).
 
@@ -322,7 +394,7 @@ table of fewer plain columns than the machine has threads has them typed in piec
 so a long table's few tall columns take every core, as a wide table's many do a column a thread. `Long` gathers each long column from the wide table, where it unpivoted
 the table and then put its rows in record order. `Fixed` cuts its lines at their spans in the native core
 (`tests/test_native.py` holds it to the polars expressions it replaces). `Sdmx` counts a series' observations in
-libxml2, and `Observations` checks its four rules in one pass. A long table whose header writes `_row` or `_key`,
+libxml2, and `Observations` checks its rules in one pass. A long table whose header writes `_row` or `_key`,
 the names its own columns took, or a key heading polars reads as a pattern (`*`, `^a$`), reads as any other, where
 polars raised its own error or, read key by key, dropped that key's rows.
 
@@ -373,7 +445,7 @@ of one's own imported from `flatread.core` and `flatread.pdf`. Nothing reads dif
 
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
-- A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;
+- A number cell padded with whitespace (` 5`, `5 `) is refused, naming its cell and row, where it was trimmed;
   a `Padded()` cleaner reads it, as 7.x's `PaddedCsv` did. A text cell of spaces is that text, not no value. Both the
   typed fast path and the grid read this way, where polars' parser took ` 5` as 5: an unquoted body where a cell may
   open with a space or a tab is read as text and its numbers cast, and a quoted body's row check gives way to the grid
@@ -483,9 +555,10 @@ arrives, as 7.x's `StreamedZip` does, its switches `_alone` and `_nested` as `al
 of the member's bytes as they inflate, a MiB at most a step, the member's CRC-32 and size checked once it ends, the rest
 of the zip never fetched. It is a function beside the reader, not a source, as a reader's finders need the whole table:
 a caller joins the bytes for a reader of the member alone, or cuts them into blocks of whole lines and reads each. A
-*member* that is no compiled pattern of `str` raises `LayoutError` at the call, and `Zip`'s when the stage is built: a
-`str` raised `AttributeError`, and a bytes pattern `TypeError`, reading a zip, and a `bare` one read a body that is no
-zip, so such a reader that read only bare bodies is now refused when built.
+*member* is a `str`, the member's whole name, or a compiled pattern of `str`, where a `str` raised `AttributeError`
+reading a zip; any other raises `LayoutError` at the call, and `Zip`'s when the stage is built: a bytes pattern raised
+`TypeError` reading a zip, and a `bare` one read a body that is no zip, so such a reader that read only bare bodies is
+now refused when built.
 
 The forward read that `stream_zip` and 7.x's `StreamedZip` share changed in four ways:
 

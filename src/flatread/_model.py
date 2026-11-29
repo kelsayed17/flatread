@@ -95,9 +95,10 @@ class Lines:
 
     *cells* is a String frame, its columns ``0``, ``1``, ... and a row narrower than the widest padded with nulls;
     *widths* is each row's own number of cells, *raw* each row's text as the file writes it (a CSV's line), and
-    *numbers* each row's number in the file, which an error names it by. A blank line is a row of one empty cell and
-    no raw text; *blank_rows* is what one inside a table is, as :class:`Cells`' says of an empty row
-    (``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of no values.
+    *numbers* each row's number in the file, which an error names it by. A blank line is a row of no raw text (a
+    delimited file's of one empty cell, a fixed-width file's of none); *blank_rows* is what one inside a table is, as
+    :class:`Cells`' says of an empty row (its format's: ``Csv(blank_rows=...)``): ``"refuse"``, raised; ``"drop"``, no
+    row; ``"keep"``, a row of no values.
     *separator* is the character its format split each line's cells at (a CSV's; ``None`` for a grid laid out
     otherwise, a fixed-width file's), which joins a wide line's surplus cells back into a ``Spilled`` field: a finder
     of one's own that builds a grid of its lines keeps its format's, and its *blank_rows*
@@ -241,7 +242,14 @@ class ReadContext:
 
 
 class Source(typing.Protocol):
-    """Opens a body as the stream of the file its format reads: a zip's member, read as it inflates."""
+    """Opens a body as the stream of the file its format reads: a zip's member, read as it inflates.
+
+    A source that reads a body part by part (``Zip(every=True)``: a file a day) also defines ``every``, true;
+    ``stated``, the fields its parts' names state (a pattern's named groups); and ``each(body)``, which yields each
+    part's match (its name the matched string) and a context manager opening its stream, in order. The reader then reads
+    each part as a file of its own, states the match's named groups on its rows, and concatenates the typed parts. The
+    reader reads each of these by ``getattr``: a source that lacks ``every`` opens one stream.
+    """
 
     def open(self, body: bytes, read: ReadContext) -> contextlib.AbstractContextManager[Stream]:
         """Return the file in *body*, open as a stream, noting on *read* what it opened; or raise ``ReadError``."""
@@ -249,7 +257,26 @@ class Source(typing.Protocol):
 
 
 class Parser(typing.Protocol):
-    """Reads a file into its grid: a format (``Csv``, ``Sheet``), what a reader's *format* takes."""
+    """Reads a file into its grid: a format (``Csv``, ``Sheet``), what a reader's *format* takes.
+
+    The reader reads these members off a format by ``getattr``, where it has them (a flag it lacks is false):
+
+    * ``exact``: the format writes each cell exactly as its value (a CSV's), so the engine trims no number cell and
+      takes no text of spaces for no value;
+    * ``moments``: it stores date and time cells (a sheet's), so a date-and-time or time field may name no ``Format``;
+    * ``text_numbers``: a number field's text cell is read as its text's number, strictly;
+    * ``decodes``: it decodes its own bytes, in the encoding its file declares (an XML document's), so its reader takes
+      no ``Transcoded`` source;
+    * ``links``: it reads a cell's link, so a field may be a ``Link``;
+    * ``blank_rows``: what a blank row inside the table is (``"refuse"``, ``"drop"`` or ``"keep"``), which its grid
+      carries for the finder: ``Cut``, ``Found`` and ``Noted``, which decide their blank rows themselves, refuse a
+      format whose rule is another than ``"refuse"`` when the reader is built;
+    * ``check(columns, table)``: the reader calls it when it is built, to raise ``LayoutError`` for a struct the format
+      could never read (``Fixed``'s spans); *columns* are the struct's but a ``Numbered`` field's and those a part's
+      name states, *table* the reader's table finder;
+    * ``every``, ``stated`` and ``each(data)``: a format that reads a file part by part (``Sheet(every=True)``), as a
+      source does, ``each`` yielding each part's match and the format that reads that part alone.
+    """
 
     def grid(self, stream: Stream, read: ReadContext) -> Grid:
         """Return the file's rows, read from *stream*, or raise ``ReadError``."""
@@ -269,13 +296,22 @@ class Records(typing.Protocol):
 class TableFinder(typing.Protocol):
     """Finds a file's table in its grid: where its header is, where its rows start and end, what it states.
 
-    A finder that joins a line wider than its header back into the field ``read.spilled`` names (a ``Spilled`` one),
-    as the built-in finders that cut a table below its header line do, sets ``spills`` true: a reader of a spilled
-    field refuses any other when it is built. A finder that reads the struct's fields by name, or one format's grid
-    alone, may also define ``check_layout(columns, format)``, which the reader calls when it is built to raise
-    ``LayoutError`` for a struct or a format it could never read (a ``Found``'s key, a ``Noted`` table of dated rows):
-    *columns* are those a read's ``read.columns`` holds, the fields its cells hold that no stage states. A finder over
-    another (``Given``, ``Beside``, ``Sectioned``) hands it on.
+    Beside ``find``, ``stated`` and ``vouches``, the reader reads these members off a finder by ``getattr``, where it
+    has them (a flag it lacks is false):
+
+    * ``header``: the header rule it reads its header by (a :class:`HeaderRule`), which the reader checks when it is
+      built (the rule's ``check``), refuses beside a shape, and asks whether it reads by name (its ``by_name``);
+    * ``by_name``: whether the finder finds a column by its label itself (``Found``): either it or its rule does so,
+      or a field's ``Label`` may name no alternatives;
+    * ``spills``: whether it joins a line wider than its header back into the field ``read.spilled`` names (a
+      ``Spilled`` one), as the built-in finders that cut a table below its header line do: a reader of a spilled field
+      refuses any other when it is built;
+    * ``check(columns, format)``: the reader calls it when it is built, to raise ``LayoutError`` for a struct or a
+      format the finder could never read (a ``Found``'s key, a ``Noted`` table of dated rows); *columns* are those a
+      read's ``read.columns`` holds, the fields its cells hold that no stage states.
+
+    A finder over another (``Given``, ``Beside``, ``Sectioned``) shows the reader its own finder's ``header``,
+    ``by_name`` and ``spills``, and hands ``check`` on: one of one's own that wraps another does so too.
     """
 
     @property
@@ -298,8 +334,12 @@ class HeaderRule(typing.Protocol):
 
     A table finder finds the header row and hands its table here, each column under its header cell (a repeated
     cell's later columns apart, by a NUL and their count); the rule returns it under the struct's labels, in the
-    struct's order, a column the header lacks null, or raises ``UnknownLayoutError`` for a header it is not. A rule
-    (or a finder) that finds a column by its label sets ``by_name`` true, so a ``Label`` may name alternatives.
+    struct's order, a column the header lacks null, or raises ``UnknownLayoutError`` for a header it is not.
+
+    The reader reads two more members off a rule by ``getattr``: ``by_name``, true for a rule (or a finder) that finds a
+    column by its label, so a ``Label`` may name alternatives; and ``heading``, a callable that folds each header cell
+    before it is looked up (``Named(heading=str.lower)``), by which a finder joining a wide line back into a ``Spilled``
+    field finds that field's column.
     """
 
     def check(self, columns: Sequence[Column], required: Collection[str]) -> None:
@@ -312,13 +352,15 @@ class HeaderRule(typing.Protocol):
 
 
 class Shaper(typing.Protocol):
-    """Reshapes a table into its row struct's columns (a wide table read long), what a reader's *shape* takes."""
+    """Reshapes a table into its row struct's columns (a wide table read long), what a reader's *shape* takes.
+
+    A shape that reads the struct's columns by name may also define ``check(columns, table)``, as a format may: the
+    reader reads it by ``getattr`` and calls it when it is built, to raise ``LayoutError`` for a struct the shape could
+    never read (``Long``'s keys); *columns* and *table* are a format's ``check``'s (:class:`Parser`).
+    """
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
         """Return *table* as the struct's *columns*' labels, or raise ``ReadError``.
-
-        A shape that reads the struct's columns by name may also define ``check(columns, table)``, as a format may,
-        which the reader calls when it is built to raise ``LayoutError`` for a struct it could never read.
 
         *columns* are the struct's columns its cells hold, in order: a ``Numbered`` field's is none of them.
         """

@@ -365,7 +365,9 @@ def test_a_long_table_reads_keyed_columns_a_format_typed_each_its_own_way(
     shape: Callable[[pl.DataFrame, fx.ReadContext], pl.DataFrame], values: list[float | None]
 ) -> None:
     # A Derived format hands over typed columns, which unpivot read in their supertype, as Long still does.
-    reader = fr.Reader(_Keyed, fr.Derived(fr.Reader(_Typed, fr.Csv()), shape), shape=fr.Long(keys=re.compile("[ab]")))
+    reader = fr.Reader(
+        _Keyed, fr.Derived(inner=fr.Reader(_Typed, fr.Csv()), shape=shape), shape=fr.Long(keys=re.compile("[ab]"))
+    )
     rows = reader.rows(b"name,a,b\nx,1,2.5\ny,3,4.5\n")
     assert [(row.name, row.key, row.value) for row in rows] == [
         (name, key, value)
@@ -486,9 +488,9 @@ _SDMX_FORMAT = fr.Sdmx(
     data_set_element="x:DataSet",
     observation="x:Obs",
     annotations="x:Annotations",
-    prefixes={"x": "urn:x"},
+    namespaces={"x": "urn:x"},
 )
-_OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
+_OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",))
 _SDMX = fr.Reader(_Observation, _SDMX_FORMAT, shape=_OBSERVATIONS)
 
 
@@ -552,7 +554,7 @@ def test_a_reader_s_words_for_no_value_may_repeat_one_or_name_the_empty_cell(
     ("body", "words"),
     [
         (_message(_obs(status=b"X")), "status"),
-        (_message(_obs(period=b"2026-1")), "a day written"),
+        (_message(_obs(period=b"2026-1")), r"^the 'time_period' cell '2026-1' is not a date written %Y-%m: row 1$"),
         (_message(_obs(value=b"1e5")), "not a number"),
         (_message(_obs(value=b"1", status=b"M")), "no-value marker"),
         (_message(_obs(), name=b'NAME="S1"'), "carries no SERIES_NAME"),
@@ -574,14 +576,13 @@ class _Observed(msgspec.Struct, frozen=True, gc=False):
     ("row", "message", "label"),
     [
         (b"2026-01-03,NaN,X", "has no status of its code list", "obs_status"),
-        (b"2026-1-3,NaN,M", "is not a day written %Y-%m-%d", "time_period"),
         (b"2026-01-03,1e5,A", "is not a number", "obs_value"),
         (b"2026-01-03,1,M", "is not the format's no-value marker", "obs_value"),
     ],
-    ids=["status", "period", "number", "marker"],
+    ids=["status", "number", "marker"],
 )
 def test_an_observation_out_of_its_form_names_its_body_row_and_column(row: bytes, message: str, label: str) -> None:
-    observations = fr.Observations(statuses=["A", "M"], absent=["NaN"], date_format="%Y-%m-%d")
+    observations = fr.Observations(statuses=["A", "M"], absent=["NaN"])
     reader = fr.Reader(_Observed, fr.Csv(), shape=observations)
     body = b"time_period,obs_value,obs_status\n2026-01-02,1.5,A\n" + row + b"\n"
     with pytest.raises(ReadError) as caught:
@@ -605,7 +606,7 @@ def test_a_derived_format_reads_another_reader_s_frame_and_its_context() -> None
     def shape(frame: pl.DataFrame, read: fx.ReadContext) -> pl.DataFrame:
         return pl.DataFrame({"rows": [str(frame.height)], "stamp": [read.matches["trailer"][0]]})
 
-    reader = fr.Reader(Count, fr.Derived(inner, shape))
+    reader = fr.Reader(Count, fr.Derived(inner=inner, shape=shape))
     assert reader.rows(b"symbol\nACME\nBETA\n20261116\n") == [Count(2, "20261116")]
 
 
@@ -922,6 +923,19 @@ def test_a_zip_source_streams_its_member_to_the_format_and_notes_its_name() -> N
         reader.frame(b"not a zip")
 
 
+def test_a_zip_s_member_named_by_a_str_is_the_member_of_that_whole_name() -> None:
+    body = _zipped({"prices.csv.bak": b"x", "prices.csv": b"symbol,close,day\nACME,1.5,2026-11-16\n"})
+    assert fr.Reader(_Price, fr.Csv(), source=fr.Zip("prices.csv")).rows(body) == [
+        _Price("ACME", 1.5, dt.date(2026, 11, 16))
+    ]
+    with pytest.raises(UnknownLayoutError, match=r"^the zip holds 0 members named 'prices\.cs\.', not one: "):
+        fr.Reader(_Price, fr.Csv(), source=fr.Zip("prices.cs.")).frame(body)  # a name's dot is no pattern's
+    bare = fr.Reader(_Price, fr.Csv(), source=fr.Zip("prices.csv", bare=True))
+    assert bare.rows(b"symbol,close,day\nACME,1.5,2026-11-16\n") == bare.rows(body)
+    with pytest.raises(LayoutError, match=r"^a zip read member by member names its members by a pattern, not 'x'$"):
+        fr.Zip("x", every=True)
+
+
 def test_an_sdmx_message_streams_from_a_zip_and_its_faults_are_named() -> None:
     reader = fr.Reader(
         _Observation,
@@ -986,16 +1000,41 @@ def test_an_sdmx_message_out_of_its_layout_raises(body: bytes, error: type[ReadE
         _SDMX.frame(body)
 
 
+def test_an_observation_s_period_is_its_field_s_to_read_a_quarter_too() -> None:
+    class Quarterly(msgspec.Struct, frozen=True):
+        series_name: str
+        time_period: Annotated[dt.date, Format("%YQ%q")]
+        obs_value: float | None
+        obs_status: str
+
+    reader = fr.Reader(Quarterly, _SDMX_FORMAT, shape=_OBSERVATIONS)
+    assert reader.rows(_message(_obs(period=b"2026Q2"))) == [Quarterly("S1", dt.date(2026, 4, 1), 1.5, "A")]
+    with pytest.raises(ReadError, match=r"^the 'time_period' cell '2026Q5' is not a date written %YQ%q: row 1$"):
+        reader.rows(_message(_obs(period=b"2026Q5")))
+    with pytest.raises(ReadError, match=r"^the observation .* has no status of its code list: row 1$"):
+        reader.rows(_message(_obs(period=b"2026Q5", status=b"Z")))  # the observation's own rule, before its period
+
+
+def test_an_observation_s_number_is_a_pattern_polars_fullmatches() -> None:
+    shape = fr.Observations(statuses=("A",), absent=("",), number=re.compile(r"[0-9]+"))
+    reader = fr.Reader(_Observation, _SDMX_FORMAT, shape=shape)
+    assert reader.rows(_message(_obs(value=b"15"))) == [_Observation("S1", dt.date(2026, 1, 1), 15.0, "A")]
+    with pytest.raises(ReadError, match=r"is not a number: row 1$"):
+        reader.frame(_message(_obs(value=b"1.5")))
+
+
 @pytest.mark.parametrize(
-    ("number", "date_format"),
-    [(r"(?=1)[0-9.]+", "%Y-%m"), ("[", "%Y-%m"), (r"-?[0-9]+(?:\.[0-9]+)?", "%Y-%m-%Q")],
+    ("number", "words"),
+    [
+        (re.compile(r"(?=1)[0-9.]+"), r"^the number regex '\(\?=1\)\[0-9\.\]\+' is none polars' engine reads: "),
+        (re.compile(r"[0-9]+", re.ASCII), r"^the number regex '\[0-9\]\+' has the flags re\.ASCII, "),
+        (r"[0-9]+", r"^the Observations' number is '\[0-9\]\+', not a compiled pattern of str$"),
+    ],
+    ids=["look-around", "flag", "text"],
 )
-def test_an_observation_s_status_is_refused_before_a_rule_polars_cannot_check(number: str, date_format: str) -> None:
-    # The four rules are checked in one pass; one polars cannot read (a look-around, a bad pattern, a format with no
-    # directive of its) is checked in turn, so the rule before it still names the observation first.
-    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format=date_format, number=number)
-    with pytest.raises(ReadError, match="has no status of its code list"):
-        fr.Reader(_Observation, _SDMX_FORMAT, shape=shape).frame(_message(_obs(status=b"Z")))
+def test_an_observation_s_number_polars_cannot_read_is_refused_when_built(number: object, words: str) -> None:
+    with pytest.raises(LayoutError, match=words):
+        fr.Observations(statuses=("A",), absent=("",), number=typing.cast("typing.Any", number))
 
 
 def test_a_field_a_csv_reader_cannot_read_or_a_format_it_needs_is_refused_when_built() -> None:
@@ -1790,7 +1829,9 @@ class TestHeaderRules:
     def test_a_sheet_reads_under_either_rule(self) -> None:
         named = fr.Reader(self.Holding, fr.Sheet(sheet="S"), table=fr.Header(header=fr.Named()))
         assert named.rows(workbook({"S": [["Shares", "N", "Name"], [3, 1, "a"]]})) == [self.Holding("a", 1, 3)]
-        published = fr.Reader(self.Holding, fr.Sheet(sheet="S"), table=fr.Header(header=fr.Headers([(), ("shares",)])))
+        published = fr.Reader(
+            self.Holding, fr.Sheet(sheet="S"), table=fr.Header(header=fr.Headers(lacking=[(), ("shares",)]))
+        )
         assert published.rows(workbook({"S": [["Name", "N"], ["a", 1]]})) == [self.Holding("a", 1)]
 
     def test_every_finder_takes_a_rule(self) -> None:
@@ -2031,7 +2072,7 @@ def test_a_misquoted_csv_reads_a_stray_quote_as_text() -> None:
 
 
 class TestLong:
-    """LongFile's switches as Long's: several keys, spacers, scattered and beside columns, repeats, needs_rows."""
+    """LongFile's switches as Long's: several keys, spacers, scattered and beside columns, repeats."""
 
     class One(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -2164,13 +2205,6 @@ class TestLong:
                 "has 2 'Note' columns",
             ),
             (
-                One,
-                fr.Long(keys=_YEAR, needs_rows=True),
-                b"Name,2001\n",
-                EmptyBodyError,
-                r"^the body is a header and no",
-            ),
-            (
                 Two,
                 fr.Long(keys=re.compile(r"(?P<measure>[a-z]*)_(?P<year>\d{4})"), key_count=2),
                 b"Name,_2001\na,1\n",
@@ -2184,7 +2218,6 @@ class TestLong:
             "a spacer holding a cell",
             "scattered twice",
             "beside twice",
-            "no rows",
             "no text",
         ],
     )
@@ -2194,12 +2227,18 @@ class TestLong:
         with pytest.raises(error, match=words):
             fr.Reader(row, fr.Csv(), shape=long, empty=True).rows(body)
 
-    def test_a_table_of_no_rows_is_one_where_needs_rows_is_unset(self) -> None:
+    def test_a_header_and_no_rows_is_refused_unless_the_reader_takes_a_table_of_none(self) -> None:
+        with pytest.raises(EmptyBodyError, match=r"^the body is a header and no rows$"):
+            fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR)).rows(b"Name,2001\n")
         assert fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR), empty=True).rows(b"Name,2001\n") == []
 
-    def test_a_header_of_no_keys_is_a_table_of_no_rows(self) -> None:
-        reader = fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR), empty=True)
-        assert reader.rows(b"Name\na\n") == []
+    def test_rows_whose_every_value_is_dropped_are_an_answer_of_no_rows(self) -> None:
+        # The reader's empty judges the wide table the finder found: it has rows, though none of them a value.
+        long = fr.Long(keys=self._YEAR, empty_cells="drop")
+        assert fr.Reader(self.One, fr.Csv(), shape=long, null_values=["-"]).rows(b"Name,2001,2002\na,,-\n") == []
+
+    def test_a_header_of_no_keys_over_rows_is_an_answer_of_no_rows(self) -> None:
+        assert fr.Reader(self.One, fr.Csv(), shape=fr.Long(keys=self._YEAR)).rows(b"Name\na\n") == []
 
     def test_a_sheet_s_key_is_its_header_text_typed_as_the_key_field(self) -> None:
         body = workbook({"S": [["Name", "2001", "2002"], ["a", 1, 2.5]]})
@@ -2243,7 +2282,7 @@ class TestFound:
         [
             (b"Report\n\nName,CIK,N\na,1,2\n---,---,---\nb,3,\n", [Filer("1", "a", 2), Filer("3", "b", None)]),
             (b"Title\nCik,N\n1,2\n", [Filer("1", None, 2)]),
-            (b"CIK,N\n", []),
+            (b"CIK,N\n", (EmptyBodyError, "the body is a header and no rows")),
             (b"Name,N\na,1\n", (UnknownLayoutError, "the file has no header naming cik: it is not a Filer file")),
             (b"CIK,Bogus\n1,2\n", (UnknownLayoutError, "the header names columns the row does not declare: ['Bogus']")),
             (b"CIK,CIK\n1,2\n", (UnknownLayoutError, "the header names one field twice: ['CIK', 'CIK']")),
@@ -2259,6 +2298,10 @@ class TestFound:
         except ReadError as e:
             got = (type(e), str(e))
         assert got == outcome
+
+    def test_a_header_and_no_rows_is_an_answer_where_the_reader_takes_one(self) -> None:
+        assert fr.Found(key="cik").vouches is False
+        assert fr.Reader(self.Filer, fr.Csv(), table=fr.Found(key="cik"), empty=True).rows(b"Title\nCIK,N\n") == []
 
     def test_an_error_names_the_row_and_its_cells(self) -> None:
         reader = fr.Reader(self.Filer, fr.Csv(), table=fr.Found(key="cik"))
@@ -2395,7 +2438,7 @@ class TestReport:
 
     def test_rows_are_read_among_their_framing(self) -> None:
 
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), null_values=["n.a."])
+        reader = fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=self._sales(), null_values=["n.a."])
         assert reader.rows(_SALES) == [
             _Sale(dt.date(2026, 11, 6), "NORTH", "MAIN ST", 12, 1.5),
             _Sale(dt.date(2026, 11, 6), "NORTH", "MILL", 3, None),
@@ -2405,7 +2448,7 @@ class TestReport:
 
     def test_a_line_of_no_kind_raises_naming_it(self) -> None:
 
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), null_values=["n.a."])
+        reader = fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=self._sales(), null_values=["n.a."])
         with pytest.raises(
             ReadError, match=r"^line 8 ' MILL n\.a\.' is neither a row nor a line framing the table$"
         ) as e:
@@ -2415,7 +2458,9 @@ class TestReport:
     def test_a_report_cut_short_of_its_last_line_raises(self) -> None:
 
         last_line = re.compile(r" +\*+ END OF REPORT \*+ *")
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(last_line=last_line), null_values=["n.a."])
+        reader = fr.Reader(
+            _Sale, fr.Text(blank_rows="drop"), table=self._sales(last_line=last_line), null_values=["n.a."]
+        )
         ended = _SALES + b"  ***** END OF REPORT *****\n\n"
         assert reader.rows(ended) == [
             _Sale(dt.date(2026, 11, 6), "NORTH", "MAIN ST", 12, 1.5),
@@ -2430,9 +2475,9 @@ class TestReport:
         framing = (*self._FRAMING, re.compile(r"NO SALES"))
         report = fr.Report(line=self._LINE, header_lines=self._HEADER_LINES, framing=framing)
         empty = _SALES.split(b"REGION NORTH")[0] + b"NO SALES\n"
-        assert fr.Reader(_Sale, fr.Text(), table=report, empty=True).rows(empty) == []
+        assert fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=report, empty=True).rows(empty) == []
         with pytest.raises(EmptyBodyError, match=r"^the report holds no rows$"):
-            fr.Reader(_Sale, fr.Text(), table=report).rows(empty)
+            fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=report).rows(empty)
         with pytest.raises(UnknownLayoutError, match="no column header"):
             fr.Reader(_Sale, fr.Text(), table=report, empty=True).rows(
                 b"SALES REPORT   DAY 11/06/2026   PAGE 1\nNO SALES\n"
@@ -2443,8 +2488,8 @@ class TestReport:
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class Counted(fr.Report):
             @typing.override
-            def check(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
-                super().check(read)
+            def check_lines(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
+                super().check_lines(read)
                 if (rows := sum(match.re is self.line for _, match in read)) != int(read[-1][1][1]):
                     msg = f"the report counts {read[-1][1][1]} stores, and holds {rows}"
                     raise ReadError(msg)
@@ -2455,14 +2500,16 @@ class TestReport:
             framing=self._FRAMING,
             last_line=re.compile(r"STORES +(\d+)"),
         )
-        reader = fr.Reader(_Sale, fr.Text(), table=report, null_values=["n.a."])
+        reader = fr.Reader(_Sale, fr.Text(blank_rows="drop"), table=report, null_values=["n.a."])
         assert len(reader.rows(_SALES + b"STORES 3\n")) == 3
         with pytest.raises(ReadError, match="the report counts 4 stores, and holds 3"):
             reader.rows(_SALES + b"STORES 4\n")
 
     def test_thousands_cleans_a_report_s_numbers_naming_the_line(self) -> None:
 
-        reader = fr.Reader(_Sale, fr.Text(), table=self._sales(), cells=[fr.Thousands()], null_values=["n.a."])
+        reader = fr.Reader(
+            _Sale, fr.Text(blank_rows="drop"), table=self._sales(), cells=[fr.Thousands()], null_values=["n.a."]
+        )
         assert reader.rows(_SALES.replace(b"MAIN ST       12", b"MAIN ST    1,200"))[0].units == 1200
         with pytest.raises(ReadError, match=r"the 'units' cell '12,00' is not a whole number: row 7$"):
             reader.rows(_SALES.replace(b"MAIN ST       12", b"MAIN ST    12,00"))
@@ -2491,15 +2538,22 @@ class TestReport:
             with pytest.raises(EncodingError, match=r"^the body is not UTF-8: 'utf-8' codec can't decode byte 0xe9"):
                 reader.rows(b"abc 1\nd\x00\xe9 2\n")
 
-    def test_a_blank_line_read_is_a_line_of_its_kind(self) -> None:
+    def test_a_blank_line_is_refused_skipped_or_read_as_its_format_says(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
             word: str
 
-        report = fr.Report(line=re.compile(r"(?P<word>\w+)"), framing=[re.compile("")], blank_lines="read")
-        assert fr.Reader(Word, fr.Text(), table=report).rows(b"a\n\nb\n") == [Word("a"), Word("b")]
-        strict = fr.Report(line=re.compile(r"(?P<word>\w+)"), blank_lines="read")
+        report = fr.Report(line=re.compile(r"(?P<word>\w+)"), framing=[re.compile("")])
+        with pytest.raises(ReadError, match=r"^line 2 is blank, which the report's format refuses: ") as caught:
+            fr.Reader(Word, fr.Text(), table=report).rows(b"a\n \nb\n")
+        assert caught.value.row == 2
+        for blank_rows in ("drop", "keep"):  # skipped, or read as framing
+            assert fr.Reader(Word, fr.Text(blank_rows=blank_rows), table=report).rows(b"a\n\nb\n") == [
+                Word("a"),
+                Word("b"),
+            ]
+        strict = fr.Report(line=re.compile(r"(?P<word>\w+)"))
         with pytest.raises(ReadError, match=r"^line 2 '' is neither a row"):
-            fr.Reader(Word, fr.Text(), table=strict).rows(b"a\n\nb\n")
+            fr.Reader(Word, fr.Text(blank_rows="keep"), table=strict).rows(b"a\n\nb\n")
 
     def test_text_lines_split_at_a_lone_cr_too_in_utf_8_alone(self) -> None:
         class Word(msgspec.Struct, frozen=True, gc=False):
@@ -2523,7 +2577,6 @@ class TestReport:
         ("report", "words"),
         [
             ({"line": "nope"}, "compiled from str"),
-            ({"line": re.compile("x"), "blank_lines": "skip"}, "not 'skip'"),
             ({"line": re.compile("x"), "preamble": True}, "it names none"),
         ],
     )
@@ -2544,12 +2597,12 @@ class TestReport:
 
         reader = fr.Reader(
             _Shares,
-            fr.Text(),
+            fr.Text(blank_rows="drop"),
             table=fr.Report(
                 line=re.compile(r"(?P<holder>[A-Z][a-z]+) +(?P<value>[-0-9. ]+?) *"),
                 framing=[re.compile(r"HOLDER +(?P<month>\S.*?) *")],
             ),
-            shape=fr.Keyed(key_field="month"),
+            shape=fr.Keyed(key="month"),
             null_values=["-"],
         )
         assert reader.rows(_HELD) == [
@@ -2596,13 +2649,13 @@ class TestReport:
 
         report = fr.Report(line=re.compile(r"(?P<name>[a-z]+)\s+(?P<value>.*)"))
         for keyed, words in [
-            (fr.Keyed(key_field="nope"), "no field of the row"),
-            (fr.Keyed(key_field="value"), "a value field after it"),
+            (fr.Keyed(key="nope"), "no field of the row"),
+            (fr.Keyed(key="value"), "a value field after it"),
         ]:
             with pytest.raises(LayoutError, match=words):  # when the reader is built
                 fr.Reader(Row, fr.Text(), table=report, shape=keyed)
         with pytest.raises(LayoutError, match="reads text lines, not a sheet's cells"):  # as it reads the sheet
-            fr.Reader(Row, fr.Sheet(sheet="S"), shape=fr.Keyed(key_field="name")).rows(
+            fr.Reader(Row, fr.Sheet(sheet="S"), shape=fr.Keyed(key="name")).rows(
                 workbook({"S": [["name", "value"], ["a", "1"]]})
             )
 
@@ -2790,7 +2843,7 @@ class TestHtml:
 
     def test_a_format_narrows_its_selector(self) -> None:
         body = html.page(html.ROW, tables=2).replace(b"<table>", b'<table class="etf">', 1)
-        assert len(fr.Reader(html.Holding, fr.Html(table="table.etf")).rows(body)) == 1
+        assert len(fr.Reader(html.Holding, fr.Html(selector="table.etf")).rows(body)) == 1
 
     def test_a_reader_that_takes_no_rows_reads_no_table_as_none(self) -> None:
         reader = fr.Reader(html.Holding, fr.Html(), empty=True)
@@ -2871,12 +2924,10 @@ class TestHtml:
 
             @typing.override
             def rows(self, table: Element) -> fx.HtmlRows:
-                from flatread._html import cell_text, table_cells  # noqa: PLC0415 (the helpers a format reads with)
-
                 (caption,) = table.css("caption")
                 header = ["Asset Name", "Rate"]
-                found, numbers = table_cells(table, header)
-                return fx.HtmlRows(header, found, numbers, stated={"day": cell_text(caption)})
+                found, numbers = fx.table_cells(table, header)
+                return fx.HtmlRows(header, found, numbers, stated={"day": fx.cell_text(caption)})
 
             @typing.override
             def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
@@ -3009,13 +3060,11 @@ class TestHtmlRecords:
         assert reader.rows(body) == [Month("July", None), Month("May", "/m.PDF")]
 
     def test_a_format_leaves_records_out_and_reads_its_own_way(self) -> None:
-        from flatread._html import cell_text  # noqa: PLC0415 (the helper a format reads with)
-
         @dataclasses.dataclass(frozen=True, kw_only=True)
         class NoMay(fr.HtmlRecords):
             @typing.override
             def is_record(self, element: Element) -> bool:
-                return cell_text(element) != "May"
+                return fx.cell_text(element) != "May"
 
             @typing.override
             def value(self, cell: Element, column: Column, read: fx.ReadContext) -> str:
@@ -3280,10 +3329,57 @@ class TestACsvsBlankLines:
         assert (symbols("drop"), symbols("keep")) == (["AAA", "BBB"], ["AAA", None, "BBB"])
 
     @pytest.mark.parametrize("table", [fr.Cut(), fr.Found(key="symbol")], ids=["Cut", "Found"])
-    def test_a_cut_and_a_found_table_drop_it_whatever_it_says(self, table: fx.TableFinder) -> None:
-        for blank_rows in ("refuse", "drop", "keep"):
-            reader = fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows), table=table)
-            assert reader.rows(b"Symbol\nAAA\n\nBBB\n") == [self.Symbol(2, "AAA"), self.Symbol(4, "BBB")]
+    def test_a_cut_and_a_found_table_drop_it_and_take_no_other_rule(self, table: fx.TableFinder) -> None:
+        reader = fr.Reader(self.Symbol, fr.Csv(), table=table)
+        assert reader.rows(b"Symbol\nAAA\n\nBBB\n") == [self.Symbol(2, "AAA"), self.Symbol(4, "BBB")]
+        for blank_rows in ("drop", "keep"):
+            with pytest.raises(
+                LayoutError,
+                match=rf"^a \w+ drops a table's empty rows itself, so it reads no format's blank_rows='{blank_rows}'$",
+            ):
+                fr.Reader(self.Symbol, fr.Csv(blank_rows=blank_rows), table=table)
+
+    @pytest.mark.parametrize(
+        ("table", "parser", "finder"),
+        [
+            (fr.Noted(), fr.Csv(blank_rows="keep"), r"a Noted table ends at its first empty row"),
+            (fr.Noted(ends="undated"), fr.Sheet(blank_rows="keep"), r"a Noted table ends at its first empty row"),
+            (fr.Beside(table=fr.Noted()), fr.Sheet(blank_rows="keep"), r"a Noted table ends at its first empty row"),
+            (fr.Cut(), fr.Sheet(blank_rows="keep"), r"a Cut drops a table's empty rows itself"),
+            (fr.Found(key="symbol"), fr.Sheet(blank_rows="keep"), r"a Found drops a table's empty rows itself"),
+            (fr.Cut(), fr.Text(blank_rows="keep"), r"a Cut drops a table's empty rows itself"),
+        ],
+        ids=["Noted", "Noted, a sheet", "Beside over Noted", "Cut, a sheet", "Found, a sheet", "Cut, a text"],
+    )
+    def test_a_finder_that_decides_its_blank_rows_refuses_a_format_s_rule_when_built(
+        self, table: fx.TableFinder, parser: fx.Parser, finder: str
+    ) -> None:
+        with pytest.raises(LayoutError, match=rf"^{finder}, so it reads no format's blank_rows='keep'$"):
+            fr.Reader(self.Symbol, parser, table=table)
+
+    class Spanned(msgspec.Struct, frozen=True, gc=False):
+        row: Annotated[int, fr.Numbered(of="file")]
+        symbol: Annotated[str | None, Label("Symbol"), Span(0, 6)]
+
+    @pytest.mark.parametrize(
+        ("row", "parser", "body"),
+        [
+            (Symbol, fr.Text, b"Symbol\nAAA\n\nBBB\n"),
+            (Spanned, fr.Fixed, b"Symbol\nAAA   \n\nBBB   \n"),
+        ],
+        ids=["Text", "Fixed"],
+    )
+    def test_a_text_s_and_a_fixed_width_file_s_blank_line_is_a_csv_s(
+        self, row: type[msgspec.Struct], parser: type[fr.Text | fr.Fixed], body: bytes
+    ) -> None:
+        def symbols(blank_rows: Literal["refuse", "drop", "keep"]) -> list[str | None]:
+            rows = fr.Reader(row, parser(blank_rows=blank_rows)).rows(body)
+            return [typing.cast("typing.Any", read).symbol for read in rows]
+
+        with pytest.raises(ReadError, match=r"^row 3 is empty, and a table's rows run to its end$") as caught:
+            symbols("refuse")
+        assert (type(caught.value), caught.value.row) == (ReadError, 3)
+        assert (symbols("drop"), symbols("keep")) == (["AAA", "BBB"], ["AAA", None, "BBB"])
 
     def test_a_rule_of_another_word_is_refused_when_built(self) -> None:
         skip: typing.Any = "skip"
@@ -3407,7 +3503,7 @@ def test_a_fixed_width_file_reads_or_raises_with_a_header_and_without(
         (_SPANNED_HEADER + b"AB   00012 1.5 20261106Y \n", RaggedRowError, "row 2 has 0 fields"),
         (_SPANNED_HEADER + b"AB   1 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
         (_SPANNED_HEADER + b"AB  x00012 1.5 20261106Y\n", RaggedRowError, "row 2 has 0 fields"),
-        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", RaggedRowError, "row 4 has 0 fields"),
+        (_SPANNED_HEADER + _SPANNED_ROWS + b"\n", ReadError, r"^row 4 is empty, and a table's rows run to its end$"),
         (b"SYM COUNTRATE DAY     O\n" + _SPANNED_ROWS, RaggedRowError, "row 1 .* is not laid out as the header"),
         (b"SYM  COUNTRATE DAY      \n" + _SPANNED_ROWS, UnknownLayoutError, r"the header \['SYM'.*''\] is not"),
         (_SPANNED_HEADER + b"AB   0001x 1.5 20261106Y\n", ReadError, "the 'COUNT' cell '0001x' is not a whole number"),
@@ -4026,7 +4122,7 @@ class TestANonFiniteField:
         def derived(*cells: str) -> fr.Reader[TestANonFiniteField.Rate]:
             """Return a reader of *cells*, read in a format that trims a number (``Derived``'s, a text table's)."""
             frame = pl.DataFrame({"value": list(cells)})
-            return fr.Reader(self.Rate, fr.Derived(fr.Reader(self.Rate, fr.Csv()), lambda _, __: frame))
+            return fr.Reader(self.Rate, fr.Derived(inner=fr.Reader(self.Rate, fr.Csv()), shape=lambda _, __: frame))
 
         body = b"value\n1\n"
         assert repr(derived(" NaN ", " 1.5").rows(body)) == repr([self.Rate(math.nan), self.Rate(1.5)])
@@ -4408,6 +4504,35 @@ class TestAWrappedFinder:
         )
         assert beside.rows(workbook({"S": [["Title"], ["Cik", "N"], ["1", 2]]})) == [Filer("T", "1", 2)]
 
+    def test_a_finder_of_one_s_own_over_a_header_read_by_name_declares_its_rule_and_reads(self) -> None:
+        class Counted(msgspec.Struct, frozen=True, gc=False):
+            name: Annotated[str, Label("Name", ("Title",))]  # an alternative only a header read by name takes
+            count: Annotated[int, Label("Count")]
+
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class Commented:
+            """A finder of one's own: the table below a file's ``#`` lines, its header read by name."""
+
+            inner: fr.Header = dataclasses.field(default_factory=lambda: fr.Header(header=fr.Named()))
+            stated: typing.ClassVar[frozenset[str]] = frozenset()
+            vouches: typing.ClassVar[bool] = False
+
+            def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+                comments = next((at for at, raw in enumerate(grid.raw) if not raw.startswith("#")), grid.height)
+                return self.inner.find(grid.slice(comments), read)
+
+        @dataclasses.dataclass(frozen=True, kw_only=True)
+        class Declared(Commented):
+            @property
+            def header(self) -> fx.HeaderRule | None:
+                """The rule its header is read by: the reader checks it, and reads its ``by_name``."""
+                return self.inner.header
+
+        body = b"# a note\nCount,Title\n1,a\n"
+        assert fr.Reader(Counted, fr.Csv(), table=Declared()).rows(body) == [Counted("a", 1)]
+        with pytest.raises(LayoutError, match=r"^the fields \['name'\] name Label alternatives, which only a header"):
+            fr.Reader(Counted, fr.Csv(), table=Commented())  # it reads by name, but does not say so
+
     def test_its_finder_s_rule_takes_no_shape(self) -> None:
         for finder in self._wrapped(fr.Header(header=fr.Headers())):
             with pytest.raises(LayoutError, match="a reader takes one"):
@@ -4502,8 +4627,14 @@ class TestAReaderStages:
             (lambda: fr.Given({}, table=_any(fr.Csv())), r"is no table finder: it has no find\(\)$"),
             (lambda: fr.Header(header=_any(fr.Long(keys=re.compile("x")))), r"is no header rule: it has no match\(\)$"),
             (lambda: fr.Transcoded(["cp1252"], source=_any(fr.Csv())), r"is no source: it has no open\(\)$"),
-            (lambda: fr.Derived(_any(fr.Csv()), lambda frame, _: frame), r"^Derived reads its file through another"),
-            (lambda: fr.Derived(fr.Reader(_Counted, fr.Csv()), _any(None)), r"^Derived's shape makes the inner reader"),
+            (
+                lambda: fr.Derived(inner=_any(fr.Csv()), shape=lambda frame, _: frame),
+                r"^Derived reads its file through another",
+            ),
+            (
+                lambda: fr.Derived(inner=fr.Reader(_Counted, fr.Csv()), shape=_any(None)),
+                r"^Derived's shape makes the inner reader",
+            ),
             (
                 lambda: fr.Reader(
                     msgspec.defstruct("Row", [("n", Annotated[int, msgspec.Meta(pattern="^1")])]), fr.Csv()
@@ -4756,6 +4887,25 @@ class TestAZipOfParts:
         one = self._zip(**{"NASDAQsh20260101.txt": b"Name\n", "NASDAQsh20260102.txt": b"Name\nb\n"})
         assert reader.rows(one) == [self.Daily(dt.date(2026, 1, 2), "b")]
         _reads_as(reader.rows, self._zip(**{"NASDAQsh20260101.txt": b"Name\n"}), expected)
+
+    def test_the_reader_s_empty_judges_the_parts_found_tables_summed_before_a_shape(self) -> None:
+        class Valued(msgspec.Struct, frozen=True, gc=False):
+            day: Annotated[dt.date, Format("%Y%m%d")]
+            name: Annotated[str, Label("Name")]
+            year: int
+            value: float
+
+        long = fr.Long(keys=re.compile(r"\d{4}"), empty_cells="drop")
+        reader = fr.Reader(Valued, fr.Csv(separator="|"), source=fr.Zip(self._DAYS, every=True), shape=long)
+        # One part a header alone, the other a row whose one value is dropped: a table of a row, no long row of it.
+        assert (
+            reader.rows(
+                self._zip(**{"NASDAQsh20260101.txt": b"Name|2001\n", "NASDAQsh20260102.txt": b"Name|2001\na|\n"})
+            )
+            == []
+        )
+        with pytest.raises(EmptyBodyError, match=r"^the body is a header and no rows$"):
+            reader.rows(self._zip(**{"NASDAQsh20260101.txt": b"Name|2001\n", "NASDAQsh20260102.txt": b"Name|2001\n"}))
 
     def test_workbooks_are_read_in_turn_in_name_order(self) -> None:
         class Reported(msgspec.Struct, frozen=True, gc=False):
@@ -5267,6 +5417,29 @@ class TestAStrippedHeader:
     def test_a_csv_s_header_is_stripped_too(self) -> None:
         assert fr.Reader(_WhereName, fr.Csv(), table=fr.Header(strip=True)).rows(b" Name \na\n") == [_WhereName("a")]
 
+    class Counted(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int, Label("Count")]
+
+    @pytest.mark.parametrize(
+        ("finder", "body"),
+        [
+            (fr.Preamble(strip=True), b"Report\n Name ,Count\na,1\n"),
+            (fr.Trailer(re.compile("END"), strip=True), b" Name ,Count\na,1\nEND\n"),
+            (fr.Noted(strip=True), b" Name ,Count\na,1\nSource: x\n"),
+            (fr.Titled([re.compile("Report")], strip=True), b"Report\n Name ,Count\na,1\n"),
+            (fr.Cut(strip=True), b" Name ,Count\na,1\n"),
+            (fr.Found(key="name", strip=True), b"Report\n Name ,Count\na,1\n"),
+        ],
+        ids=["Preamble", "Trailer", "Noted", "Titled", "Cut", "Found"],
+    )
+    def test_every_finder_that_reads_a_header_row_strips_it(
+        self, finder: fr.Preamble | fr.Trailer | fr.Noted | fr.Titled | fr.Cut | fr.Found, body: bytes
+    ) -> None:
+        assert fr.Reader(self.Counted, fr.Csv(), table=finder).rows(body) == [self.Counted("a", 1)]
+        with pytest.raises(UnknownLayoutError):  # the header as written, " Name ", is not the label
+            fr.Reader(self.Counted, fr.Csv(), table=dataclasses.replace(finder, strip=False)).rows(body)
+
 
 class TestAHeaderlessTableBelowRows:
     """``Headerless(skip=n)``: a table of rows alone below *n* rows unread."""
@@ -5375,7 +5548,6 @@ class TestASectionedFile:
             key_count=2,
             repeats=True,
             empty_cells="drop",
-            needs_rows=True,
         )
         return fr.Reader(
             _Stub,
@@ -5385,7 +5557,6 @@ class TestASectionedFile:
             shape=long,
             cells=[fr.Padded(), fr.Thousands()],
             null_values=[_DASH, f"{_DASH} {_DASH}"],
-            empty=True,
         )
 
     @pytest.mark.parametrize(
@@ -5726,7 +5897,7 @@ class TestAnSdmxDataSetsSeries:
 
     def test_a_shape_of_observations_over_series_is_refused_when_built(self) -> None:
         series = dataclasses.replace(_SDMX_FORMAT, rows="series")
-        shape = fr.Observations(statuses=["A"], absent=[""], date_format="%Y-%m")
+        shape = fr.Observations(statuses=["A"], absent=[""])
         with pytest.raises(
             LayoutError, match=r"^Observations reads the columns \['time_period', 'obs_value', 'obs_status'\]"
         ):
@@ -5894,7 +6065,7 @@ class TestAnSdmxDataSetsSeries:
             data_set_element="frb:DataSet",
             observation="frb:Obs",
             annotations="frb:Annotations",
-            prefixes={"frb": self._FRB},
+            namespaces={"frb": self._FRB},
             rows="series",
         )
         reader = fr.Reader(self.Release, format, source=fr.Zip(re.compile(r"[^/]*_data\.xml")))
@@ -6112,7 +6283,7 @@ class TestASheetCellReadByACleanerOfOnesOwn:
             del read
             return frame.select(pl.col("code").alias("Code"), pl.col("since").str.replace(stamp, "${1}").alias("Since"))
 
-        reader = fr.Reader(self.Source, fr.Derived(written, dated))
+        reader = fr.Reader(self.Source, fr.Derived(inner=written, shape=dated))
         assert reader.rows(body) == [self.Source("A", "2026-01-02"), self.Source("B", "Not yet")]
 
     #: A figure written as text with thousands and a star (CFTC's FCM sheets: ``-1,249,056*``).

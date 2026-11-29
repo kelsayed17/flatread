@@ -345,6 +345,14 @@ async def test_a_folder_s_entry_is_no_member() -> None:
         await _drained(stream_zip(chunked(zipped(("dir/", b"", _S)), 7), member=re.compile(r"dir/.*")))
 
 
+async def test_a_str_names_the_member_by_its_whole_name_exactly() -> None:
+    """A ``str`` is a name, not a pattern: its ``.`` is a dot, and it names no member it is only part of."""
+    body = zipped(("x.csv.bak", b"bak\n", _D), ("dir/x.csv", _TEXT, _D), ("xxcsv", b"xx\n", _D))
+    assert b"".join([text async for text in stream_zip(chunked(body, 7), member="dir/x.csv")]) == _TEXT
+    with pytest.raises(UnknownLayoutError, match=r"^the zip holds no member named 'x\.csv'$"):
+        await _drained(stream_zip(chunked(body, 7), member="x.csv"))
+
+
 async def test_the_first_member_matching_is_read() -> None:
     """The read stops at its end, so a later one is never seen; under *alone* it raises, below."""
     assert await _read(zipped(("old/x.csv", b"old\n", _D), ("new/x.csv", b"new\n", _D))) == b"old\n"
@@ -734,9 +742,11 @@ async def test_a_zip_that_is_not_the_member_raises(
     assert raised.type is error
 
 
-@pytest.mark.parametrize("member", ["x.csv", re.compile(rb"x\.csv"), None], ids=["str", "bytes", "none"])
-def test_a_member_that_is_no_pattern_of_str_raises_at_the_call(member: object) -> None:
-    said = rf" reads the member whose whole name fullmatches a compiled pattern of str, not {re.escape(repr(member))}$"
+@pytest.mark.parametrize("member", [re.compile(rb"x\.csv"), None, 1], ids=["bytes", "none", "int"])
+def test_a_member_that_is_no_name_nor_pattern_of_str_raises_at_the_call(member: object) -> None:
+    said = (
+        rf" reads the member a str names, or one a compiled pattern of str fullmatches, not {re.escape(repr(member))}$"
+    )
     with pytest.raises(LayoutError, match="^stream_zip" + said):
         stream_zip(chunked(_INNER, 7), member=typing.cast("typing.Any", member))
     with pytest.raises(LayoutError, match="^Zip" + said):

@@ -3,8 +3,8 @@
 :class:`Text` reads the file as its lines, each line one cell. :class:`Report` reads the table among them, each line
 of one kind: a row, the column header's, or framing around and between the rows, which may state a field for the rows
 below. :class:`Keyed` reads a report's rows long, a row per key: a run of value cells for each key its
-header line names. A format's own report subclasses :class:`Report` and checks more in :meth:`Report.check` (a total
-line against the rows above it).
+header line names. A format's own report subclasses :class:`Report` and checks more in :meth:`Report.check_lines` (a
+total line against the rows above it).
 """
 
 import dataclasses
@@ -36,11 +36,14 @@ class Text:
     A line ends at ``\n`` or ``\r\n``, and with *splitlines* at a lone ``\r`` too; any other character is its line's
     (a form feed, a NUL, U+2028), where ``str.splitlines`` would break at some. The body is UTF-8, a byte-order mark
     off, or raises ``EncodingError``: a legacy encoding is :class:`Transcoded`'s to read. *final_line_ending* is
-    :class:`Csv`'s. An empty body, or one of whitespace alone, raises.
+    :class:`Csv`'s. An empty body, or one of whitespace alone, raises. *blank_rows* is what a blank line inside the
+    table is, as :class:`Csv`'s is: ``"refuse"`` raises ``ReadError``, naming its line; ``"drop"`` reads no row;
+    ``"keep"`` a row of no values, or under :class:`Report`, a line its patterns read.
     """
 
     splitlines: bool = False
     final_line_ending: bool | None = None
+    blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
     def grid(self, stream: Stream, read: ReadContext) -> Lines:
         """Return the file's lines, each one cell."""
@@ -59,6 +62,7 @@ class Text:
             widths=pl.repeat(1, lines.len(), dtype=pl.Int64, eager=True).alias("width"),
             raw=lines,
             numbers=pl.int_range(1, lines.len() + 1, dtype=pl.Int64, eager=True).alias("number"),
+            blank_rows=self.blank_rows,
         )
 
 
@@ -71,22 +75,23 @@ class Report:
     the first row (a header split over lines); and *framing*, one per kind of line around and between the rows. Header
     and framing lines are dropped, at any place (a page writes its header again). A framing group named for a field
     states it for every row below, until a line states it again: a title's date, written once; a section's name. A
-    blank line is skipped (*blank_lines* ``"drop"``), or read as any other line (``"read"``), and any other line
-    raises, naming it, as does a report whose last line that is not blank is not *last_line* (one cut short), when
-    the format names one. *preamble* drops every line above the first run of the header's lines, whatever it holds.
+    blank line (of whitespace alone) is what its format's ``blank_rows`` says: ``"refuse"``, the default, raises,
+    naming it; ``"drop"`` skips it (``Text(blank_rows="drop")``, for a report laid out with blank lines); ``"keep"``
+    reads it as any other line, for the patterns to match. Any other line raises, naming it, as does a report whose
+    last line that is not blank is not *last_line* (one cut short), when the format names one. *preamble* drops every
+    line above the first run of the header's lines, whatever it holds.
     A report of no rows is refused unless the reader takes a table of none (one that prints ``NO DATA``). A group that
     names no field the cells hold, or a field both a row's cell and its framing's, raises ``LayoutError`` when the
     reader is built.
 
-    A format checks more by subclassing it: :meth:`check` is handed every line read that is not blank, its number and
-    its kind's match (a total line against the rows above it).
+    A format checks more by subclassing it: :meth:`check_lines` is handed every line read, its number and its kind's
+    match (a total line against the rows above it).
     """
 
-    line: re.Pattern[str]
+    line: re.Pattern[str] = dataclasses.field(kw_only=False)
     header_lines: Sequence[re.Pattern[str]] = ()
     framing: Sequence[re.Pattern[str]] = ()
     last_line: re.Pattern[str] | None = None
-    blank_lines: typing.Literal["drop", "read"] = "drop"
     preamble: bool = False
     stated: typing.ClassVar[frozenset[str]] = frozenset()
     vouches: typing.ClassVar[bool] = False
@@ -97,9 +102,6 @@ class Report:
         if not all(isinstance(pattern, re.Pattern) and isinstance(pattern.pattern, str) for pattern in patterns):
             msg = "a Report's lines are regexes compiled from str: its line, header_lines, framing and last_line"
             raise LayoutError(msg)
-        if self.blank_lines not in ("drop", "read"):
-            msg = f"a Report drops or reads its blank lines, not {self.blank_lines!r}"
-            raise LayoutError(msg)
         if self.preamble and not self.header_lines:
             msg = "a Report's preamble ends at its header's lines, and it names none"
             raise LayoutError(msg)
@@ -109,7 +111,7 @@ class Report:
         """The kinds of line that are not a row's: the header's, the framing's and the last line."""
         return [*self.header_lines, *self.framing, *(() if self.last_line is None else (self.last_line,))]
 
-    def check_layout(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
         """Raise ``LayoutError`` for a group that names none of *columns*' fields, or a field of both kinds of group."""
         del format
         cells, stated = self._groups()
@@ -135,11 +137,11 @@ class Report:
                 msg = f"the report ends with {last[:200]!r}, not {self.last_line.pattern!r}: it was cut"
                 raise TruncatedFileError(msg)
         first = self._first(lines)
-        records, matched = self.rows(lines[first:], numbers[first:])
+        records, matched = self.rows(*_blank_lines(lines[first:], numbers[first:], grid.blank_rows))
         if not records and not read.empty:
             msg = "the report holds no rows"
             raise EmptyBodyError(msg)
-        self.check(matched)
+        self.check_lines(matched)
         cells = pl.DataFrame(
             [[record.get(column.field) for column in columns] for record, _ in records],
             schema={column.label: pl.String for column in columns},
@@ -152,8 +154,9 @@ class Report:
     ) -> tuple[list[tuple[dict[str, str | None], int]], list[tuple[int, re.Match[str]]]]:
         """Return each row of *lines*, its cells and the fields stated above it, with its line's number.
 
-        And every line read that is not blank, its number and its kind's match. Raises ``ReadError`` for a line of no
-        kind. A format overrides it to read a line of its own (a row split over two lines).
+        And every line read, its number and its kind's match. Raises ``ReadError`` for a line of no kind. A format
+        overrides it to read a line of its own (a row split over two lines). A blank line is among *lines* only where
+        the format keeps it.
         """
         stated: dict[str, str | None] = {}
         records: list[tuple[dict[str, str | None], int]] = []
@@ -163,7 +166,7 @@ class Report:
             if (row := self.line.fullmatch(line)) is not None:
                 records.append((row.groupdict() | stated, number))
                 read.append((number, row))
-            elif line.strip() or self.blank_lines == "read":
+            else:
                 framed = next((match for kind in kinds if (match := kind.fullmatch(line))), None)
                 if framed is None:
                     msg = f"line {number} {line[:200]!r} is neither a row nor a line framing the table"
@@ -172,8 +175,8 @@ class Report:
                 read.append((number, framed))
         return records, read
 
-    def check(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
-        """Refuse a report whose lines are not its own: *read*, each line that is not blank, its number and match.
+    def check_lines(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
+        """Refuse a report whose lines are not its own: *read*, each line read, its number and match.
 
         The lines above the first row must hold a run of the header's lines, in order. A format checks more by
         overriding it (and calling it): a total line against the rows above it, each line's kind its match's ``re``.
@@ -199,6 +202,23 @@ class Report:
         return [column for field, column in read.columns.items() if field in named]
 
 
+def _blank_lines(
+    lines: Sequence[str], numbers: Sequence[int], blank_rows: typing.Literal["refuse", "drop", "keep"]
+) -> tuple[list[str], list[int]]:
+    """Return *lines* and their *numbers*, each blank one (of whitespace alone) as the format's *blank_rows* says.
+
+    ``"keep"`` keeps it, for the patterns to read; ``"drop"`` skips it; ``"refuse"`` raises ``ReadError``, naming it.
+    """
+    if blank_rows == "keep":
+        return list(lines), list(numbers)
+    blank = [number for number, line in zip(numbers, lines, strict=True) if not line.strip()]
+    if blank and blank_rows == "refuse":
+        msg = f"line {blank[0]} is blank, which the report's format refuses: its blank_rows drops or keeps one"
+        raise ReadError(msg, row=blank[0])
+    kept = [(line, number) for line, number in zip(lines, numbers, strict=True) if line.strip()]
+    return [line for line, _ in kept], [number for _, number in kept]
+
+
 def _run_at(kinds: Sequence[re.Pattern[str]], lines: Sequence[str]) -> int | None:
     """Return where *lines* first hold a run of lines matching *kinds*, in order, or ``None``."""
     size = len(kinds)
@@ -216,7 +236,7 @@ def _run_at(kinds: Sequence[re.Pattern[str]], lines: Sequence[str]) -> int | Non
 class Keyed:
     """A report read long, a row per key: a row's last cells, a run per key, the keys its header line names.
 
-    The struct's leading fields are the record's, then the key (*key_field*, by default the second to last field),
+    The struct's leading fields are the record's, then the key (*key*, by default the second to last field),
     then the values; a ``Numbered`` field, which no cell holds, is none of them. A framing line states the keys in a
     group named for the key field, for the rows below; a row's group named for the first value field holds every
     value, a run of one cell per value field for each key. *cell*
@@ -224,12 +244,12 @@ class Keyed:
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
     header's order. polars' regex engine finds the cells, so each pattern is one it reads (no look-around), its flags
     among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``; another raises ``LayoutError`` when built, as does
-    a *key_field* that is no field the cells hold, or the last of them, when the reader is built.
+    a *key* that is no field the cells hold, or the last of them, when the reader is built.
     """
 
     cell: re.Pattern[str] = re.compile(r"\S+")
     key_cell: re.Pattern[str] | None = None
-    key_field: str | None = None
+    key: str | None = None
 
     def __post_init__(self) -> None:
         _check_settings(self)  # its patterns, before polars reads them
@@ -241,10 +261,10 @@ class Keyed:
         """Raise ``LayoutError`` for a key field that is none of *columns*, or one with no value field after it."""
         del table
         fields = [column.field for column in columns]
-        if self.key_field is not None and self.key_field not in fields:
-            msg = f"the key field {self.key_field!r} is no field of the row read from its cells"
+        if self.key is not None and self.key not in fields:
+            msg = f"the key field {self.key!r} is no field of the row read from its cells"
             raise LayoutError(msg)
-        at = fields.index(self.key_field) if self.key_field is not None else len(fields) - 2
+        at = fields.index(self.key) if self.key is not None else len(fields) - 2
         if at < 0 or at > len(fields) - 2:
             msg = "a keyed report's row has a key field and a value field after it"
             raise LayoutError(msg)
@@ -253,7 +273,7 @@ class Keyed:
         """Return *table* read long, a row per key, under the struct's labels."""
         del read
         fields = [column.field for column in columns]
-        at = fields.index(self.key_field) if self.key_field is not None else len(fields) - 2
+        at = fields.index(self.key) if self.key is not None else len(fields) - 2
         key, first, *rest = columns[at:]
         if table.kinds is not None:
             msg = "a keyed report reads text lines, not a sheet's cells"
