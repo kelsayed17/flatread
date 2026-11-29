@@ -12,6 +12,7 @@ import typing
 from collections.abc import Callable, Collection, Sequence
 
 import polars as pl
+import polars.selectors as cs
 
 from flatread.core import _NUL, Column, _second
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
@@ -44,7 +45,8 @@ def _dropped(table: Table, unread: Collection[str], blank: Collection[str]) -> T
             raise ReadError(msg, row=row, label=label)
     if not names:
         return table
-    return table.with_frames([None if f is None else f.drop(names) for f in table.frames()], table.numbers)
+    dropped = cs.by_name(*names)  # by name as written: polars reads `*` and `^a$` as patterns
+    return table.with_frames([None if f is None else f.drop(dropped) for f in table.frames()], table.numbers)
 
 
 def _laid_out(table: Table, names: dict[str, str], labels: Sequence[str]) -> Table:

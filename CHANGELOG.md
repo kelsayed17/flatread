@@ -222,6 +222,10 @@ On the benchmark's bodies (`benchmarks/test_speed.py`, best of 15 on an M2 Pro),
 read in 7.9 (7.x's `LongFile`, its dates read in the core too, takes 6.1), a fixed-width file in 2.8 ms where 4.5 (7.x's
 3.9), the 3 MB CSV in 7.2 ms where 7.7, and an SDMX message in 32.1 ms where 34.9 (7.x's 32.2).
 
+`flatread.next` takes each column by its label as written. A field labeled `*`, `^a$` or `^.*$`, which polars
+reads as every column or as a pattern, and a keyed report's field named `_number`, which its rows' numbers were
+named, read as any other, where each raised an error of polars' own or refused the report's header.
+
 `flatread.next` reads a CSV's cells as 7.x's `CsvFile` reads them, where it read them as a text table's:
 
 - A number cell padded with whitespace (` 5`, `5 `, a tab) is refused, naming its cell and row, where it was trimmed;

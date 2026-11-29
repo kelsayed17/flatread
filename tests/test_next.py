@@ -360,6 +360,43 @@ def test_a_long_table_s_key_headings_are_its_text_not_patterns(heading: str, by_
     assert rows == ([by_record[0], by_record[2], by_record[1], by_record[3]] if by_key else by_record)
 
 
+@pytest.mark.parametrize("label", ["^a$", "*", "^.*$"])
+def test_a_label_polars_reads_as_a_pattern_names_its_own_column(label: str) -> None:
+    # polars reads a column name of `*` as every column and `^...$` as a regex: each label is its column as written.
+    class Row(msgspec.Struct, frozen=True):
+        name: Annotated[str, Label(label)]
+        n: Annotated[int, Label("n")]
+
+    class LongRow(msgspec.Struct, frozen=True):
+        name: Annotated[str, Label(label)]
+        key: str
+        value: float | None
+
+    expected = [Row("x", 1)]
+    assert fr.Reader(Row, fr.Csv()).rows(f"{label},n\nx,1\n".encode()) == expected
+    assert fr.Reader(Row, fr.Csv(), table=fr.Header(header=fr.Named())).rows(f"n,{label}\n1,x\n".encode()) == expected
+    unread = fr.Header(header=fr.Headers(unread=(f"{label}z", "^z$")))  # columns the header names, and the reader drops
+    assert fr.Reader(Row, fr.Csv(), table=unread).rows(f"{label},n,{label}z,^z$\nx,1,q,r\n".encode()) == expected
+    assert fr.Reader(Row, fr.Sheet()).rows(workbook({"S": [[label, "n"], ["x", 1]]})) == expected
+    long = fr.Reader(LongRow, fr.Csv(), shape=fr.Long(keys=re.compile(r"\d{4}|\^b\$")))
+    assert long.rows(f"{label},2001,^b$\nx,1,2\n".encode()) == [LongRow("x", "2001", 1.0), LongRow("x", "^b$", 2.0)]
+
+
+def test_a_keyed_report_s_field_may_take_the_name_its_rows_numbers_took() -> None:
+    # The report's long table numbered its rows in a column of a name a field could take (_number), dropped after.
+    class Row(msgspec.Struct, frozen=True, gc=False):
+        _number: str
+        year: int
+        value: str
+
+    report = fr.Report(
+        line=re.compile(r"(?P<_number>[a-z]+)\s+(?P<value>.*)"), framing=[re.compile(r"Name\s+(?P<year>.*)")]
+    )
+    keyed = fr.Keyed(cell=re.compile(r"x\d+", re.IGNORECASE), key_cell=re.compile(r"\d+"))
+    reader = fr.Reader(Row, fr.Text(), table=report, shape=keyed)
+    assert reader.rows(b"Name 2020 2021\nabc X1 x2\n") == [Row("abc", 2020, "X1"), Row("abc", 2021, "x2")]
+
+
 def test_a_long_table_s_headings_may_be_any_text_its_own_rows_hold_no_column() -> None:
     # Record and key headings _row and _key, which the long table's own columns were named, read as any heading.
     reader = fr.Reader(_Underscored, fr.Csv(), shape=fr.Long(keys=re.compile(r"\d{4}|_row|_key")))
