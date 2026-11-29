@@ -37,6 +37,7 @@ from flatread.core import (
     _marker,
     _moment,
     _parts,
+    _reads_natively,
     _scalar_type,
     _second,
     _temporal,
@@ -297,25 +298,36 @@ class Engine[RowT: msgspec.Struct]:
             text = text.to_frame().select(pl.when(pl.first().str.strip_chars() != "").then(pl.first())).to_series()
         for cleaner in cleaners:
             text = cleaner.clean(text, column)
-        return text.replace(["", *self._null_values], None)
+        return text.replace(list(dict.fromkeys(["", *self._null_values])), None)  # polars' replace takes no word twice
 
     def _from_cells(
         self, column: Column, cells: pl.Series, cleaners: Sequence[Cleaner], numbers: pl.Series
     ) -> pl.Series:
+        """Return *column*'s values from a text table's *cells*, blanked, cleaned, carried down and typed.
+
+        A column of few distinct cells (a long table's record, its date repeated on each key's row) is typed a cell
+        once, unless a cleaner cleans it, which may read the column whole, it is carried, each cell by the one above,
+        or the native core types it, faster cell by cell than a join finds a cell's value (a date in a format it reads).
+        """
         if column.field in self.non_finite_words:  # a file that names its words writes each number exactly
             cleaned = cells
             for cleaner in cleaners:  # a Padded() file pads its cells, so one of spaces alone is empty
                 cleaned = cleaner.clean(cleaned, column)
             _refuse(_spaced(cleaned), cells, column, "number", numbers)
-        """Return *column*'s values from a text table's *cells*, blanked, cleaned, carried down and typed.
-
-        A column of few distinct cells (a long table's record, its date repeated on each key's row) is typed a cell
-        once, unless a cleaner cleans it, which may read the column whole, or it is carried, each cell by the one above.
-        """
         if column.field in self.carried:
             return self._from_text(column, self._blanked(column, cells, cleaners).forward_fill(), numbers)
+        if (
+            not cleaners
+            and column.written is not None
+            and _reads_natively(column.written, dtype := _temporal(column.scalar, column.written))
+        ):
+            # Blanked and typed in one pass of the native core, as _blanked and _from_text read a date field's cells.
+            nulls = None if column.field in self.as_written else self._null_values
+            return _moment(cells, dtype, column.written, numbers, nulls=nulls).alias(column.field)
+        if cleaners:
+            return self._from_text(column, self._blanked(column, cells, cleaners), numbers)
         uniques = cells.unique(maintain_order=True)
-        if cleaners or uniques.len() * 2 > cells.len():
+        if uniques.len() * 2 > cells.len():
             return self._from_text(column, self._blanked(column, cells, cleaners), numbers)
         try:
             values = self._from_text(column, self._blanked(column, uniques, cleaners), 1)
