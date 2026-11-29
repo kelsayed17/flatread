@@ -1,0 +1,1004 @@
+"""Hardening held through flatread.next's readers: zips, text, cells, SDMX, XML, and the error kinds told apart.
+
+Each guarantee here was tested only through a 7.x reader: a hostile or damaged zip, a body cut or not UTF-8, a cell
+typed strictly, a field declared wrong, an SDMX message or an XML document refused. Where next reads a body otherwise
+than 7.x did (another message, a row numbered by its line in the file), the test holds next's reading.
+"""
+
+import datetime as dt
+import io
+import math
+import re
+import struct
+import typing
+import zipfile
+import zlib
+from typing import Annotated, Literal
+
+import msgspec
+import polars as pl
+import pytest
+
+from flatread import _sdmx
+from flatread import next as fr
+from flatread._zip import _zip64_sizes
+from flatread.errors import (
+    ControlTotalError,
+    CorruptArchiveError,
+    EmptyBodyError,
+    EncodingError,
+    LayoutError,
+    RaggedRowError,
+    ReadError,
+    TruncatedFileError,
+    UnknownLayoutError,
+)
+from flatread.fields import AsWritten, Flag, Format, Label, NonFinite, Shape
+from tests.support import sdmx
+from tests.support.xlsx import workbook
+from tests.support.zips import HOSTILE, chunked
+
+if typing.TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from flatread.next import extend as fx
+
+# --- The error kinds --------------------------------------------------------------------------------------------------
+
+
+def test_both_kinds_are_value_errors_and_neither_is_the_other() -> None:
+    assert issubclass(ReadError, ValueError)
+    assert issubclass(LayoutError, ValueError)
+    assert not issubclass(LayoutError, ReadError)
+    assert not issubclass(ReadError, LayoutError)
+
+
+_KINDS = (TruncatedFileError, ControlTotalError, UnknownLayoutError, CorruptArchiveError, EncodingError)
+
+
+@pytest.mark.parametrize("kind", _KINDS, ids=lambda kind: kind.__name__)
+def test_each_kind_is_a_read_error_built_from_its_message_alone(kind: type[ReadError]) -> None:
+    assert issubclass(kind, ReadError)
+    assert not issubclass(kind, LayoutError)
+    error = kind("the body is not its file")
+    assert type(error)(str(error)).args == ("the body is not its file",)
+
+
+# --- Zips -------------------------------------------------------------------------------------------------------------
+
+
+class _Row(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[int, Label("a")]
+
+
+_CSV = b"a\n" + b"1\n" * 200
+_X_CSV = re.compile(r"x\.csv")
+
+
+def _zip(*members: tuple[str, bytes], method: int = zipfile.ZIP_DEFLATED) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, data in members:
+            archive.writestr(name, data, compress_type=method)
+    return out.getvalue()
+
+
+def _patched(body: bytes, local: int, central: int, value: Callable[[int], int]) -> bytes:
+    """Return *body* with the 2-byte field at *local* in its local header and *central* in its central one changed."""
+    patched = bytearray(body)
+    for signature, at in ((b"PK\x03\x04", local), (b"PK\x01\x02", central)):
+        where = patched.find(signature) + at
+        struct.pack_into("<H", patched, where, value(struct.unpack_from("<H", patched, where)[0]))
+    return bytes(patched)
+
+
+def _listed_twice(body: bytes) -> bytes:
+    """Return the one-member zip *body* with its central directory listing its member twice."""
+    start, end = body.find(b"PK\x01\x02"), body.find(b"PK\x05\x06")
+    entry = body[start:end]
+    tail = bytearray(body[end:])
+    struct.pack_into("<HHII", tail, 8, 2, 2, 2 * len(entry), start)
+    return body[:start] + entry * 2 + bytes(tail)
+
+
+class _Obs(msgspec.Struct, frozen=True, gc=False):
+    series_name: str
+    time_period: Annotated[dt.date, Format("%Y-%m")]
+    obs_value: float | None
+    obs_status: str
+
+
+_SDMX = fr.Sdmx(
+    data_set="D",
+    root="message:MessageGroup",
+    data_set_element="x:DataSet",
+    observation="x:Obs",
+    annotations="x:Annotations",
+    prefixes={"x": "urn:x"},
+)
+
+
+def _observations(source: fx.Source | None = None) -> fr.Reader[_Obs]:
+    """Return a reader of the D data set's observations: the bare body's, or the message *source* opens."""
+    shape = fr.Observations(statuses=("A", "M"), absent=("",), date_format="%Y-%m")
+    return fr.Reader(_Obs, _SDMX, shape=shape, source=source)
+
+
+#: Each reader that reads a zip's ``x.csv``: as a member, a file published zipped or not, a part, an SDMX message.
+_ZIP_READERS: dict[str, fr.Reader[typing.Any]] = {
+    "a member": fr.Reader(_Row, fr.Csv(), source=fr.Zip(_X_CSV)),
+    "zipped or bare": fr.Reader(_Row, fr.Csv(), source=fr.Zip(_X_CSV, bare=True)),
+    "every member": fr.Reader(_Row, fr.Csv(), source=fr.Zip(_X_CSV, every=True)),
+    "an SDMX message": _observations(fr.Zip(_X_CSV)),  # its stream read as lxml parses it
+}
+
+
+@pytest.mark.parametrize("reader", _ZIP_READERS)
+@pytest.mark.parametrize("body", HOSTILE.values(), ids=HOSTILE)
+def test_a_zip_zipfile_fails_on_raises_a_corrupt_archive(reader: str, body: bytes) -> None:
+    with pytest.raises(CorruptArchiveError, match=r"^the (zip's 'x\.csv' will not inflate|body is (a )?(not )?a zip)"):
+        _ZIP_READERS[reader].frame(body)
+
+
+@pytest.mark.parametrize("reader", _ZIP_READERS)
+def test_a_zip_listing_a_name_twice_raises(reader: str) -> None:
+    """A name listed twice is refused: zipfile would read its one member once per listing, a zip bomb of entries."""
+    with pytest.raises(CorruptArchiveError, match=r"^the zip lists 'x\.csv' more than once$"):
+        _ZIP_READERS[reader].frame(_listed_twice(_zip(("x.csv", _CSV))))
+
+
+def test_a_zip_member_whose_crc_fails_is_a_corrupt_archive() -> None:
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr("x.csv", "a\n1\n")
+    with pytest.raises(CorruptArchiveError, match="Bad CRC-32"):
+        _ZIP_READERS["a member"].rows(held.getvalue().replace(b"a\n1", b"a\n2"))
+
+
+def test_a_workbook_s_part_past_the_inflate_cap_or_that_will_not_inflate_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ``.xlsx`` is a zip: its workbook part, read to find its sheets, is inflated within the cap, CRC checked."""
+    stored = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(workbook({"S": [["a"], [1]]}))) as parts, zipfile.ZipFile(stored, "w") as archive:
+        for name in parts.namelist():
+            archive.writestr(name, parts.read(name), compress_type=zipfile.ZIP_STORED)
+    body = stored.getvalue()
+    reader = fr.Reader(_Row, fr.Sheet(sheet="S"))
+    assert reader.rows(body) == [_Row(1)]
+    with pytest.raises(CorruptArchiveError, match=r"^the zip's 'xl/workbook\.xml' will not inflate: Bad CRC-32"):
+        reader.rows(body.replace(b"<sheets>", b"<sheetz>", 1))
+    monkeypatch.setattr("flatread._zip._INFLATED_MAX", 10)
+    with pytest.raises(ReadError, match=r"^the zip's 'xl/workbook\.xml' inflates to \d+ bytes, over 10$"):
+        reader.rows(body)
+
+
+def test_a_zip_s_member_is_read_by_its_exact_name_and_a_body_that_is_no_zip_refused() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("t.xlsx", b"x")
+        archive.writestr("t.csv", b"a\n1\n")
+    reader = fr.Reader(_Row, fr.Csv(), source=fr.Zip(re.compile(re.escape("t.csv"))))
+    assert reader.rows(out.getvalue()) == [_Row(1)]
+    with pytest.raises(CorruptArchiveError, match=r"^the body is not a zip"):
+        reader.rows(b"not a zip")
+
+
+def test_a_reader_declared_wrong_raises_as_one_from_a_zip_s_member_and_its_parts() -> None:
+    """A LayoutError raised reading a part passes the handlers that name a member: it is no fault of the body."""
+    body = _zip(("x.csv", b"a\n1\n"))
+    for source in (fr.Zip(_X_CSV), fr.Zip(_X_CSV, every=True)):
+        with pytest.raises(LayoutError, match=r"^the key 'nope' is no field read from a column$"):
+            fr.Reader(_Row, fr.Csv(), table=fr.Found(key="nope"), source=source).rows(body)
+
+
+def test_a_zip64_record_is_found_among_a_headers_extra_records() -> None:
+    timestamp = struct.pack("<HH", 0x5455, 5) + b"\x01" + bytes(4)
+    both = struct.pack("<HHQQ", 1, 16, 5 << 32, 4 << 32)  # the text's size, then the data's
+    assert _zip64_sizes(timestamp + both, 0xFFFFFFFF, 0xFFFFFFFF) == (4 << 32, 5 << 32)
+    assert _zip64_sizes(struct.pack("<HHQ", 1, 8, 5 << 32), 7, 0xFFFFFFFF) == (7, 5 << 32)  # one, the header's to give
+    assert _zip64_sizes(struct.pack("<HHQ", 1, 8, 4 << 32), 0xFFFFFFFF, 9) == (4 << 32, 9)
+    assert _zip64_sizes(struct.pack("<HH", 1, 0), 7, 9) == (7, 9)
+    offset = struct.pack("<HHQQQ", 1, 24, 5 << 32, 4 << 32, 3 << 32)  # a central header's offset too: past the two
+    assert _zip64_sizes(offset, 0xFFFFFFFF, 0xFFFFFFFF) == (4 << 32, 5 << 32)
+    disk = struct.pack("<HHQQQI", 1, 28, 5 << 32, 4 << 32, 3 << 32, 0)  # and its disk's number
+    assert _zip64_sizes(disk, 0xFFFFFFFF, 0xFFFFFFFF) == (4 << 32, 5 << 32)
+    assert _zip64_sizes(timestamp, 7, 9) == (7, 9)
+    assert _zip64_sizes(b"", 7, 9) == (7, 9)
+
+
+def _local(name: str, data: bytes) -> bytes:
+    """Return a zip of one stored member: its local header and data, then its directory's signature.
+
+    That is all a forward read needs: the signature shows the member's sizes were its own.
+    """
+    encoded = name.encode()
+    header = struct.pack(
+        "<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0, zlib.crc32(data), len(data), len(data), len(encoded), 0
+    )
+    return header + encoded + data + b"PK\x01\x02"
+
+
+async def test_a_zip_stored_however_deep_in_the_zip_raises_without_recursing() -> None:
+    async def streamed(body: bytes) -> bytes:
+        return b"".join([text async for text in fr.stream_zip(chunked(body, 7), member=_X_CSV, nested=True)])
+
+    assert await streamed(_local("a.zip", _local("x.csv", b"a\n"))) == b"a\n"
+    deep = _local("x.csv", b"a\n")
+    for _ in range(1000):
+        deep = _local("a.zip", deep)
+    with pytest.raises(ReadError, match=r"^the zip's 'a\.zip' is a zip in the zip stored in the zip, which is not"):
+        await streamed(deep)
+
+
+# --- Text -------------------------------------------------------------------------------------------------------------
+
+
+class _Pair(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    value: Annotated[float, Label("Value")]
+
+
+_PAIRS = fr.Reader(_Pair, fr.Csv())
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [(b"", "the body is empty"), (b"  \n", "the body is empty"), (b"Name,Value\n", "the body is a header and no rows")],
+    ids=["no bytes", "whitespace", "a header alone"],
+)
+def test_a_body_with_nothing_to_read_is_empty(body: bytes, message: str) -> None:
+    with pytest.raises(EmptyBodyError, match=f"^{message}$"):
+        _PAIRS.rows(body)
+
+
+def test_a_short_row_is_ragged_naming_its_line() -> None:
+    # 7.x numbered the row among the rows (2), next by its line in the file (3)
+    with pytest.raises(RaggedRowError, match=r"^row 3 has 1 fields, not the header's 2$") as raised:
+        _PAIRS.rows(b"Name,Value\na,1\nb\n")
+    assert raised.value.row == 3
+
+
+def test_a_header_that_is_not_the_labels_is_named() -> None:
+    with pytest.raises(UnknownLayoutError, match=r"^the header \['NAME', 'VALUE'\] is not \['Name', 'Value'\]$"):
+        _PAIRS.rows(b"NAME,VALUE\na,1\n")
+    with pytest.raises(UnknownLayoutError, match=r"^the header \['Name'\] is not \['Name', 'Value'\]$"):
+        _PAIRS.rows(b"Name\na\n")
+
+
+@pytest.mark.parametrize("body", [b"Name,Value\n\xff,1\n", b"Na\xffme,Value\na,1\n"], ids=["a cell", "the header"])
+def test_bytes_that_are_not_utf8_are_an_encoding_error(body: bytes) -> None:
+    with pytest.raises(EncodingError, match=r"^the body is not UTF-8: "):
+        _PAIRS.rows(body)
+
+
+class _Stamped(msgspec.Struct, frozen=True, gc=False):
+    stamp: str
+    a: Annotated[str, Label("A")]
+
+
+def test_a_title_or_a_trailer_that_is_not_utf8_is_an_encoding_error() -> None:
+    # 7.x read the table first and refused the trailer's or the title's text; next splits the whole body, refusing it
+    trailer = fr.Reader(_Stamped, fr.Csv(), table=fr.Trailer(re.compile(r"at (?P<stamp>.+)")))
+    title = fr.Reader(_Stamped, fr.Csv(), table=fr.Titled([re.compile(r"at (?P<stamp>.+)")]))
+    for read, body in ((trailer.rows, b"A\nx\nat caf\xe9\n"), (title.rows, b"at caf\xe9\nA\nx\n")):
+        with pytest.raises(EncodingError, match=r"^the body is not UTF-8: "):
+            read(body)
+
+
+def test_a_crlf_body_ending_in_a_cr_alone_was_cut() -> None:
+    """A cut between a CRLF's CR and LF left a line ending that looks whole, and the rows after it unread."""
+    with pytest.raises(TruncatedFileError, match=r"between the CR and the LF: it was cut$"):
+        fr.Reader(_Pair, fr.Csv(final_line_ending=True)).rows(b"Name,Value\r\na,1\r\nb,2\r")
+
+
+@pytest.mark.parametrize(("body", "row"), [(b'a\n"', 2), (b'a\n1\n"', 3)])
+def test_a_quote_left_open_at_the_end_was_cut(body: bytes, row: int) -> None:
+    """Bodies polars' CSV reader panicked on: next splits them as ``csv`` does, a cell open to their end."""
+    with pytest.raises(TruncatedFileError, match=rf"^row {row}: unexpected end of data$"):
+        fr.Reader(_Row, fr.Csv()).rows(body)
+
+
+class _Panicking:
+    """A format whose grid panics in polars' Rust code: polars' CSV reader on an unclosed quote, read directly."""
+
+    def grid(self, stream: fx.Stream, read: fx.ReadContext) -> fx.Grid:
+        del read
+        pl.read_csv(stream.read(), schema={"a": pl.Int64})
+        raise AssertionError  # polars panics first
+
+
+def test_a_rust_panic_in_a_stage_is_a_read_error_caused_by_the_panic() -> None:
+    with pytest.raises(ReadError, match=r"^the body made the reader's Rust code panic") as raised:
+        fr.Reader(_Row, _Panicking()).frame(b'a\n"')
+    assert type(raised.value.__cause__).__name__ == "PanicException"
+
+
+class _Counted(msgspec.Struct, frozen=True, gc=False):
+    count: Annotated[int, Label("Count")]
+    value: Annotated[float, Label("Value")]
+
+
+def test_a_mistyped_csv_cell_is_named_by_the_line_its_row_opens_on() -> None:
+    # 7.x numbered each row among the rows (3, 2); next numbers it by the line it opens on (5, 3)
+    with pytest.raises(ReadError, match=r"^the 'Value' cell '1\.5\.' is not a number: row 5$"):
+        _PAIRS.rows(b'Name,Value\na,1\n"b\nc",2\nd,1.5.\n')
+    with pytest.raises(ReadError, match=r"^the 'Count' cell '1\.5' is not a whole number: row 3$"):
+        fr.Reader(_Counted, fr.Csv()).rows(b"Count,Value\n1,1\n1.5,2\n")
+
+
+class _Volume(msgspec.Struct, frozen=True, gc=False):
+    symbol: Annotated[str, Label("Symbol")]
+    volume: Annotated[int, Label("Volume")]
+
+
+class _Named(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    count: Annotated[int, Label("Count")]
+
+
+def test_a_table_opens_only_where_a_row_begins_with_its_pattern_by_the_pattern_s_own_flags() -> None:
+    body = b"Symbol|Volume\nA Symbol|1\nSymbol|Volume\nB|2\n"
+    sections = [fr.Sectioned(re.compile("Symbol"), at=at, count=2) for at in (0, 1)]
+    first, second = (fr.Reader(_Volume, fr.Csv(separator="|"), table=table) for table in sections)
+    assert first.rows(body) == [_Volume("A Symbol", 1)]
+    assert second.rows(body) == [_Volume("B", 2)]
+    with pytest.raises(UnknownLayoutError, match=r"^the body has 1 tables, at rows \[1\], not 2 from its first row$"):
+        first.rows(b"Symbol|Volume\nA Symbol|1\n")
+    for pattern in (re.compile(r"(?i)name,count"), re.compile(r"NAME,COUNT", re.IGNORECASE)):
+        reader = fr.Reader(_Named, fr.Csv(), table=fr.Sectioned(pattern, at=1, count=2))
+        assert reader.rows(b"Name,Count\na,1\nName,Count\nb,2\n") == [_Named("b", 2)]
+
+
+class _Found(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    value: Annotated[int | None, Label("Value")]
+    note: Annotated[str | None, Label("Note")]
+
+
+def test_a_found_table_s_row_narrower_than_its_header_is_ragged() -> None:
+    reader = fr.Reader(_Found, fr.Csv(), table=fr.Found(key="name"))
+    for body, cells in (
+        (b"Name,Value,Note\nA,1,x\nB,2", "2 cells.*'B', '2'"),
+        (b"Name,Value,Note\nA,1,x\nB\n", "1 cells"),
+    ):
+        with pytest.raises(RaggedRowError, match=rf"^row 3 has {cells}"):
+            reader.rows(body)
+    assert reader.rows(b"Name,Value,Note\n\n---\nA,1,x\n") == [_Found("A", 1, "x")]
+
+
+class _Long(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, Label("date"), Format("%Y-%m-%d")]
+    written: str
+    contract: str
+    volume: int | None
+
+
+def test_a_trailer_or_a_title_states_a_field_of_a_long_table() -> None:
+    long = fr.Long(keys=re.compile(r"VX[0-9]"))
+    trailed = fr.Reader(_Long, fr.Csv(), table=fr.Trailer(re.compile(r"written (?P<written>\S+)")), shape=long)
+    titled = fr.Reader(_Long, fr.Csv(), table=fr.Titled([re.compile(r"written (?P<written>\S+)")]), shape=long)
+    expected = [_Long(dt.date(2024, 10, 14), "now", "VX1", 1644), _Long(dt.date(2024, 10, 14), "now", "VX2", 1976)]
+    assert trailed.rows(b"date,VX1,VX2\n2024-10-14,1644,1976\nwritten now\n") == expected
+    assert titled.rows(b"written now\ndate,VX1,VX2\n2024-10-14,1644,1976\n") == expected
+
+
+class _Day(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, Format("%Y%m%d")]
+    symbol: Annotated[str, Label("Symbol")]
+    volume: Annotated[int | None, Label("Volume")]
+
+
+def test_a_field_a_part_s_name_states_is_in_no_header() -> None:
+    days = re.compile(r"f(?P<day>\d{8})\.csv")
+    body = _zip(("f20240101.csv", b"Symbol,Volume\nA,1\n"), ("f20240102.csv", b"Symbol\nB\n"))
+    expected = [_Day(dt.date(2024, 1, 1), "A", 1), _Day(dt.date(2024, 1, 2), "B", None)]
+    for rule in (fr.Headers(lacking=((), ("volume",))), fr.Named()):
+        reader = fr.Reader(_Day, fr.Csv(), table=fr.Header(header=rule), source=fr.Zip(days, every=True))
+        assert reader.rows(body) == expected
+    named = fr.Reader(_Day, fr.Csv(), table=fr.Header(header=fr.Named()), source=fr.Zip(days, every=True))
+    with pytest.raises(UnknownLayoutError, match=r"names \['day'\], which are no field's labels$"):
+        named.rows(_zip(("f20240101.csv", b"day,Symbol,Volume\n1,A,1\n")))
+
+
+# --- Cells ------------------------------------------------------------------------------------------------------------
+
+
+class _Numbers(msgspec.Struct, frozen=True, gc=False):
+    n: Annotated[int | None, Label("n")]
+    f: Annotated[float | None, Label("f")]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b"n,f\n 5,1\n", r"the 'n' cell ' 5' is not a whole number: row 2"),
+        (b"n,f\n1,2\n\t5,1\n", r"the 'n' cell '\\t5' is not a whole number: row 3"),
+        (b'n,f\n" 5",1\n', r"the 'n' cell ' 5' is not a whole number: row 2"),
+        (b"n,f\n5, 1.5\n", r"the 'f' cell ' 1\.5' is not a number: row 2"),
+        (b"n,f\n5,1.5 \n", r"the 'f' cell '1\.5 ' is not a number: row 2"),
+        (b"n,f\n1,0\n5,1e-400\n", r"the 'f' cell '1e-400' is not a number a float holds: it underflows to 0\.0: row 3"),
+        (b"n,f\n5,-0.000e-999\n5,-2E-500\n", r"the 'f' cell '-2E-500' is not a number a float holds: it underflows"),
+    ],
+    ids=["leading space", "leading tab", "quoted", "float", "trailing space", "underflow", "underflow among zeros"],
+)
+def test_a_padded_or_underflowing_number_raises_naming_its_label_and_line(body: bytes, message: str) -> None:
+    with pytest.raises(ReadError, match=f"^{message}"):
+        fr.Reader(_Numbers, fr.Csv()).rows(body)
+
+
+def test_every_number_polars_parses_still_reads_and_a_blank_cell_is_no_value() -> None:
+    body = b'n,f\n+5,.5\n-0,1.\n05,1E+05\n,0e5\n"",-0\n  ,  \n7,1e-5\n'
+    assert fr.Reader(_Numbers, fr.Csv()).rows(body) == [
+        _Numbers(5, 0.5),
+        _Numbers(0, 1.0),
+        _Numbers(5, 100000.0),
+        _Numbers(None, 0.0),
+        _Numbers(None, -0.0),
+        _Numbers(None, None),
+        _Numbers(7, 1e-5),
+    ]
+
+
+class _Place(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str | None, Label("name")]
+    n: Annotated[int, Label("n")]
+
+
+class _Spaced(msgspec.Struct, frozen=True, gc=False):
+    n: Annotated[int, Label("a number")]
+
+
+@pytest.mark.parametrize(
+    ("row", "body", "message"),
+    [
+        (_Place, b"name,n\nPlace a,5\nPlace b, 6\n", r"the 'n' cell ' 6' is not a whole number: row 3"),
+        (_Place, b"name,n\nPlace\ta,5\nPlace b,\t6\n", r"the 'n' cell '\\t6' is not a whole number: row 3"),
+        (_Place, b'name,n\n"a, b c",1\nd, 2\n', r"the 'n' cell ' 2' is not a whole number: row 3"),
+        (_Spaced, b"a number\n 5\n", r"the 'a number' cell ' 5' is not a whole number: row 2"),
+    ],
+    ids=["beside text with spaces", "beside text with tabs", "beside a quoted cell", "under a heading with a space"],
+)
+def test_a_padded_number_beside_blanks_in_other_cells_raises(
+    row: type[msgspec.Struct], body: bytes, message: str
+) -> None:
+    with pytest.raises(ReadError, match=f"^{message}$"):
+        fr.Reader(row, fr.Csv()).rows(body)
+
+
+def test_a_zero_beside_an_exponent_in_text_reads() -> None:
+    class Noted(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("name")]
+        f: Annotated[float, Label("f")]
+
+    assert fr.Reader(Noted, fr.Csv()).rows(b"name,f\nsee e-1,0\n") == [Noted("see e-1", 0.0)]
+
+
+def test_a_padded_cell_in_a_long_table_raises_too() -> None:
+    class Keyed(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[dt.date, Label("date"), Format("%Y-%m-%d")]
+        contract: str
+        volume: int | None
+
+    # 7.x named the key's heading (VX2) and the row among the rows (1); next names the value field, and the line
+    reader = fr.Reader(Keyed, fr.Csv(), shape=fr.Long(keys=re.compile(r"VX[0-9]")))
+    with pytest.raises(ReadError, match=r"^the 'volume' cell ' 2' is not a whole number: row 2$"):
+        reader.rows(b"date,VX1,VX2\n2024-10-14,1, 2\n")
+
+
+class _Held(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    held: Annotated[bool, Label("Held")]
+
+
+@pytest.mark.parametrize("word", ["True", "TRUE", "1", "yes"])
+def test_a_csv_boolean_is_true_or_false_exactly(word: str) -> None:
+    reader = fr.Reader(_Held, fr.Csv())
+    assert reader.rows(b"Name,Held\na,true\nb,false\n") == [_Held("a", held=True), _Held("b", held=False)]
+    with pytest.raises(ReadError, match=f"^the 'Held' cell '{word}' is not a true or false: row 3$"):
+        reader.rows(f"Name,Held\na,true\nb,{word}\n".encode())
+
+
+def test_a_flag_s_cell_is_one_of_its_words_and_one_among_few_distinct_cells_is_named_by_its_line() -> None:
+    class Open(msgspec.Struct, frozen=True, gc=False):
+        open: Annotated[bool, Label("Open"), Flag("Y", "N")]
+
+    reader = fr.Reader(Open, fr.Csv())
+    assert reader.rows(b"Open\nY\nN\n") == [Open(open=True), Open(open=False)]
+    with pytest.raises(ReadError, match=r"^the 'Open' cell 'y' is not 'Y' or 'N': row 4$"):
+        reader.rows(b"Open\nY\nN\ny\n")
+    # A column of few distinct cells is typed a cell once, then whole again to name the row of the one refused.
+    with pytest.raises(ReadError, match=r"^the 'Open' cell 'y' is not 'Y' or 'N': row 7$"):
+        reader.rows(b"Open\nY\nY\nY\nY\nN\ny\n")
+
+
+def test_a_literal_of_whole_numbers_reads_as_ints_and_refuses_another_value() -> None:
+    class Coded(msgspec.Struct, frozen=True, gc=False):
+        code: Annotated[Literal[1, 2] | None, Label("k")]
+
+    reader = fr.Reader(Coded, fr.Csv())
+    assert reader.frame(b"k\n1\n").schema == {"code": pl.Int64}
+    assert reader.rows(b"k\n1\n\n2\n") == [Coded(1), Coded(None), Coded(2)]
+    with pytest.raises(ReadError, match=r"^the 'k' cell 3 is not one of its values \[1, 2\]: row 3$"):
+        reader.rows(b"k\n1\n3\n")
+
+
+def test_text_outside_a_literal_s_values_is_refused_by_every_reader() -> None:
+    class Lettered(msgspec.Struct, frozen=True, gc=False):
+        letter: Annotated[Literal["A", "B"], Label("k")]
+
+    assert fr.Reader(Lettered, fr.Csv()).rows(b"k\nA\nB\n") == [Lettered("A"), Lettered("B")]
+    message = r"^the 'k' cell 'Z' is not one of its values \['A', 'B'\]: row {}$"
+    with pytest.raises(ReadError, match=message.format(2)):
+        fr.Reader(Lettered, fr.Csv()).rows(b"k\nZ\n")
+    with pytest.raises(ReadError, match=message.format(4)):
+        fr.Reader(Lettered, fr.Csv(), table=fr.Cut()).rows(b"k\nA\n\nZ\n")
+    with pytest.raises(ReadError, match=message.format(3)):
+        fr.Reader(Lettered, fr.Sheet(), table=fr.Cut()).rows(workbook({"S": [["k"], ["A"], ["Z"]]}))
+
+
+class _Dated(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, Label("d"), Format("%m/%d/%y")]
+
+
+class _Month(msgspec.Struct, frozen=True, gc=False):
+    day: Annotated[dt.date, Label("d"), Format("%b-%y")]
+
+
+class _Zoned(msgspec.Struct, frozen=True, gc=False):
+    at: Annotated[dt.datetime, Label("d"), Format("%m/%d/%y %H:%M", time_zone="America/New_York")]
+
+
+@pytest.mark.parametrize("year", ["68", "69", "70"])
+def test_a_two_digit_year_of_a_date_and_a_period_reads_as_strptime_reads_it(year: str) -> None:
+    expected = dt.datetime.strptime(f"01/02/{year}", "%m/%d/%y").date()
+    assert fr.Reader(_Dated, fr.Csv()).rows(f"d\n01/02/{year}\n".encode()) == [_Dated(expected)]
+    assert fr.Reader(_Month, fr.Csv()).rows(f"d\nJan-{year}\n".encode()) == [_Month(expected.replace(day=1))]
+
+
+def test_a_two_digit_year_of_a_time_in_a_zone_reads_as_strptime_reads_it_too() -> None:
+    (row,) = fr.Reader(_Zoned, fr.Csv()).rows(b"d\n01/02/69 10:00\n")
+    assert (row.at.year, row.at.hour, str(row.at.tzinfo)) == (1969, 10, "America/New_York")
+
+
+def test_a_time_that_is_no_one_moment_in_its_zone_raises() -> None:
+    class Local(msgspec.Struct, frozen=True, gc=False):
+        at: Annotated[dt.datetime, Label("AT"), Format("%m/%d/%Y %H:%M", time_zone="America/New_York")]
+
+    for cell in ("11/01/2026 01:30", "03/08/2026 02:30"):  # the hour the clocks repeat, and the one they skip
+        with pytest.raises(ReadError, match=r"^the 'AT' column holds a time that is no one moment in its zone: "):
+            fr.Reader(Local, fr.Csv()).rows(f"AT\n{cell}\n".encode())
+
+
+def _built(annotation: object) -> fr.Reader[msgspec.Struct]:
+    return fr.Reader(msgspec.defstruct("Row", [("x", annotation)]), fr.Csv())
+
+
+@pytest.mark.parametrize(
+    ("annotation", "message"),
+    [
+        (Annotated[int | str, Label("x")], r"^the field 'x': the type int \| str is a union of .*, and a column holds"),
+        (Annotated[Literal[True, False], Label("x")], r"^the field 'x': the Literal \[True, False\] is not of whole"),
+        (Annotated[Literal[1, "a"], Label("x")], r"^the field 'x': the Literal \[1, 'a'\] is not of whole numbers"),
+        (
+            typing.cast("typing.Any", Annotated)[typing.cast("typing.Any", Literal)[1.5], Label("x")],  # no type form
+            r"^the field 'x': the Literal \[1\.5\] is not of whole numbers alone nor of text alone",
+        ),
+        (Annotated[dt.timedelta, Label("x")], r"^the field 'x' is a timedelta, which no column reads$"),
+    ],
+    ids=["a union", "booleans", "mixed", "floats", "a timedelta"],
+)
+def test_a_field_no_column_reads_is_refused_when_built(annotation: object, message: str) -> None:
+    with pytest.raises(LayoutError, match=message):
+        _built(annotation)
+
+
+@pytest.mark.parametrize(
+    ("annotation", "message"),
+    [
+        (Annotated[str, Label("x"), Flag("Y", "N")], r"^the field 'x' is no boolean, so it takes no Flag$"),
+        (Annotated[bool, Label("x"), Flag("Y", "Y")], r"^the field 'x''s Flag writes true and false both as 'Y'"),
+        (Annotated[int, Label("x"), Shape("[0-9]+")], r"^the field 'x' is no text, so it takes no Shape$"),
+        (Annotated[str, Label("x"), Shape(r"(?<!x)a+")], r"^the field 'x''s Shape '\(\?<!x\)a\+' is no regex polars"),
+        (Annotated[str, Label("x"), Shape(r"a+\Z")], r"^the field 'x''s Shape 'a\+\\\\Z' is no regex polars compiles"),
+        (Annotated[str, Label("x"), Shape("[unclosed")], r"^the field 'x''s Shape '\[unclosed' is no regex polars"),
+    ],
+    ids=["a flag on text", "a flag of one word", "a shape on a number", "look-behind", "\\Z", "invalid"],
+)
+def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object, message: str) -> None:
+    with pytest.raises(LayoutError, match=message):
+        _built(annotation)
+
+
+_NOT_WRITTEN = r"^the field 'x''s Format '{}' is no {} polars reads and writes: "
+_PERIOD = r"writes no day, so it writes a period: %Y \(or %y\) and at most one of"
+
+
+@pytest.mark.parametrize(
+    ("annotation", "message"),
+    [
+        (
+            Annotated[dt.datetime, Label("x"), Format("%Y-%m-%d %H:%M", time_zone="Not/AZone")],
+            r"^the field 'x''s Format names the zone 'Not/AZone', which is no zone polars knows$",
+        ),
+        (Annotated[dt.date, Label("x"), Format("%Y-%m-%d %H:%M")], _NOT_WRITTEN.format("%Y-%m-%d %H:%M", "date")),
+        (Annotated[dt.date, Label("x"), Format("%Y-%m-%d %I %p")], _NOT_WRITTEN.format("%Y-%m-%d %I %p", "date")),
+        (Annotated[dt.date, Label("x"), Format("%Y-%m-%d %S")], _NOT_WRITTEN.format("%Y-%m-%d %S", "date")),
+        (Annotated[dt.time, Label("x"), Format("%H:%M %Y")], _NOT_WRITTEN.format("%H:%M %Y", "time of day")),
+        *(
+            (
+                Annotated[dt.datetime, Label("x"), Format(written, time_zone=zone)],
+                rf"^the field 'x''s Format '{written}' writes a zone in its cells, which no time is read in exactly",
+            )
+            for written in ("%Y-%m-%d %H:%M%z", "%Y-%m-%d %H:%M %:z", "%Y-%m-%d %H:%M %Z")
+            for zone in (None, "UTC")
+        ),
+        (
+            Annotated[dt.date, Label("x"), Format("%Y", time_zone="UTC")],
+            r"^the date field 'x' has no time, so its Format takes no zone$",
+        ),
+        (
+            Annotated[dt.time, Label("x"), Format("%H:%M", time_zone="UTC")],
+            r"^the time-of-day field 'x' has no date, so its Format takes no zone$",
+        ),
+        (
+            Annotated[dt.date, Label("x"), Format("%Y-%m-%d", end=True)],
+            r"^the field 'x' is no period, so its Format '%Y-%m-%d' has no end$",
+        ),
+        (
+            Annotated[dt.datetime, Label("x"), Format("%YQ%q")],
+            r"^the field 'x' is no date, so its Format '%YQ%q' writes no quarter$",
+        ),
+        (Annotated[dt.date, Label("x"), Format("%YQ%q %m")], r"^the date format '%YQ%q %m' " + _PERIOD),
+        (Annotated[dt.date, Label("x"), Format("%Y", alternatives=("%Y%yQ%q",))], r"^the date format '%Y%yQ%q' "),
+        (Annotated[dt.date, Label("x"), Format("%m")], r"^the date format '%m' " + _PERIOD),
+    ],
+)
+def test_a_format_its_field_is_not_written_in_is_refused_when_built(annotation: object, message: str) -> None:
+    with pytest.raises(LayoutError, match=message):
+        _built(annotation)
+
+
+def test_a_literal_percent_before_a_z_is_text() -> None:
+    reader = _built(Annotated[dt.date, Label("x"), Format("%Y-%m-%d %%z")])
+    assert reader.frame(b"x\n2026-01-02 %z\n")["x"].to_list() == [dt.date(2026, 1, 2)]
+
+
+def test_a_bare_date_is_iso_8601_s_where_7x_needed_its_format() -> None:
+    class Undated(msgspec.Struct, frozen=True, gc=False):
+        day: Annotated[dt.date, Label("Day")]
+
+    assert fr.Reader(Undated, fr.Csv()).rows(b"Day\n2026-01-02\n") == [Undated(dt.date(2026, 1, 2))]
+
+
+class _Count(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    count: Annotated[int, Label("N")]
+
+
+@pytest.mark.parametrize(
+    ("body", "header_row", "row"),
+    [
+        (b"Name,N\na,1\n\nb,x\n", 1, 4),
+        (b"title\n\nName,N\na,1\nb,x\n", 3, 5),
+        (b'Name,N\n"a\nb",1\nc,x\n', 1, 4),  # 7.x: row 3, the grid's third row; next: the line it opens on
+    ],
+    ids=["a blank row", "a title over the header", "a quoted line break"],
+)
+def test_a_grid_s_mistyped_cell_is_named_by_the_file_s_row(body: bytes, header_row: int, row: int) -> None:
+    with pytest.raises(ReadError, match=f"^the 'N' cell 'x' is not a whole number: row {row}$"):
+        fr.Reader(_Count, fr.Csv(), table=fr.Cut(header_row=header_row)).rows(body)
+
+
+def test_a_sheet_s_cell_is_named_by_the_sheet_s_row() -> None:
+    # 7.x read the sheet's cells as text ("is not a whole number"); next refuses a text cell in a number's column
+    body = workbook({"S": [["title"], [None], ["Name", "N"], ["a", 1], [None], ["b", "x"]]})
+    with pytest.raises(ReadError, match=r"^the 'N' cell 'x' is not a number cell: row 6$"):
+        fr.Reader(_Count, fr.Sheet(), table=fr.Cut(header_row=3)).rows(body)
+
+
+def _biff_record(kind: int, row: int, column: int, value: bytes) -> bytes:
+    body = struct.pack("<HHH", row, column, 0) + value
+    return struct.pack("<HH", kind, len(body)) + body
+
+
+def _biff_text(row: int, column: int, label: str) -> bytes:
+    return _biff_record(0x0204, row, column, struct.pack("<H", len(label)) + label.encode("latin-1"))
+
+
+def test_a_biff_sheet_s_cell_is_named_by_the_sheet_s_row() -> None:
+    # A BIFF3 worksheet: its BOF, a header, row 2, row 3 empty, row 4 holding text in the whole-number column.
+    cells = [_biff_text(0, 0, "Name"), _biff_text(0, 1, "N"), _biff_text(1, 0, "a")]
+    cells += [_biff_record(0x0203, 1, 1, struct.pack("<d", 1)), _biff_text(3, 0, "b"), _biff_text(3, 1, "x")]
+    bof = struct.pack("<HH", 0x0209, 6) + struct.pack("<HHH", 0, 0x10, 0)
+    body = bof + b"".join(cells) + struct.pack("<HH", 0x000A, 0)
+    with pytest.raises(ReadError, match=r"^the 'N' cell 'x' is not a number cell: row 4$"):
+        fr.Reader(_Count, fr.Sheet(blank_rows="drop")).rows(body)
+
+
+class _Measured(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name"), Shape(r"[a-z]+")]
+    rate: Annotated[float, Label("Rate")]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b"Name,Rate\na,1\n\nb,\n", r"^the \['Rate'\] columns have an empty cell.*: row 4$"),
+        (b"Name,Rate\na,1\n\nb,nan\n", r"^the \['Rate'\] column holds NaN or an infinity.*: row 4$"),
+        (b"Name,Rate\na,1\n\nB,2\n", r"^the 'Name' cell 'B' is not of its shape '\[a-z\]\+': row 4$"),
+    ],
+    ids=["empty", "NaN", "shape"],
+)
+def test_a_grid_s_frame_checks_name_the_file_s_row(body: bytes, message: str) -> None:
+    with pytest.raises(ReadError, match=message):
+        fr.Reader(_Measured, fr.Csv(), table=fr.Cut()).rows(body)
+
+
+def test_a_grid_s_cleaned_cell_is_named_by_the_file_s_row() -> None:
+    # 7.x said the cell was "not a number grouped in thousands"; next types the cleaned cell as its field's number
+    reader = fr.Reader(_Count, fr.Csv(), table=fr.Cut(header_row=3), cells=[fr.Thousands()])
+    with pytest.raises(ReadError, match=r"^the 'N' cell '1,00' is not a whole number: row 5$"):
+        reader.rows(b't\n\nName,N\nx,"1,000"\ny,"1,00"\n')
+
+
+def test_a_shared_reader_names_each_read_s_own_row() -> None:
+    reader = fr.Reader(_Count, fr.Csv(), table=fr.Cut())
+    assert reader.rows(b"Name,N\n\n\na,1\n") == [_Count("a", 1)]
+    with pytest.raises(ReadError, match=r"row 2$"):
+        reader.rows(b"Name,N\nb,x\n")
+
+
+def test_an_empty_cell_and_a_nan_name_the_header_s_label() -> None:
+    class Rated(msgspec.Struct, frozen=True, gc=False):
+        rate: Annotated[float, Label("Rate")]
+        code: Annotated[str, Label("Series Code")]
+
+    with pytest.raises(ReadError, match=r"^the \['Series Code'\] columns have an empty cell"):
+        fr.Reader(Rated, fr.Csv()).rows(b"Rate,Series Code\n1,\n")
+    with pytest.raises(ReadError, match=r"^the \['Rate'\] column holds NaN"):
+        fr.Reader(Rated, fr.Csv()).rows(b"Rate,Series Code\nNaN,A\n")
+    with pytest.raises(ReadError, match=r"^the \['Volume'\] columns have an empty cell"):
+        fr.Reader(_Volume, fr.Csv(), table=fr.Header(header=fr.Named())).rows(b"Symbol,Volume\nA,\n")
+
+
+class _Words(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str | None, Label("Name")]
+    count: Annotated[int | None, Label("N")]
+    note: Annotated[str, Label("Note"), AsWritten()]
+
+
+def test_a_cleaned_cell_that_is_a_word_for_none_holds_none_and_without_the_words_is_its_text() -> None:
+    padded = fr.Reader(_Words, fr.Csv(separator="|"), cells=[fr.Padded()], null_values=["NA", "--"])
+    assert padded.rows(b"Name|N|Note\n NA |--|NA\nx| 2 |y\n") == [_Words(None, None, "NA"), _Words("x", 2, "y")]
+    with pytest.raises(ReadError, match=r"^the 'N' cell '--' is not a whole number: row 2$"):
+        fr.Reader(_Words, fr.Csv(separator="|"), cells=[fr.Padded()]).rows(b"Name|N|Note\nNA|--|x\n")
+    for table in (None, fr.Cut()):
+        reader = fr.Reader(_Words, fr.Csv(), table=table, null_values=["NA"])
+        assert reader.rows(b"Name,N,Note\nNA,NA,x\n") == [_Words(None, None, "x")]
+
+
+def test_a_padded_or_a_quoted_word_for_none_holds_none() -> None:
+    class Text(msgspec.Struct, frozen=True, gc=False):
+        a: Annotated[str | None, Label("A")]
+        b: Annotated[str | None, Label("B")]
+
+    padded = fr.Reader(Text, fr.Csv(), cells=[fr.Padded()], null_values=["NA"])
+    assert padded.rows(b"A,B\n NA ,x\nNA,y\n") == [Text(None, "x"), Text(None, "y")]
+    assert fr.Reader(Text, fr.Csv(), null_values=["NA"]).rows(b'A,B\n"NA",x\n') == [Text(None, "x")]
+
+
+def test_a_given_value_is_typed_as_its_field_not_coerced() -> None:
+    class Coded(msgspec.Struct, frozen=True, gc=False):
+        code: int
+        name: Annotated[str, Label("Name")]
+
+    assert fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3"})).rows(b"Name\na\n") == [Coded(3, "a")]
+    with pytest.raises(ReadError, match=r"^the 'code' cell '3\.7' is not a whole number: row 1$"):
+        fr.Reader(Coded, fr.Csv(), table=fr.Given({"code": "3.7"})).rows(b"Name\na\n")
+
+
+def test_a_csv_splits_by_any_one_character_and_takes_a_quote_of_one() -> None:
+    # 7.x's CsvFile refused a separator of two bytes (CsvText took one); next's Csv takes any one character
+    class Pair(msgspec.Struct, frozen=True, gc=False):
+        a: str
+        b: str
+
+    assert fr.Reader(Pair, fr.Csv(separator="é")).rows("aéb\nxéy\n".encode()) == [Pair("x", "y")]
+    with pytest.raises(LayoutError, match=r"^the Csv quote is \"''\", not one character that ends no line$"):
+        fr.Csv(quote="''")
+
+
+# --- SDMX -------------------------------------------------------------------------------------------------------------
+
+
+_MANY = sdmx.message(*[sdmx.one(f"S{n}".encode(), sdmx.TWO) for n in range(2000)])
+
+
+def test_a_streamed_message_s_end_is_its_last_byte_that_is_no_whitespace() -> None:
+    stream = _sdmx._Metered("the body", io.BytesIO(b"<a>\n<b>1</b"))
+    while stream.read(4):
+        pass
+    assert stream.end == (2, 7)
+    blank = _sdmx._Metered("the body", io.BytesIO(b"<a>1\n" + b" " * 8))
+    while blank.read(4):
+        pass
+    assert blank.end == (1, 4)
+
+
+def test_a_message_holding_too_much_outside_its_series_raises_as_it_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_sdmx, "_LOOSE", 1 << 16)
+    header = b"<message:Header>" + b"<h/>" * (1 << 16) + b"</message:Header>"
+    body = sdmx.message(sdmx.GOOD).replace(b"><x:DataSet", b">" + header + b"<x:DataSet", 1)
+    stray = sdmx.message(b"<x:note>" + b"<h/>" * (1 << 16) + b"</x:note>", sdmx.GOOD)
+    for held in (body, stray):
+        with pytest.raises(ReadError, match=r"^the body holds over 65536 bytes outside its series$"):
+            _observations().frame(held)
+    assert len(_MANY) > 1 << 18  # far past it, all of it series
+    assert len(_observations().rows(_MANY)) == 4000
+
+
+def test_a_stray_element_between_series_is_named_by_its_tag_alone() -> None:
+    body = sdmx.message(b"<x:note>" + b"<h/>" * 1000 + b"</x:note>", sdmx.GOOD)
+    with pytest.raises(
+        UnknownLayoutError, match=r"^in the D data set, the body holds <\{urn:x\}note> where a series should be$"
+    ):
+        _observations().frame(body)
+
+
+def test_a_series_whose_prefix_no_namespace_binds_is_other_than_series() -> None:
+    body = sdmx.message(sdmx.GOOD).replace(
+        b"<x:DataSet", b'<x:DataSet id="E">' + sdmx.GOOD + b"</x:DataSet><x:DataSet", 1
+    )
+    with pytest.raises(UnknownLayoutError, match=r"^in the E data set, the body holds other than series$"):
+        _observations().frame(body)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            sdmx.message(sdmx.one(b"S1", sdmx.TWO + sdmx.NOTE % b"T", note=b"")),
+            r"^a series of the D data set of the body holds other than its annotations and observations$",
+        ),
+        (
+            sdmx.message(sdmx.one(b"S1", sdmx.TWO.replace(b"/>", b' OBS_CONF="F"/>', 1))),
+            r"of the D data set of the body carries other than \['TIME_PERIOD', 'OBS_VALUE', 'OBS_STATUS'\]$",
+        ),
+    ],
+    ids=["annotations after its observations", "an observation's attribute of no field"],
+)
+def test_a_series_the_observations_cannot_read_raises(body: bytes, message: str) -> None:
+    with pytest.raises(UnknownLayoutError, match=message):
+        _observations().frame(body)
+
+
+def test_a_message_cut_short_is_truncated() -> None:
+    with pytest.raises(TruncatedFileError, match=r"^the body is not well-formed XML: expected '>'"):
+        _observations().frame(sdmx.message(sdmx.GOOD)[:-20])
+
+
+def test_a_zipped_message_whose_member_will_not_inflate_raises_naming_it() -> None:
+    body = bytearray(_zip(("T.xml", sdmx.message(*[sdmx.one(f"S{n}".encode(), sdmx.TWO) for n in range(50)]))))
+    body[60] ^= 0xFF
+    with pytest.raises(CorruptArchiveError, match=r"^the zip's 'T\.xml' will not inflate") as raised:
+        _observations(fr.Zip(re.compile(r"[^/]*\.xml"))).frame(bytes(body))
+    assert raised.value.member == "T.xml"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_LZMA, zipfile.ZIP_BZIP2, zipfile.ZIP_DEFLATED])
+def test_a_zipped_message_damaged_past_its_start_raises_as_it_is_parsed(method: int) -> None:
+    body = bytearray(_zip(("T.xml", _MANY), method=method))
+    start, end = 30 + len("T.xml"), body.find(b"PK\x01\x02")  # the member's data, between its header and the directory
+    at = (start + end) // 2
+    body[at:end] = b"\xff" * (end - at)  # its first half inflates and parses, its second will not inflate
+    with pytest.raises(CorruptArchiveError, match=r"^the zip's 'T\.xml' will not inflate"):
+        _observations(fr.Zip(re.compile(r"[^/]*\.xml"))).frame(bytes(body))
+
+
+class _Priced(msgspec.Struct, frozen=True, gc=False):
+    """An SDMX-CSV observation: its ``OBS_VALUE`` NaN or an infinity in SDMX's words, and a price, which is neither."""
+
+    key: Annotated[str, Label("KEY")]
+    obs_value: Annotated[float | None, Label("OBS_VALUE"), NonFinite(nan="NaN", inf="INF", minus_inf="-INF")]
+    price: Annotated[float, Label("PRICE")]
+
+
+@pytest.mark.parametrize("cell", [b"nan", b"inf", b"-inf", b"1e400"])
+def test_only_obs_value_may_be_non_finite(cell: bytes) -> None:
+    reader = fr.Reader(_Priced, fr.Csv(final_line_ending=True))
+    with pytest.raises(ReadError, match=r"^the \['PRICE'\] column holds NaN or an infinity, which is no number here"):
+        reader.frame(b"KEY,OBS_VALUE,PRICE\r\nK,1.5," + cell + b"\r\n")
+    rows = reader.rows(b"KEY,OBS_VALUE,PRICE\r\nK,NaN,1\r\nK,INF,2\r\n")
+    assert rows[0].obs_value is not None
+    assert math.isnan(rows[0].obs_value)
+    assert rows[1].obs_value == math.inf
+
+
+class _Dataflow(msgspec.Struct, frozen=True, gc=False):
+    id: Annotated[str, Label("@id")]
+    name: Annotated[str, Label("com:Name")]
+
+
+class _Code(msgspec.Struct, frozen=True, gc=False):
+    code_list: Annotated[str, Label("../@id")]
+    code: Annotated[str, Label("@value")]
+    description: Annotated[str, Label("structure:Description")]
+
+
+_V21 = (
+    b'<mes:Structure xmlns:mes="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message"'
+    b' xmlns:str="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/structure"'
+    b' xmlns:com="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/common"><mes:Structures><str:Dataflows>'
+    b'<str:Dataflow id="EXR"><com:Name>Exchange Rates</com:Name></str:Dataflow>'
+    b"</str:Dataflows></mes:Structures></mes:Structure>"
+)
+_V10 = (
+    b'<message:Structure xmlns:message="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message"'
+    b' xmlns:structure="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/structure"><message:CodeLists>'
+    b'<structure:CodeList id="CL_FREQ"><structure:Code value="129">'
+    b"<structure:Description>Monthly</structure:Description></structure:Code></structure:CodeList>"
+    b"</message:CodeLists></message:Structure>"
+)
+_FLOWS = fr.Reader(
+    _Dataflow,
+    fr.XmlRecords(
+        root="mes:Structure",
+        record="mes:Structures/str:Dataflows/str:Dataflow",
+        namespaces={
+            "mes": "http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message",
+            "str": "http://www.sdmx.org/resources/sdmxml/schemas/v2_1/structure",
+            "com": "http://www.sdmx.org/resources/sdmxml/schemas/v2_1/common",
+        },
+    ),
+)
+
+
+def test_a_structure_message_reads_one_kind_of_structure_in_its_version_s_namespaces() -> None:
+    codes = fr.XmlRecords(
+        root="message:Structure",
+        record="message:CodeLists/structure:CodeList/structure:Code",
+        namespaces={
+            "message": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message",
+            "structure": "http://www.SDMX.org/resources/SDMXML/schemas/v1_0/structure",
+        },
+    )
+    assert _FLOWS.rows(_V21) == [_Dataflow("EXR", "Exchange Rates")]
+    assert fr.Reader(_Code, codes).rows(_V10) == [_Code("CL_FREQ", "129", "Monthly")]
+
+
+def test_a_structure_message_of_the_other_version_raises() -> None:
+    with pytest.raises(
+        UnknownLayoutError, match=r"^the document's root is <\{http://www\.SDMX\.org/.*\}Structure>, not"
+    ):
+        _FLOWS.rows(_V10)
+
+
+# --- XML --------------------------------------------------------------------------------------------------------------
+
+
+class _Leaf(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+
+
+_ROWS = fr.Reader(_Leaf, fr.Xml(root="rows", record="row"))
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        (b"<rows><row><Name>a</Name></row><row><Name>b", TruncatedFileError),
+        (b"<rows><row><Name>a</Name></row></rows", TruncatedFileError),
+        (b"<rows><row><Name>\xff</Name></row></rows>", EncodingError),
+        (b'<?xml version="1.0" encoding="bogus"?><rows/>', EncodingError),
+        (b"<rows><row><Name>a</Other></row></rows>", ReadError),
+        (b"<rows><row><Name>\x00</Name></row></rows>", ReadError),
+    ],
+    ids=["cut inside an element", "cut at its last byte", "bytes", "a charset", "a tag mismatch", "a character"],
+)
+def test_an_xml_body_cut_or_not_its_encoding_keeps_its_kind_and_any_other_fault_is_a_plain_read_error(
+    body: bytes, kind: type[ReadError]
+) -> None:
+    with pytest.raises(ReadError, match=r"^the body is not well-formed XML: ") as raised:
+        _ROWS.rows(body)
+    assert type(raised.value) is kind

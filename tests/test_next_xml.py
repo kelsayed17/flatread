@@ -1,5 +1,6 @@
-"""flatread.next's XML formats, Xml and XmlRecords, held to 7.x's XmlFile and NestedXml on the same bodies."""
+"""flatread.next's XML formats: Xml, a clean table of leaf elements, and XmlRecords, records found by XPath."""
 
+import datetime as dt
 import io
 import re
 import typing
@@ -12,78 +13,280 @@ import pytest
 from lxml import etree
 
 from flatread import next as fr
-from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
-from flatread.fields import Label
-from flatread.markup import NestedXml, XmlFile
-from tests.test_flat import _SEAT, _SEATS, _TABLE, _cells, _house, _Record, _Seat, _xml
+from flatread.errors import (
+    EmptyBodyError,
+    EncodingError,
+    LayoutError,
+    ReadError,
+    TruncatedFileError,
+    UnknownLayoutError,
+)
+from flatread.fields import Format, Label
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+
+class _Record(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, Label("Name")]
+    note: Annotated[str | None, Label("Note")]
+    year: Annotated[int, Label("Year")]
+    rate: Annotated[float | None, Label("Rate")]
+    open: Annotated[bool, Label("Open")]
+    day: Annotated[dt.date, Label("Day"), Format("%-m/%-d/%Y")]
+
+
+def _xml(*records: str, root: str = "Table") -> bytes:
+    """Return a document of *root* holding *records*, each a record's inner XML."""
+    return f"<{root}>{''.join(f'<Row>{r}</Row>' for r in records)}</{root}>".encode()
+
+
+def _cells(**cells: str) -> str:
+    """Return a record's elements, the defaults with *cells* replaced, in the struct's order."""
+    values = {"Name": "a", "Note": "x", "Year": "2008", "Rate": "1.5", "Open": "true", "Day": "1/14/2008"} | cells
+    return "".join(f"<{tag}>{text}</{tag}>" if text != "/" else f"<{tag}/>" for tag, text in values.items())
+
+
+class _Seat(msgspec.Struct, frozen=True, gc=False):
+    district: Annotated[str, Label("../@district")]
+    code: Annotated[str, Label("@code")]
+    rank: Annotated[int, Label("@rank")]
+    name: Annotated[str | None, Label("info/name")]
+    state: Annotated[str, Label("info/state/@postal")]
+    kind: Annotated[str, Label("local-name()")]
+    sworn: Annotated[dt.date | None, Label("info/sworn/@date"), Format("%Y%m%d")]
+    chair: Annotated[bool, Label("@chair")] = False
+
+
+_SEAT = (
+    '<committee code="AG" rank="1"><info><name>A</name><state postal="AK"/><sworn date="20250103"/></info></committee>'
+)
+
+
+def _house(*seats: str) -> bytes:
+    """Return a House of *seats*, each a seat's inner XML, the first in district 1, the second in 2."""
+    inner = "".join(f'<seat district="{n}">{seat}</seat>' for n, seat in enumerate(seats, 1))
+    return f"<House><seats>{inner}</seats></House>".encode()
+
 
 _XML = fr.Reader(_Record, fr.Xml(root="Table", record="Row"))
 _RECORDS = fr.Reader(_Seat, fr.XmlRecords(root="House", record="seats/seat/*"))
 
 
-def _outcome(read: Callable[[bytes], pl.DataFrame], body: bytes) -> object:
-    try:
-        return read(body).to_dicts()
-    except ReadError as e:
-        return type(e)
+def _check(
+    read: Callable[[bytes], pl.DataFrame], body: bytes, outcome: pl.DataFrame | tuple[type[ReadError], str]
+) -> None:
+    """Check that *read* reads *body* as *outcome*'s frame, or raises *outcome*'s error, its words matching."""
+    if isinstance(outcome, pl.DataFrame):
+        assert read(body).to_dicts() == outcome.to_dicts()
+        return
+    error, words = outcome
+    with pytest.raises(error, match=words) as raised:
+        read(body)
+    assert type(raised.value) is error
 
 
+# libxml2 words the rest, where the document breaks, and an lxml release may reword it: flatread's words are pinned.
+_NOT_WELL_FORMED = r"^the body is not well-formed XML: "
+_LEAVES = r"\['Name', 'Note', 'Year', 'Rate', 'Open', 'Day'\]"
+_TABLE_SCHEMA = {
+    "name": pl.String,
+    "note": pl.String,
+    "year": pl.Int64,
+    "rate": pl.Float64,
+    "open": pl.Boolean,
+    "day": pl.Date,
+}
 _TABLES = [
-    b'\xef\xbb\xbf<?xml version="1.0"?>\r\n'
-    + _xml(_cells(), _cells(Name="b &amp; c", Note="/", Year=" 2009 ", Rate=" ", Open="false")),
-    _xml(_cells(Year="2008.5")),
-    _xml(_cells(Rate="high")),
-    _xml(_cells(Open="yes")),
-    _xml(_cells(Day="2008-01-14")),
-    _xml(_cells(Name=" ")),
-    _xml(_cells(Note="")),
-    b" \n",
-    b"<Table><Row>",
-    b"<Table><Row><Name>a</Name></Row></Table",
-    b"<Table><Row><Name>\xff</Name></Row></Table>",
-    _xml(_cells(), root="Other"),
-    b"<Table><Line>" + _cells().encode() + b"</Line></Table>",
-    _xml("<Note>x</Note><Name>a</Name>"),
-    _xml(_cells(Note="<b>x</b>")),
-    b'<!DOCTYPE Table [<!ENTITY e "boom">]>' + _xml(_cells(Note="&e;")),
-    b"<Table/>",
-    b"<Table>junk" + _xml(_cells())[7:],
-    _xml(_cells() + "junk"),
-    _xml("junk" + _cells()),
-    _xml(_cells()).replace(b"</Row>", b"</Row>junk"),
-    b"<Table>\n  <Row>\n    " + _cells().replace("><", ">\n    <").encode() + b"\n  </Row>\n</Table>\n",
-]
-
-
-@pytest.mark.parametrize("body", _TABLES)
-def test_an_xml_table_reads_as_7x_reads_it(body: bytes) -> None:
-    assert _outcome(_XML.frame, body) == _outcome(_TABLE.frame, body)
-
-
-_SEATED = [
-    _house(
-        _SEAT + '<subcommittee code="AG01" rank="2" chair="true"><info><state postal="AK"/></info></subcommittee>',
-        _SEAT,
+    (
+        b'\xef\xbb\xbf<?xml version="1.0"?>\r\n'
+        + _xml(_cells(), _cells(Name="b &amp; c", Note="/", Year=" 2009 ", Rate=" ", Open="false")),
+        pl.DataFrame(
+            {
+                "name": ["a", "b & c"],
+                "note": ["x", None],
+                "year": [2008, 2009],
+                "rate": [1.5, None],
+                "open": [True, False],
+                "day": [dt.date(2008, 1, 14), dt.date(2008, 1, 14)],
+            },
+            schema=_TABLE_SCHEMA,
+        ),
     ),
-    _house(_SEAT.replace("<name>A</name>", "<name></name>")),
-    b"<House><seats/></House>",
-    _house(_SEAT.replace("<name>A</name>", "<name>A</name><name>B</name>")),
-    _house(_SEAT.replace("<name>A</name>", "<name><b>A</b></name>")),
-    b'<!DOCTYPE House [<!ENTITY e "boom">]>' + _house(_SEAT.replace(">A<", ">&e;<")),
-    _house(_SEAT.replace(' postal="AK"', "")),
-    _house(_SEAT.replace('rank="1"', 'rank="first"')),
-    _house(_SEAT).replace(b"</House>", b""),
-    _house(_SEAT).replace(b"House>", b"Senate>"),
-    b"",
+    (_xml(_cells(Year="2008.5")), (ReadError, r"^the 'Year' cell '2008\.5' is not a whole number: row 1$")),
+    (_xml(_cells(Rate="high")), (ReadError, r"^the 'Rate' cell 'high' is not a number: row 1$")),
+    (_xml(_cells(Open="yes")), (ReadError, r"^the 'Open' cell 'yes' is not a true or false: row 1$")),
+    (
+        _xml(_cells(Day="2008-01-14")),
+        (ReadError, r"^the 'Day' cell '2008-01-14' is not a date written %-m/%-d/%Y: row 1$"),
+    ),
+    (
+        _xml(_cells(Name=" ")),
+        (
+            ReadError,
+            (
+                r"^the \['Name'\] columns have an empty cell, a short row or no column, and every cell holds a value: "
+                r"row 1$"
+            ),
+        ),
+    ),
+    (
+        _xml(_cells(Note="")),
+        pl.DataFrame(
+            {
+                "name": ["a"],
+                "note": [None],
+                "year": [2008],
+                "rate": [1.5],
+                "open": [True],
+                "day": [dt.date(2008, 1, 14)],
+            },
+            schema=_TABLE_SCHEMA,
+        ),
+    ),
+    (b" \n", (EmptyBodyError, r"^the body is empty$")),
+    (b"<Table><Row>", (TruncatedFileError, _NOT_WELL_FORMED)),
+    (b"<Table><Row><Name>a</Name></Row></Table", (TruncatedFileError, _NOT_WELL_FORMED)),
+    (b"<Table><Row><Name>\xff</Name></Row></Table>", (EncodingError, _NOT_WELL_FORMED)),
+    (_xml(_cells(), root="Other"), (UnknownLayoutError, r"^the document's root is <Other>, not <Table>$")),
+    (
+        b"<Table><Line>" + _cells().encode() + b"</Line></Table>",
+        (UnknownLayoutError, rf"^record 1 is <Line> of {_LEAVES}, not <Row> of leaf elements {_LEAVES}$"),
+    ),
+    (
+        _xml("<Note>x</Note><Name>a</Name>"),
+        (UnknownLayoutError, rf"^record 1 is <Row> of \['Note', 'Name'\], not <Row> of leaf elements {_LEAVES}$"),
+    ),
+    (
+        _xml(_cells(Note="<b>x</b>")),
+        (UnknownLayoutError, rf"^record 1 is <Row> of {_LEAVES}, not <Row> of leaf elements {_LEAVES}$"),
+    ),
+    (
+        b'<!DOCTYPE Table [<!ENTITY e "boom">]>' + _xml(_cells(Note="&e;")),
+        (UnknownLayoutError, rf"^record 1 is <Row> of {_LEAVES}, not <Row> of leaf elements {_LEAVES}$"),
+    ),
+    (b"<Table/>", (ReadError, r"^the <Table> root holds no <Row> record$")),
+    (
+        b"<Table>junk" + _xml(_cells())[7:],
+        (UnknownLayoutError, r"^the <Table> root holds the text 'junk' before its first record$"),
+    ),
+    (_xml(_cells() + "junk"), (UnknownLayoutError, r"^record 1 holds the text 'junk' beside its leaf elements$")),
+    (_xml("junk" + _cells()), (UnknownLayoutError, r"^record 1 holds the text 'junk' beside its leaf elements$")),
+    (
+        _xml(_cells()).replace(b"</Row>", b"</Row>junk"),
+        (UnknownLayoutError, r"^record 1 holds the text 'junk' beside its leaf elements$"),
+    ),
+    (
+        b"<Table>\n  <Row>\n    " + _cells().replace("><", ">\n    <").encode() + b"\n  </Row>\n</Table>\n",
+        pl.DataFrame(
+            {
+                "name": ["a"],
+                "note": ["x"],
+                "year": [2008],
+                "rate": [1.5],
+                "open": [True],
+                "day": [dt.date(2008, 1, 14)],
+            },
+            schema=_TABLE_SCHEMA,
+        ),
+    ),
 ]
 
 
-@pytest.mark.parametrize("body", _SEATED)
-def test_xml_records_read_as_7x_reads_them(body: bytes) -> None:
-    assert _outcome(_RECORDS.frame, body) == _outcome(_SEATS.frame, body)
+@pytest.mark.parametrize(("body", "outcome"), _TABLES)
+def test_an_xml_table_reads_each_record_typed_or_raises(
+    body: bytes, outcome: pl.DataFrame | tuple[type[ReadError], str]
+) -> None:
+    _check(_XML.frame, body, outcome)
+
+
+_SEAT_SCHEMA = {
+    "district": pl.String,
+    "code": pl.String,
+    "rank": pl.Int64,
+    "name": pl.String,
+    "state": pl.String,
+    "kind": pl.String,
+    "sworn": pl.Date,
+    "chair": pl.Boolean,
+}
+_SEATED = [
+    (
+        _house(
+            _SEAT + '<subcommittee code="AG01" rank="2" chair="true"><info><state postal="AK"/></info></subcommittee>',
+            _SEAT,
+        ),
+        pl.DataFrame(
+            {
+                "district": ["1", "1", "2"],
+                "code": ["AG", "AG01", "AG"],
+                "rank": [1, 2, 1],
+                "name": ["A", None, "A"],
+                "state": ["AK", "AK", "AK"],
+                "kind": ["committee", "subcommittee", "committee"],
+                "sworn": [dt.date(2025, 1, 3), None, dt.date(2025, 1, 3)],
+                "chair": [False, True, False],
+            },
+            schema=_SEAT_SCHEMA,
+        ),
+    ),
+    (
+        _house(_SEAT.replace("<name>A</name>", "<name></name>")),
+        pl.DataFrame(
+            {
+                "district": ["1"],
+                "code": ["AG"],
+                "rank": [1],
+                "name": [None],
+                "state": ["AK"],
+                "kind": ["committee"],
+                "sworn": [dt.date(2025, 1, 3)],
+                "chair": [False],
+            },
+            schema=_SEAT_SCHEMA,
+        ),
+    ),
+    (b"<House><seats/></House>", (ReadError, r"^the <House> root holds no <seats/seat/\*> record$")),
+    (
+        _house(_SEAT.replace("<name>A</name>", "<name>A</name><name>B</name>")),
+        (ReadError, r"^record 1's 'info/name' finds 2 nodes, not one$"),
+    ),
+    (
+        _house(_SEAT.replace("<name>A</name>", "<name><b>A</b></name>")),
+        (ReadError, r"^record 1's 'info/name' is <name> holding elements, not text$"),
+    ),
+    (
+        b'<!DOCTYPE House [<!ENTITY e "boom">]>' + _house(_SEAT.replace(">A<", ">&e;<")),
+        (ReadError, r"^record 1's 'info/name' is <name> holding elements, not text$"),
+    ),
+    (
+        _house(_SEAT.replace(' postal="AK"', "")),
+        (
+            ReadError,
+            (
+                r"^the \['info/state/@postal'\] columns have an empty cell, a short row or no column, and every cell "
+                r"holds a value: row 1$"
+            ),
+        ),
+    ),
+    (
+        _house(_SEAT.replace('rank="1"', 'rank="first"')),
+        (ReadError, r"^the '@rank' cell 'first' is not a whole number: row 1$"),
+    ),
+    (_house(_SEAT).replace(b"</House>", b""), (TruncatedFileError, _NOT_WELL_FORMED)),
+    (
+        _house(_SEAT).replace(b"House>", b"Senate>"),
+        (UnknownLayoutError, r"^the document's root is <Senate>, not <House>$"),
+    ),
+    (b"", (EmptyBodyError, r"^the body is empty$")),
+]
+
+
+@pytest.mark.parametrize(("body", "outcome"), _SEATED)
+def test_xml_records_read_each_field_by_its_path_or_raise(
+    body: bytes, outcome: pl.DataFrame | tuple[type[ReadError], str]
+) -> None:
+    _check(_RECORDS.frame, body, outcome)
 
 
 class _Pair(msgspec.Struct, frozen=True, gc=False):
@@ -133,10 +336,8 @@ def test_an_xml_table_reads_whitespace_beside_its_records_as_no_text_and_its_nul
     body = b"<t>\n  <r>\n    <a>x</a>\n    <n>12</n>\n  </r>\n  <r><a>y</a><n>N/A</n></r>\n</t>\n"
     reader = fr.Reader(_Pair, fr.Xml(root="t", record="r"), null_values=["N/A"])
     assert reader.rows(body) == [_Pair("x", 12), _Pair("y", None)]
-    assert (
-        reader.frame(body).to_dicts()
-        == XmlFile(_Pair, root="t", record="r", null_values=["N/A"]).frame(body).to_dicts()
-    )
+    expected = pl.DataFrame({"a": ["x", "y"], "n": [12, None]}, schema={"a": pl.String, "n": pl.Int64})
+    assert reader.frame(body).to_dicts() == expected.to_dicts()
     with pytest.raises(ReadError, match="the 'n' cell 'N/A' is not a whole number"):
         _PAIRS.frame(body)
 
@@ -171,11 +372,7 @@ def test_names_and_paths_write_the_prefixes_namespaces_binds() -> None:
     body = b'<m:t xmlns:m="urn:m" xmlns:n="urn:n"><m:r><n:a>x</n:a></m:r></m:t>'
     table = fr.Reader(Leaf, fr.Xml(root="m:t", record="m:r", namespaces=_NS))
     assert table.rows(body) == [Leaf("x")]
-
-    class Flat(XmlFile[Leaf]):
-        _namespaces: typing.ClassVar = _NS
-
-    assert table.frame(body).equals(Flat(Leaf, root="m:t", record="m:r").frame(body))
+    assert table.frame(body).equals(pl.DataFrame({"a": ["x"]}, schema={"a": pl.String}))
 
 
 class _Id(msgspec.Struct, frozen=True, gc=False):
@@ -197,30 +394,38 @@ def test_a_callable_binds_each_bodys_own_prefixes_and_the_reader_keeps_nothing_o
         fr.XmlRecords(root="x:root", record="e:item", namespaces=bound)
 
 
-class _PerBody(NestedXml[_Id]):
-    @typing.override
-    def _namespaces_of(self, root: etree._Element) -> Mapping[str, str]:
-        return _feed(root)
-
-
 def _feed(root: etree._Element) -> Mapping[str, str]:
     """Return the prefix a feed's items bind, as SEC's XBRL feed binds ``edgar:`` where each filing declares it."""
     return {"e": next(iter({etree.QName(item).namespace for item in root.iterfind("{*}item")} or {"urn:none"}))}
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "outcome"),
     [
-        b'<root xmlns:e="urn:v1"><e:item id="1"/><e:item id="2"/></root>',
-        b'<root xmlns:e="urn:v2"><e:item id="3"/></root>',
-        b'<root xmlns:e="urn:v2"><e:item/></root>',
-        b"<root/>",
-        b'<other xmlns:e="urn:v1"><e:item id="1"/></other>',
+        (
+            b'<root xmlns:e="urn:v1"><e:item id="1"/><e:item id="2"/></root>',
+            pl.DataFrame({"id": ["1", "2"]}, schema={"id": pl.String}),
+        ),
+        (b'<root xmlns:e="urn:v2"><e:item id="3"/></root>', pl.DataFrame({"id": ["3"]}, schema={"id": pl.String})),
+        (
+            b'<root xmlns:e="urn:v2"><e:item/></root>',
+            (
+                ReadError,
+                (
+                    r"^the \['@id'\] columns have an empty cell, a short row or no column, and every cell holds a "
+                    r"value: row 1$"
+                ),
+            ),
+        ),
+        (b"<root/>", (ReadError, r"^the <root> root holds no <e:item> record$")),
+        (
+            b'<other xmlns:e="urn:v1"><e:item id="1"/></other>',
+            (UnknownLayoutError, r"^the document's root is <other>, not <root>$"),
+        ),
     ],
 )
-def test_a_callable_binds_prefixes_per_body_as_7x_s_namespaces_of_does(body: bytes) -> None:
-    reader = fr.Reader(_Id, fr.XmlRecords(root="root", record="e:item", namespaces=_feed))
-    assert _outcome(reader.frame, body) == _outcome(_PerBody(_Id, root="root", record="e:item").frame, body)
+def test_a_callable_binds_prefixes_per_body(body: bytes, outcome: pl.DataFrame | tuple[type[ReadError], str]) -> None:
+    _check(fr.Reader(_Id, fr.XmlRecords(root="root", record="e:item", namespaces=_feed)).frame, body, outcome)
 
 
 def test_a_path_s_prefix_no_namespace_binds_raises_as_it_is_read() -> None:
