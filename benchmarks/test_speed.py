@@ -108,6 +108,43 @@ def _zipped(name: str, data: bytes) -> bytes:
 ZIPPED_HPI = fr.Reader(Hpi, fr.Csv(), null_values=["."], source=fr.Zip(re.compile(r"hpi\.csv")))
 _ZIPPED = _zipped("hpi.csv", _CSV)
 
+# The second of two tables back to back, each opening with its own header line.
+SECTIONED_HPI = fr.Reader(
+    Hpi, fr.Csv(), null_values=["."], table=fr.Sectioned(re.compile("Year,Month,.*"), at=1, count=2)
+)
+_SECTIONS = (b"Year,Month,GEO_Name,GEO_Code,Index_NSA\n" + b"".join(map(_hpi, range(20_000)))) * 2
+
+
+class Sale(msgspec.Struct, frozen=True):
+    region: str
+    store: str
+    units: int
+    price: float | None
+
+
+SALES = fr.Reader(
+    Sale,
+    fr.Text(),
+    table=fr.Report(
+        re.compile(r" (?P<store>\S+(?: \S+)*) +(?P<units>-?[0-9][0-9,]*) +(?P<price>\S+) *"),
+        header_lines=[re.compile(r" STORE +UNITS +PRICE *")],
+        framing=[re.compile(r"SALES REPORT +PAGE +[0-9]+"), re.compile(r"REGION (?P<region>[A-Z]+)")],
+    ),
+    null_values=["n.a."],
+)
+
+
+def _sales(p: int) -> bytes:
+    """Return page *p* of a sales report: its title, header and region lines, then 400 rows, a row a line."""
+    rows = (b" Store %d   %d   %b\n" % (r, r * 3, b"n.a." if r % 17 == 0 else b"%d.%02d" % (r, r)) for r in range(400))
+    return b"SALES REPORT  PAGE %d\n STORE  UNITS  PRICE\nREGION %b\n" % (
+        p,
+        b"NORTH" if p % 2 else b"SOUTH",
+    ) + b"".join(rows)
+
+
+_REPORT = b"".join(map(_sales, range(50)))
+
 
 class Observation(msgspec.Struct, frozen=True):
     series_name: str
@@ -200,6 +237,8 @@ CASES: dict[str, tuple[Callable[[bytes], object], bytes]] = {
     "zip_csv": (ZIPPED_HPI.frame, _ZIPPED),
     "sdmx": (OBSERVATIONS.frame, _SDMX),
     "pdf": (TRADES.frame, _PDF),
+    "sectioned": (SECTIONED_HPI.frame, _SECTIONS),
+    "report": (SALES.frame, _REPORT),
 }
 
 

@@ -7,25 +7,31 @@ flipped and spliced; and bytes of no format at all.
 
 import contextlib
 import csv
+import dataclasses
 import io
 import math
 import os
 import re
+import typing
+import warnings
 import zipfile
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
+from unittest import mock
 
 import msgspec
+import polars as pl
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import flatread as fr
+from flatread._columns import _polars_fullmatch
 from flatread.errors import ReadError
 from flatread.fields import Label
 from tests.support.xlsx import workbook
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 # Each property reads 100 small bodies, the same ones on every run (derandomize), so CI is repeatable; set
 # FLATREAD_PROPERTY_EXAMPLES to read more, each run drawing new ones.
@@ -269,3 +275,115 @@ def test_damaged_markup_reads_or_raises_read_error(reader: str, names: list[str]
         rows = "".join(f"<tr><td>{n}</td><td>1</td></tr>" for n in escaped)
         body = f"<table><tr><th>name</th><th>count</th></tr>{rows}</table>"
     _reads_or_refuses(_ANY[reader], _damaged(body.encode(), data))
+
+
+class _Line(msgspec.Struct, frozen=True, gc=False):
+    region: str | None
+    name: str
+    count: str | None
+
+
+# A report's kinds of line, each one polars' engine reads as Python's on any line: a row, its header's two lines, and
+# framing that states the region for the rows below it, rules them off or is blank; a rule is a header's line too.
+_ROW = re.compile(r"(?P<name>[A-Z][a-z]*(?: [A-Z][a-z]*)*) +(?P<count>-?[0-9][0-9,]*|n\.a\.)? *")
+_HEADER_LINES = (re.compile("NAME +COUNT *"), re.compile("-{3,}"))
+_FRAMING = (re.compile(r"REGION (?P<region>\S+)\s*"), re.compile("PAGE [0-9]+"), re.compile("[-=]+|\\s*"))
+_LAST_LINE = re.compile(r"END(?: OF (?P<region>\S+))?")
+_PATTERNS = [_ROW, *_HEADER_LINES, *_FRAMING, _LAST_LINE]
+# A line of each kind, rows the most; now and then a blank one (U+001C is blank to Python alone) or text of none.
+_KIND_LINE = st.one_of(*(st.from_regex(pattern, fullmatch=True) for pattern in (_ROW, _ROW, _ROW, *_PATTERNS)))
+_REPORT_LINE = st.one_of(
+    *[_KIND_LINE] * 6,
+    st.sampled_from(["", " ", "\t", "\x1c", chr(0x3000)]),
+    st.text("ABab -=,.019\x1c", max_size=10),
+)
+# A report: lines above its header (a preamble), the header's lines or none, the lines below, and its last line.
+_REPORT_LINES = st.tuples(
+    st.lists(_REPORT_LINE, max_size=2),
+    st.tuples(*(st.from_regex(pattern, fullmatch=True) for pattern in _HEADER_LINES)).map(list) | st.just([]),
+    st.lists(_REPORT_LINE, min_size=1, max_size=12),
+    st.sampled_from([["END"], ["END OF WEST"], ["END"], [], ["junk"]]),
+).map(lambda parts: [line for part in parts for line in part])
+_SEEN: list[tuple[int, str, dict[str, str | None]]] = []
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _Seen(fr.Report):
+    """A report of one's own, which notes each line it is handed: its number, its kind's pattern and its groups."""
+
+    @typing.override
+    def check_lines(self, read: Sequence[tuple[int, re.Match[str]]]) -> None:
+        _SEEN.extend((number, match.re.pattern, match.groupdict()) for number, match in read)
+        super().check_lines(read)
+
+
+def _outcome(read: Callable[[bytes], object], body: bytes) -> tuple[object, ...]:
+    """Return the rows reading *body* returns, or the error it raises, and the lines a ``_Seen`` report is handed."""
+    _SEEN.clear()
+    try:
+        return read(body), list(_SEEN)
+    except ReadError as e:
+        return type(e), str(e), e.row, list(_SEEN)
+
+
+@_SETTINGS
+@given(
+    lines=_REPORT_LINES,
+    blank_rows=st.sampled_from(["refuse", "drop", "keep"]),
+    preamble=st.booleans(),
+    empty=st.booleans(),
+)
+def test_polars_reads_each_line_of_a_report_as_python_does(
+    lines: list[str], blank_rows: Literal["refuse", "drop", "keep"], *, preamble: bool, empty: bool
+) -> None:
+    # Each line's kind and groups, a blank line and one of no kind included: the rows read, or the error raised.
+    assert all(found is not None and found[1] is None for found in map(_polars_fullmatch, _PATTERNS))
+    body = "\n".join(lines).encode() + b"\n"
+    for report in (fr.Report, _Seen):
+        table = report(_ROW, header_lines=_HEADER_LINES, framing=_FRAMING, last_line=_LAST_LINE, preamble=preamble)
+        reader = fr.Reader(_Line, fr.Text(blank_rows=blank_rows), table=table, empty=empty).rows
+        polars = _outcome(reader, body)
+        with mock.patch("flatread._reports._polars_lines", return_value=None):
+            assert _outcome(reader, body) == polars
+
+
+# A Python regex dense in what polars' engine might read otherwise: classes, escapes, braces, groups and repeats.
+_ATOMS = st.sampled_from([
+    *["a", "b", " ", "-", ",", ".", "^", "$", "{", "}", "]", "{}", "é", "\x1c"],
+    *[r"\s", r"\S", r"\d", r"\D", r"\w", r"\W", r"\b", r"\B", r"\A", r"\Z", r"\x41", r"\\", r"\.", r"\<"],
+    *["[a-c]", "[^a ]", "[]a]", "[a-]", r"[\s,]", r"[^\S]", r"[\d-]", "[[a]", "[a&&b]", "[--/]", r"[\b]"],
+])  # fmt: skip
+_QUANTIFIERS = st.sampled_from(["", "", "*", "+", "?", "*?", "??", "{2}", "{1,3}", "{,2}", "{2,}", "{ 1,2}", "*+"])
+_REGEX = st.recursive(
+    st.tuples(_ATOMS, _QUANTIFIERS).map("".join),
+    lambda inner: st.one_of(
+        st.tuples(st.sampled_from(["(", "(?:", "(?P<g>", "(?P<h>"]), inner, st.sampled_from(["", "?", "??", "*"])).map(
+            lambda part: f"{part[0]}{part[1]}){part[2]}"
+        ),
+        st.lists(inner, min_size=2, max_size=4).map("".join),
+        st.tuples(inner, inner).map("|".join),
+    ),
+    max_leaves=10,
+)
+
+
+@_SETTINGS
+@given(regexes=st.lists(_REGEX.map("(?P<whole>{})".format), min_size=4, max_size=8), data=st.data())
+def test_polars_fullmatches_a_line_where_python_does_groups_and_all(regexes: list[str], data: st.DataObject) -> None:
+    for regex in regexes:
+        with warnings.catch_warnings(action="ignore", category=FutureWarning):  # [[ and && in a class: literals
+            try:
+                pattern = re.compile(regex)
+            except re.error:  # two groups of one name, a repeat of nothing
+                continue
+            if (found := _polars_fullmatch(pattern)) is None:
+                continue
+            lines = st.from_regex(pattern, fullmatch=True) | st.text("ab -,.{}]é\x1c\n", max_size=6)
+            drawn = pl.Series(data.draw(st.lists(lines, min_size=4, max_size=8)), dtype=pl.String)
+        written, unsafe = found
+        drawn = drawn if unsafe is None else drawn.filter(~drawn.str.contains(unsafe))
+        groups = drawn.str.extract_groups(written).to_list()
+        for line, hit, got in zip(drawn, drawn.str.contains(written), groups, strict=True):
+            match = pattern.fullmatch(line)
+            assert hit == (match is not None), (regex, line)
+            assert match is None or {name: got[name] for name in pattern.groupindex} == match.groupdict(), (regex, line)

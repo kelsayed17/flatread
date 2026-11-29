@@ -5,6 +5,7 @@ A body is decoded, split into lines and its end checked here too, and a regex ma
 
 import codecs
 import datetime as dt
+import functools
 import re
 import types
 import typing
@@ -647,3 +648,165 @@ def _polars_regex(pattern: re.Pattern[str], switch: str) -> str:
         msg = f"the {switch} regex {pattern.pattern!r} is none polars' engine reads: {e}"
         raise LayoutError(msg) from e
     return written
+
+
+#: Python's ``\s`` in polars' engine, the whitespace ``str.isspace`` and ``str.strip`` read: polars' ``\s`` and the
+#: four information separators (U+001C to U+001F), which only Python's holds.
+_SPACE: Final = r"\s\x1C-\x1F"
+#: A line of whitespace alone, as ``str.strip`` reads it.
+_BLANK: Final = rf"\A[{_SPACE}]*\z"
+#: A quantifier as Python reads one (``*``, ``{2}``, ``{,3}``, ``{1,}``), and its lazy ``?`` or possessive ``+``: any
+#: other brace is a literal.
+_QUANTIFIER: Final = re.compile(r"(?:([*+?])|\{(?!\})([0-9]*)(?:(,)([0-9]*))?\})([?+]?)")
+#: The hexadecimal digits each of Python's code point escapes takes, which polars' engine reads alike.
+_CODE_POINTS: Final = {"x": 2, "u": 4, "U": 8}
+#: What polars' ``\d``, ``\w`` and ``\b`` may read otherwise than Python's, by Unicode's tables of another version
+#: (U+00B2, a combining accent): every character but ASCII.
+_UNICODE: Final = r"\x{80}-\x{10FFFF}"
+
+
+def _polars_lines(patterns: Sequence[re.Pattern[str]], lines: pl.Series) -> list[str] | None:
+    """Return each of *patterns* as polars' engine fullmatches *lines* by exactly where it does, groups and all.
+
+    ``None`` where the engine might read one of them otherwise than Python's on any of *lines*
+    (:func:`_polars_fullmatch`), for Python's to read the lines one by one.
+    """
+    found = [regex for pattern in patterns if (regex := _polars_fullmatch(pattern)) is not None]
+    unsafe = {held for _, held in found if held is not None}
+    if len(found) < len(patterns) or any(lines.str.contains(held).any() for held in unsafe):
+        return None
+    return [regex for regex, _ in found]
+
+
+@functools.cache
+def _polars_fullmatch(pattern: re.Pattern[str]) -> tuple[str, str | None] | None:
+    r"""Return a regex polars' engine fullmatches a line by exactly where *pattern* does, its groups capturing alike.
+
+    The whole match is a group too, the first, which polars' ``extract_groups`` names ``"1"``: a line that fullmatches
+    holds it, though every named group is null. Each literal is written as its code point, so polars' engine reads it
+    as Python's does where it would read the text otherwise (``[[a]]``, ``[a&&b]``, ``\<``, ``x{1, 2}``, each Python's
+    literals), and ``\s`` as Python's. And a regex of what a line must not hold for the two to agree (``None`` where any
+    line reads alike): polars' ``\d``, ``\w`` and ``\b`` agree on ASCII alone, and Python's ``$`` matches before a last
+    LF too. ``None`` for a pattern the two may read apart on any line: one of a flag, a look-around, a reference or a
+    possessive repeat, which polars' engine lacks, or a group under a quantifier but ``?``, which the two capture apart
+    (``(?P<x>a|)*``).
+    """
+    if pattern.flags != re.UNICODE:
+        return None
+    text, written, unsafe = pattern.pattern, [], set()
+    captures: list[bool] = [False]  # whether each group open, the pattern itself first, holds a capturing group
+    at, closed = 0, False  # closed: whether the item before is a group holding one
+    while at < len(text):
+        quantifier, held = _QUANTIFIER.match(text, at), False
+        if quantifier is not None:
+            sign, low, comma, high, suffix = quantifier.groups()
+            if suffix == "+" or (closed and sign != "?"):
+                return None
+            found = ((sign or f"{{{low or 0}{comma or ''}{high or ''}}}") + suffix, quantifier.end())
+        elif text[at] == ")":
+            held = captures.pop()
+            captures[-1] = captures[-1] or held
+            found = (")", at + 1)
+        elif text[at] == "(":
+            captures.append(not text.startswith("(?:", at))
+            found = _polars_group(text, at)
+        else:
+            found = _polars_atom(text, at, unsafe)
+        if found is None:
+            return None
+        written.append(found[0])
+        at, closed = found[1], held
+    regex = rf"\A({''.join(written)})\z"
+    try:
+        pl.Series([""], dtype=pl.String).str.contains(regex)
+    except pl.exceptions.PolarsError:  # a group's name, or a repeat past the size, polars' engine refuses
+        return None
+    return regex, f"[{''.join(sorted(unsafe))}]" if unsafe else None
+
+
+def _polars_group(text: str, at: int) -> tuple[str, int] | None:
+    """Return the group opening at *text*'s *at* as polars' engine reads it, and where its pattern starts.
+
+    A group capturing, named or not, or one that does not; ``None`` for a look-around, a flag, a comment or a reference.
+    """
+    if text.startswith("(?P<", at):
+        end = text.index(">", at) + 1
+        return text[at:end], end
+    if text.startswith("(?:", at):
+        return "(?:", at + 3
+    return None if text.startswith("(?", at) else ("(", at + 1)
+
+
+def _polars_atom(text: str, at: int, unsafe: set[str]) -> tuple[str, int] | None:
+    """Return the item at *text*'s *at*, out of a class, as polars' engine reads it to Python's meaning, and its end.
+
+    An escape, a class, an anchor, a bar, a dot or a literal. *unsafe* takes what a line must not hold for the two to
+    read it alike.
+    """
+    char = text[at]
+    if char == "\\":
+        return _polars_escape(text, at, unsafe, in_class=False)
+    if char == "[":
+        return _polars_class(text, at, unsafe)
+    if char == "$":  # Python's matches before a last LF too
+        unsafe.add(r"\n")
+    return (char if char in "^$|." else _code_point(char)), at + 1
+
+
+def _polars_escape(text: str, at: int, unsafe: set[str], *, in_class: bool) -> tuple[str, int] | None:
+    r"""Return the escape at *text*'s *at* as polars' engine reads it to Python's meaning, and where it ends.
+
+    ``None`` for an octal escape, a group's number or a character's name (``\N{...}``). *unsafe* takes what a line
+    must not hold for the two to read it alike.
+    """
+    char = text[at + 1]
+    end = at + 2 + _CODE_POINTS.get(char, 0)
+    if char == "b" and in_class:  # a backspace
+        written = _code_point("\b")
+    elif char == "s":
+        written = _SPACE if in_class else f"[{_SPACE}]"
+    elif char == "S":
+        written = f"[^{_SPACE}]"
+    elif char == "Z":  # the end, as \z is
+        written = r"\z"
+    elif char in "dDwWbB":
+        unsafe.add(_UNICODE)
+        written = text[at:end]
+    elif char in "Aafnrtvz" or char in _CODE_POINTS:  # each read alike
+        written = text[at:end]
+    elif char.isascii() and char.isalnum():
+        return None
+    else:
+        written = _code_point(char)
+    return written, end
+
+
+def _polars_class(text: str, at: int, unsafe: set[str]) -> tuple[str, int] | None:
+    """Return the class opening at *text*'s *at* as polars' engine reads it to Python's meaning, and where it ends.
+
+    By Python's rules: a ``]`` first is a literal, as a ``-`` first or last is, and a range joins two literals.
+    """
+    written, at = ("[^", at + 2) if text.startswith("[^", at) else ("[", at + 1)
+    first = True
+    while first or text[at] != "]":
+        if (low := _polars_member(text, at, unsafe)) is None:
+            return None
+        item, at = low
+        if text[at] == "-" and text[at + 1] != "]":
+            if (high := _polars_member(text, at + 1, unsafe)) is None:
+                return None
+            item, at = f"{item}-{high[0]}", high[1]
+        written, first = written + item, False
+    return f"{written}]", at + 1
+
+
+def _polars_member(text: str, at: int, unsafe: set[str]) -> tuple[str, int] | None:
+    """Return the class's item at *text*'s *at*, a literal or an escape, as polars' engine reads it, and its end."""
+    if text[at] == "\\":
+        return _polars_escape(text, at, unsafe, in_class=True)
+    return _code_point(text[at]), at + 1
+
+
+def _code_point(char: str) -> str:
+    """Return *char* written as polars' engine reads it as itself, in a class or out: its code point."""
+    return f"\\x{{{ord(char):X}}}"

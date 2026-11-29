@@ -164,6 +164,11 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`
   takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where a `str` raised
   `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by a pattern.
+- **`Sectioned` fullmatches its pattern**, as every other stage that matches a line does: a row opens a table where its
+  raw text fullmatches the pattern, where one opened where the pattern matched the text's start
+  (`re.compile(r'"STUB_1",')` is `re.compile(r'"STUB_1",.*')`). polars' engine finds those rows in one pass, where
+  Python's matched each row in turn, and Python's still reads a pattern polars' might read otherwise (a flag, a
+  look-around): 200,000 rows read in 11 ms, as `Header` reads them in 10, where they took 32 ms.
 - **`Found` vouches for no table of no rows**: a header alone raises `EmptyBodyError`, as under every other finder
   that reads a header, unless the reader takes a table of none (`Reader(empty=True)`), where `Found` alone took it.
 - **`Long(needs_rows=...)` is gone**: the reader's `empty` judges the table its finder found, before a shape reshapes
@@ -346,15 +351,15 @@ row whose value is `None`, and so refused where the value field admits no `None`
 `PaddedCsv` dropped it.
 
 `flatread.next` reads one table of a file of several one after another, as 7.x's `SectionedCsv` does (EIA's WPSR
-tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where `pattern`, a `str`
-regex, matches at the start of its raw text; the grid opens with one and holds `count`; and table `at` (from 0), its
-rows up to the next table's, is handed to `table` (`Header()` by default), as `Beside` and `Given` hand theirs on. A
-grid of another count, or one opening otherwise, raises `UnknownLayoutError`; an `at` that is no table of `count`, or a
-pattern compiled from bytes (as 7.x's `_section` may be), raises `LayoutError` when built. A sheet's tables are found
-by their rows' raw text too, as `Titled` reads them. Three reads differ from 7.x's: a row keeps its number in the file,
-where 7.x numbered a table's rows from its own header, so an error names the file's line; a line inside a quoted cell
-is no row's start, so it opens no table, where 7.x matched it and so counted one table more; and a body opening with a
-byte order mark is read, `Csv` dropping the mark first, where 7.x found no table at its first byte.
+tables), with the `Sectioned(pattern, at=..., count=...)` table finder: a row opens a table where its raw text
+fullmatches `pattern`, a `str` regex, where 7.x matched at its start; the grid opens with one and holds `count`; and
+table `at` (from 0), its rows up to the next table's, is handed to `table` (`Header()` by default), as `Beside` and
+`Given` hand theirs on. A grid of another count, or one opening otherwise, raises `UnknownLayoutError`; an `at` that is
+no table of `count`, or a pattern compiled from bytes (as 7.x's `_section` may be), raises `LayoutError` when built. A
+sheet's tables are found by their rows' raw text too, as `Titled` reads them. Three reads differ from 7.x's: a row keeps
+its number in the file, where 7.x numbered a table's rows from its own header, so an error names the file's line; a line
+inside a quoted cell is no row's start, so it opens no table, where 7.x matched it and so counted one table more; and a
+body opening with a byte order mark is read, `Csv` dropping the mark first, where 7.x found no table at its first byte.
 
 `flatread.next` reads the `Spilled` marker (`flatread.fields`), 7.x's `SpilledCsv` as a field's own: in a clean,
 unquoted file whose one text field may write its separator (SEC's `BAM| ENTMT INC`), a row wider than the header holds
