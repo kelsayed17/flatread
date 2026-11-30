@@ -1,5 +1,5 @@
 //! A text column typed as a plain field (text, a whole number, a number, a boolean), cell for cell as the engine's
-//! polars expressions typed it: `flatread.next._engine.Engine._fused` before the native core.
+//! polars expressions typed it: `flatread._engine.Engine._fused` before the native core.
 //!
 //! A cell is first *blanked*: null where it is empty, one of the file's words for no value, or (outside an exact
 //! format's text) whitespace alone; a field kept as written keeps every cell. A whole number is then `i64`'s text

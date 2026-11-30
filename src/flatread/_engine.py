@@ -550,11 +550,18 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
     is a date or time that names its ``Format``, and no ``Span``; another raises ``LayoutError``, as does a ``Cell``
     whose address is no cell as Excel names one, a ``NonFinite`` field that is no float or a word of it that polars
     reads as no value of its, a ``NumberText`` one that is no number, a carried ``Cell``, a ``Numbered`` field that is
-    no int or takes another marker, or a ``Spilled`` one that is no text or a ``Cell``'s.
+    no int or takes another marker, a ``Spilled`` one that is no text or a ``Cell``'s, or a marker of a kind given
+    twice, of which the first alone would be read.
     """
     metadata = _metadata(field.type)
     for marker in metadata:  # a marker's settings, before any reads one
         _check_settings(marker, f"the field {field.name!r}'s")
+    for kind in (*_CELL_MARKERS, Numbered):
+        if (count := sum(isinstance(meta, kind) for meta in metadata)) > 1:
+            msg = (
+                f"the field {field.name!r} is marked {kind.__name__} {count} times, and a field takes each marker once"
+            )
+            raise LayoutError(msg)
     cell = _marker(metadata, Cell)
     joined = _marker(metadata, Joined)
     named = _marker(metadata, Label)
@@ -706,11 +713,7 @@ def _misworded(text: pl.Series, values: pl.Series, words: NonFinite) -> pl.Serie
 
 def _check_numbered(field: msgspec.structs.FieldInfo, scalar: object, metadata: tuple[object, ...]) -> None:
     """Raise ``LayoutError`` for a ``Numbered`` field that is no int, takes a cell's marker, or is counted wrong."""
-    markers = [meta for meta in metadata if isinstance(meta, Numbered)]
-    if len(markers) > 1:
-        msg = f"the field {field.name!r} is Numbered {len(markers)} times, and a row has one number"
-        raise LayoutError(msg)
-    numbered = markers[0]
+    numbered = next(meta for meta in metadata if isinstance(meta, Numbered))
     if numbered.of == "file" and numbered.start != 1:
         msg = (
             f"the field {field.name!r} is numbered by the file, which numbers its rows itself, from no {numbered.start}"

@@ -100,7 +100,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv venv "$RUNNER_TEMP/core" && uv pip install --python "$RUNNER_TEMP/core/bin/python" .
-      # Every stage loads on the core dependencies alone; each extra brings its own format's module, loaded on a read.
+      # Every stage loads on the core dependencies alone; each extra brings its own format's module, which its stages load.
       - run: '"$RUNNER_TEMP/core/bin/python" -c "import flatread as fr, flatread.extend; [getattr(fr, n) for n in fr.__all__]"'
       # A Sheet reads an .xlsx and an .xls, and Sdmx an SDMX-ML message (the Board's excerpt, past its members line),
       # with no extra: the native core reads each itself, through calamine and quick-xml, loading neither xlrd nor lxml.
@@ -126,6 +126,33 @@ jobs:
           rows = fr.Reader(Obs, sdmx).rows(body)
           assert len(rows) == 5 and rows[0] == Obs("DTCTLVENM_N.M", "2008-03-31", "62.01", "A"), rows
           assert not {"xlrd", "lxml"} & sys.modules.keys(), sorted({"xlrd", "lxml"} & sys.modules.keys())
+          PY
+      # A stage whose extra is not installed raises LayoutError naming it as it is built: here, before any extra is.
+      - run: |
+          "$RUNNER_TEMP/core/bin/python" - <<'PY'
+          import flatread as fr
+          from flatread.errors import LayoutError
+
+
+          class Records:
+              def records(self, lines, layout, read):
+                  return []
+
+
+          stages = {
+              "Html": (fr.Html, "html"),
+              "HtmlRecords": (lambda: fr.HtmlRecords("div"), "html"),
+              "Pdf": (lambda: fr.Pdf(Records()), "pdf"),
+              "Xml": (lambda: fr.Xml(root="t", record="r"), "xml"),
+              "XmlRecords": (lambda: fr.XmlRecords(root="t", record="r"), "xml"),
+          }
+          for name, (build, extra) in stages.items():
+              try:
+                  build()
+              except LayoutError as e:
+                  assert f"install flatread[{extra}]" in str(e), (name, str(e))
+              else:
+                  raise AssertionError(f"{name} built with no {extra} extra installed")
           PY
       - run: uv pip install --python "$RUNNER_TEMP/core/bin/python" ".[excel]"
       # The excel extra is xlrd alone, for a BIFF3 or BIFF4 workbook (Excel 3 and 4), which calamine cannot open.

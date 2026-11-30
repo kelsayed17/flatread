@@ -1,9 +1,9 @@
 """The page reads, Pdf, Html and HtmlRecords, against bodies built to misread or exhaust them.
 
 The parses beneath them are tested directly: ``flatread._html`` (a page parsed leniently, its encoding read strictly,
-its cells' text as bs4 read it, its table's rows), ``flatread._xml``'s strict parse, and ``flatread._pdf``'s text layer
-and the caps a read spends. What a reader refuses, or reads, is tested through ``fr.Html``, ``fr.HtmlRecords`` and
-``fr.Pdf`` and its ``fr.Layout``.
+its cells' text as the page renders it, its table's rows), ``flatread._xml``'s strict parse, and ``flatread._pdf``'s
+text layer and the caps a read spends. What a reader refuses, or reads, is tested through ``fr.Html``,
+``fr.HtmlRecords`` and ``fr.Pdf`` and its ``fr.Layout``.
 """
 
 import codecs
@@ -42,7 +42,7 @@ _LIBXML_BEFORE_2_14 = pytest.mark.xfail(
 )
 
 
-# -- The HTML parse: a page parsed leniently, its cells' text read as bs4 read it --------------------------------------
+# -- The HTML parse: a page parsed leniently, its cells' text read as the page renders it ------------------------------
 
 
 class TestParseHtml:
@@ -108,10 +108,11 @@ class TestParseHtml:
 
 
 class TestCellText:
-    """``cell_text`` is bit-exact with bs4's ``get_text(strip=True)``.
+    """``cell_text`` reads a cell's text as the page renders it.
 
-    Every expected value here was captured from BeautifulSoup before the
-    port, so a regression shows up as a diff against real bs4 output.
+    Its runs as written, a ``<br>`` a space, each run of whitespace one space and the ends stripped: a cell of text
+    that markup splits (``Salt <b>Lake</b> City``) reads as one, where bs4's ``get_text(strip=True)`` joined its runs
+    stripped (``SaltLakeCity``).
     """
 
     @pytest.mark.parametrize(
@@ -119,29 +120,32 @@ class TestCellText:
         [
             ("<td>AAPL</td>", "AAPL"),
             ("<td>  AAPL  </td>", "AAPL"),
-            # Inline children: runs are concatenated with NO separator.
-            ("<td>A <b>B</b></td>", "AB"),
-            ("<td>A <b>B</b> C</td>", "ABC"),
+            # Inline children: the runs as written, their spaces kept.
+            ("<td>A <b>B</b></td>", "A B"),
+            ("<td>A <b>B</b> C</td>", "A B C"),
+            ("<td>Salt <b>Lake</b> City</td>", "Salt Lake City"),
             ("<td><span>1,234</span><span>.56</span></td>", "1,234.56"),
-            ("<td>line1<br/>line2</td>", "line1line2"),
+            ("<td>line1<br/>line2</td>", "line1 line2"),
+            ("<td>New<br>York</td>", "New York"),
             ("<td>x<!-- comment -->y</td>", "xy"),
             ("<td></td>", ""),
             ("<td>   </td>", ""),
-            ("<td>\n  Hon. Mark\n  Alford\n</td>", "Hon. Mark\n  Alford"),
+            ("<td>\n  Hon. Mark\n  Alford\n</td>", "Hon. Mark Alford"),
             ("<td><a href='#'> Doe , Jane </a></td>", "Doe , Jane"),
             ("<td>a<div>b</div>c</td>", "abc"),
-            # Adversarial extras: script text is cell text, &nbsp; stays U+00A0,
-            # a blank run between elements is dropped.
+            # Adversarial extras: script text is cell text, &nbsp; stays U+00A0 inside the text and is stripped at
+            # its ends, and a blank run between elements is one space.
             ("<td>x<script>var q=1</script>y</td>", "xvar q=1y"),
             ("<td>A&nbsp;B</td>", "A\xa0B"),
-            ("<td><b>A</b> <b>B</b></td>", "AB"),
-            # Comments and CDATA are dropped but split no run: Scrapling's default parse removes them first, which
-            # merges the text around them into one run ("12 34"); ``keep_comments=True`` keeps bs4's "1234".
-            ("<td>12<!-- c --> 34</td>", "1234"),
-            pytest.param("<td>12<![CDATA[ ]]> 34</td>", "1234", marks=_LIBXML_BEFORE_2_14),
+            ("<td>&nbsp;</td>", ""),
+            ("<td><b>A</b> <b>B</b></td>", "A B"),
+            # A comment's text is no cell's, nor is a CDATA section's (an HTML page has none), and the runs around
+            # each read as written, under the libxml2 of every platform CI runs.
+            ("<td>12<!-- c --> 34</td>", "12 34"),
+            ("<td>12<![CDATA[x]]> 34</td>", "12 34"),
         ],
     )
-    def test_matches_bs4_get_text_strip(self, markup: str, expected: str) -> None:
+    def test_reads_the_text_a_page_renders(self, markup: str, expected: str) -> None:
         el = parse_html(markup)
         assert el is not None
         assert cell_text(el) == expected
@@ -149,13 +153,13 @@ class TestCellText:
     def test_is_not_scraplings_default_get_all_text(self) -> None:
         r"""Guard the trap: Scrapling's default ``get_all_text`` skips ``<script>``/``<style>`` and joins with ``\\n``.
 
-        Using it would turn ``x<script>var q=1</script>y`` into ``"x\\ny"`` where bs4 (and therefore every stored
-        scrape) yields ``"xvar q=1y"``.
+        Using it would turn ``x<script>var q=1</script>y`` into ``"x\\ny"`` where the cell's text, its script's
+        included, is ``"xvar q=1y"``.
         """
         el = parse_html("<td>x<script>var q=1</script>y</td>")
         assert el is not None
         assert str(el.get_all_text(strip=True)) == "x\ny"  # the WRONG answer
-        assert cell_text(el) == "xvar q=1y"  # the bs4-equivalent one
+        assert cell_text(el) == "xvar q=1y"  # the cell's text
 
 
 class TestCells:
@@ -177,8 +181,8 @@ class TestCells:
 class TestCellTextTailHandling:
     """A cell's own tail text must never leak into its value.
 
-    ``<td>a</td>  TAILTEXT  <td>…`` — the text after a cell's closing tag belongs to its parent row, not to the cell.
-    bs4's ``get_text(strip=True)`` gave exactly ``["a", "bc"]`` for this markup.
+    ``<td>a</td>  TAILTEXT  <td>…`` — the text after a cell's closing tag belongs to its parent row, not to the
+    cell, so this markup reads exactly ``["a", "bc"]``.
     """
 
     _MARKUP = "<tr><td>a</td>  TAILTEXT  <td>b<i>c</i></td> MORE </tr>"
@@ -431,7 +435,7 @@ class TestATypedCellIsOneTextRun:
 
     def test_one_run_in_markup_and_a_text_cell_of_many_read(self) -> None:
         body = _table("<tr><td>A <b>Muni</b></td><td> <b>4.5</b> </td></tr>")
-        assert _QUOTES.rows(body) == [_Quote("AMuni", 4.5)]
+        assert _QUOTES.rows(body) == [_Quote("A Muni", 4.5)]
 
     def test_a_records_number_of_two_runs_raises(self) -> None:
         class Count(msgspec.Struct, frozen=True, gc=False):
@@ -581,7 +585,7 @@ class TestAnHtmlTable:
         body = _holdings(html.ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N"))
         assert _HOLDINGS.rows(body) == [
             _Holding(1, dt.date(2025, 4, 24), "Acme", 4.5, held=True),
-            _Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False),
+            _Holding(2, dt.date(2025, 4, 25), "A Muni Bond", None, held=False),
         ]
         assert _HOLDINGS.frame(body).schema == pl.Schema(
             {"number": pl.Int64, "day": pl.Date, "name": pl.String, "rate": pl.Float64, "held": pl.Boolean}
@@ -628,7 +632,7 @@ def test_a_cell_reads_its_text_and_its_link() -> None:
         b'<tr><td><a href="/a.zip">A <b>file</b></a></td><td>7</td></tr></table>'
     )
     files = fr.Reader(_File, fr.Html())
-    assert files.rows(body) == [_File("Afile", "/a.zip", 7)]
+    assert files.rows(body) == [_File("A file", "/a.zip", 7)]
     assert files.frame(body).columns == ["title", "path", "size"]
 
 
@@ -713,6 +717,28 @@ def _page(content: bytes, *forms: bytes, flate: bool = False) -> bytes:
     return document(objects)
 
 
+def _drawn(times: int, by: str) -> bytes:
+    """Return a PDF drawing one deflated 300 kB stream *times*: by as many pages, in a page's contents, or as a form."""
+    stream = zlib.compress(_TEXT + b" " * (300 << 10))
+    form = b" /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >>"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"",
+        _FONT,
+        b"<< /Length %d /Filter /FlateDecode%b >>\nstream\n%b\nendstream" % (len(stream), form, stream),
+        b"<< /Length %d >>\nstream\n%b\nendstream" % (6 * times, b"/X Do " * times),
+    ]
+    contents = {"pages": b"4 0 R", "contents": b"[%b]" % b" ".join([b"4 0 R"] * times), "form": b"5 0 R"}[by]
+    pages = range(6, 6 + (times if by == "pages" else 1))
+    objects.extend(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 3 0 R >> /XObject << /X 4 0 R >> >> /Contents %b >>" % contents
+        for _ in pages
+    )
+    objects[1] = b"<< /Type /Pages /Kids [%b] /Count %d >>" % (b" ".join(b"%d 0 R" % n for n in pages), len(pages))
+    return document(objects)
+
+
 def test_the_lines_are_each_page_s_in_drawn_order_with_their_positions() -> None:
     lines = text_layer(pdf(["one", "two  words"], ["three"]))
     assert [(line.page, line.text) for line in lines] == [(0, "one"), (0, "two  words"), (1, "three")]
@@ -745,10 +771,21 @@ def test_a_figure_s_characters_are_read_where_the_page_draws_it_a_rule_skipped()
     assert [line.text for line in text_layer(body)] == ["outside", "inside"]
 
 
+@pytest.mark.parametrize("body", [b"", b" \n\t "], ids=["empty", "whitespace"])
+def test_an_empty_body_or_one_of_whitespace_is_an_empty_body(body: bytes) -> None:
+    with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
+        text_layer(body)
+
+
 def test_a_space_the_grouper_inserts_between_words_sits_at_the_character_before_it() -> None:
     (line,) = text_layer(pdf([(72, 700, "ab"), (93, 700, "cd")]))
     assert line.text == "ab cd"
     assert line.chars[2][0] == line.chars[1][0]
+
+
+_DECODED_PAST = re.escape(
+    "the PDF's streams decode to more than 1048576 bytes, a page's or a form's each time it is drawn"
+)
 
 
 class TestAPdfsCaps:
@@ -773,9 +810,17 @@ class TestAPdfsCaps:
         monkeypatch.setattr(flatread._pdf, "_DECODED_MAX", 1 << 20)
         body = _page(_TEXT + b" " * (2 << 20), flate=True)
         assert len(body) < 4 << 10
-        with pytest.raises(ReadError, match=r"^the PDF's streams decode to more than 1048576 bytes$"):
+        with pytest.raises(ReadError, match=rf"^{_DECODED_PAST}$"):
             text_layer(body)
         assert [line.text for line in text_layer(_page(_TEXT + b" " * 1000, flate=True))] == ["a"]
+
+    @pytest.mark.parametrize("by", ["pages", "contents", "form"], ids=["by pages", "in a page's contents", "a form"])
+    def test_a_stream_counts_each_time_it_is_drawn(self, by: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Until 2026-11-29 a stream counted once, however often drawn: ten pages drawing 1 MB took 13 s, 1.3 s a page
+        monkeypatch.setattr(flatread._pdf, "_DECODED_MAX", 1 << 20)
+        assert "".join(line.text for line in text_layer(_drawn(3, by))) == "aaa"
+        with pytest.raises(ReadError, match=rf"^{_DECODED_PAST}$"):
+            text_layer(_drawn(4, by))
 
     def test_a_stream_with_a_damaged_checksum_inflates_in_linear_time(self) -> None:
         stream = zlib.compress(_TEXT + b" " * (16 << 20), 9)

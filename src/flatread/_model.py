@@ -15,6 +15,7 @@ kind (text, a number, a boolean, a moment) its format knows, with its native val
 import annotationlib
 import contextlib
 import dataclasses
+import importlib.util
 import inspect
 import re
 import types
@@ -25,7 +26,7 @@ from collections.abc import Set as AbstractSet
 import msgspec
 import polars as pl
 
-from flatread._columns import Column
+from flatread._columns import Column, _count
 from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
@@ -136,14 +137,14 @@ class Cells:
     """A sheet's or a document's rows: a rectangle of cells, each of a kind its format stored, beside its text.
 
     *text* is a String frame of every cell's text (a number with every digit it holds), its columns ``0``, ``1``, ...;
-    *kinds* the same shape, each cell's :data:`Kind` (null where empty; a sheet's an Enum of them, a byte a cell), or
-    ``None`` where every cell is text (a document's records); *floats* a number cell's value and *moments* a moment
-    cell's, null elsewhere. *raw* is each
-    row's text, its cells joined by tabs up to its last filled one (what a title matches), *numbers* each row's number
-    in the file. A format that knows its table's labels (a document's records, an SDMX message's attributes) names
-    them as *header*: then every row is a row. *blank_rows* is what an empty row inside a table is, which a finder
-    that reads a table's rows to its end holds it to: ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of
-    no values (``Sheet(blank_rows=...)``).
+    *kinds* the same shape, each cell's :data:`Kind` (a sheet's an Enum of them, a byte a cell), null where the cell
+    holds no value: an empty one, or a sheet's of spaces alone, which keeps its text for an ``AsWritten()`` field, a
+    row's rules reading it as empty; or ``None`` where every cell is text (a document's records). *floats* is a number
+    cell's value and *moments* a moment cell's, null elsewhere. *raw* is each row's text, its cells joined by tabs up to
+    its last filled one (what a title matches), *numbers* each row's number in the file. A format that knows its
+    table's labels (a document's records, an SDMX message's attributes) names them as *header*: then every row is a
+    row. *blank_rows* is what an empty row inside a table is, which a finder that reads a table's rows to its end holds
+    it to: ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of no values (``Sheet(blank_rows=...)``).
     """
 
     text: pl.DataFrame
@@ -178,8 +179,9 @@ type Grid = Lines | Cells
 
 
 def _span(height: int, start: int, end: int | None) -> tuple[int, int]:
-    stop = height if end is None else end if end >= 0 else height + end
-    return start, max(stop - start, 0)
+    """Return where Python's slice of *height* rows from *start* up to *end* starts, and how many rows it holds."""
+    at, stop, _ = slice(start, end).indices(height)
+    return at, max(stop - at, 0)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -188,7 +190,10 @@ class Table:
 
     *kinds*, *floats* and *moments* are a :class:`Cells` grid's, their columns named as *cells*' are: ``None`` for a
     table of text alone. *written* are the labels of columns a stage wrote as text in a table of kinds (a long table's
-    keys, from its header), typed by the rules for text, whatever their kinds.
+    keys, from its header), typed by the rules for text, whatever their kinds. Its frames agree, each of *cells*'
+    columns, in order, and rows, as many as *numbers* has (but a table of no columns, which polars holds as no rows): a
+    table built otherwise raises ``LayoutError``, so a stage renames or picks a table's columns in every frame, by
+    :meth:`renamed` and :meth:`selected`.
     """
 
     cells: pl.DataFrame
@@ -198,9 +203,35 @@ class Table:
     moments: pl.DataFrame | None = None
     written: frozenset[str] = frozenset()
 
+    def __post_init__(self) -> None:
+        labels, rows = self.cells.columns, _count(self.cells.height, "row")
+        for name, frame in zip(("kinds", "floats", "moments"), self.frames()[1:], strict=True):
+            if frame is not None and frame.columns != labels:
+                msg = (
+                    f"the table's {name} are columns {frame.columns}, where its cells are {labels}: a stage renames or"
+                    " selects a table's columns in every frame, by its renamed() or selected()"
+                )
+                raise LayoutError(msg)
+            if frame is not None and frame.height != self.cells.height:
+                msg = f"the table's {name} are {_count(frame.height, 'row')}, where its cells are {rows}"
+                raise LayoutError(msg)
+        if self.cells.width and self.numbers.len() != self.cells.height:  # a frame of no columns holds no rows
+            msg = f"the table's numbers are {self.numbers.len()}, where its cells are {rows}"
+            raise LayoutError(msg)
+
     def frames(self) -> list[pl.DataFrame | None]:
         """Return the table's frames, all of one shape: its text, kinds, floats and moments."""
         return [self.cells, self.kinds, self.floats, self.moments]
+
+    def renamed(self, names: Mapping[str, str]) -> Table:
+        """Return the table, each column *names* holds renamed to its value in every frame, a written one's too."""
+        frames = [None if frame is None else frame.rename(dict(names)) for frame in self.frames()]
+        written = frozenset(names.get(label, label) for label in self.written)
+        return dataclasses.replace(self.with_frames(frames, self.numbers), written=written)
+
+    def selected(self, labels: Sequence[str]) -> Table:
+        """Return the table's columns *labels*, in that order, in every frame."""
+        return self.with_frames([None if f is None else f.select(labels) for f in self.frames()], self.numbers)
 
     def with_frames(self, frames: Sequence[pl.DataFrame | None], numbers: pl.Series) -> Table:
         """Return a table of *frames*, as :meth:`frames` orders them, and *numbers*."""
@@ -250,10 +281,12 @@ class Source(typing.Protocol):
     """Opens a body as the stream of the file its format reads: a zip's member, read as it inflates.
 
     A source that reads a body part by part (``Zip(every=True)``: a file a day) also defines ``every``, true;
-    ``stated``, the fields its parts' names state (a pattern's named groups); and ``each(body)``, which yields each
-    part's match (its name the matched string) and a context manager opening its stream, in order. The reader then reads
-    each part as a file of its own, states the match's named groups on its rows, and concatenates the typed parts. The
-    reader reads each of these by ``getattr``: a source that lacks ``every`` opens one stream.
+    ``stated``, the fields its parts' names state (a pattern's named groups); and ``each(body)``, which returns each
+    part's match (its name the matched string) and a context manager opening its stream, in order, as any iterable: one
+    with a ``close`` (a generator) the reader closes once it is done with it. The reader then reads each part as a file
+    of its own, states the match's named groups on its rows, and concatenates the typed parts; a body of no parts raises
+    ``EmptyBodyError``, unless the reader takes a table of none (``empty=True``), which reads it as no rows. The reader
+    reads each of these by ``getattr``: a source that lacks ``every`` opens one stream.
     """
 
     def open(self, body: bytes, read: ReadContext) -> contextlib.AbstractContextManager[Stream]:
@@ -280,7 +313,7 @@ class Parser(typing.Protocol):
       could never read (``Fixed``'s spans); *columns* are the struct's but a ``Numbered`` field's and those a part's
       name states, *table* the reader's table finder;
     * ``every``, ``stated`` and ``each(data)``: a format that reads a file part by part (``Sheet(every=True)``), as a
-      source does, ``each`` yielding each part's match and the format that reads that part alone;
+      source does, ``each`` returning each part's match and the format that reads that part alone;
     * ``typed(grid, dtypes, null_values)``, a ``Sheet``'s alone (a subclass's too): where the reader reads a header in
       row 1 and its rows, each field plain, it reads the table this returns of the *grid* the format read, each column
       already of its label's dtype in *dtypes*, *null_values* the reader's words for no value; ``None`` leaves the grid
@@ -382,6 +415,17 @@ class Cleaner(typing.Protocol):
     def clean(self, cells: pl.Series, column: Column) -> pl.Series:
         """Return *column*'s *cells* cleaned, or raise ``ReadError`` naming the cell."""
         ...
+
+
+def _check_extra(reads: str, extra: str, *modules: str, error: type[ValueError] = LayoutError) -> None:
+    """Raise *error* where a module the extra *extra* installs (*modules*) is not, naming the extra to install.
+
+    *reads* says what reads through them (``"Html reads HTML"``, ``"a BIFF3 workbook reads"``). Each module is found,
+    not loaded, so a stage that checks its extra as it is built loads no parser.
+    """
+    if any(importlib.util.find_spec(module) is None for module in modules):
+        msg = f"{reads} through {' and '.join(modules)}: install flatread[{extra}]"
+        raise error(msg)
 
 
 def _check_stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:

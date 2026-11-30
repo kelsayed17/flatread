@@ -1,4 +1,4 @@
-"""``flatread.core``'s typing steps: a field's scalar type, and a body's closing line ending.
+"""``flatread._columns``' typing steps: a field's scalar type, and a body's closing line ending.
 
 And a Python regex read as Python's ``re`` reads it, a fullmatch, a search or every match: in polars' engine where it
 reads the regex alike, groups and all, and in Python's otherwise.

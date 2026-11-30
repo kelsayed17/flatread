@@ -1,6 +1,6 @@
 //! flatread's native core, `flatread._native`: what a read spends its time on, held to the Python it replaced.
 //!
-//! A panic raises pyo3's `PanicException`, which a reader raises as `ReadError` (`flatread.core._panicked`).
+//! A panic raises pyo3's `PanicException`, which a reader raises as `ReadError` (`flatread._reader._unpanicked`).
 
 mod csv;
 mod fixed;

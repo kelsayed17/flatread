@@ -74,17 +74,6 @@ def _end(body: bytes) -> tuple[int, int]:
     return text.count(b"\n") + 1, len(text.rpartition(b"\n")[2])
 
 
-def _qualified(name: str, namespaces: Mapping[str, str]) -> str:
-    """Return *name* as lxml writes it: ``{namespace}local`` for a prefixed ``prefix:local``; raise LayoutError."""
-    prefix, colon, local = name.rpartition(":")
-    if not colon:
-        return name
-    if prefix not in namespaces:
-        msg = f"the name {name!r} writes the prefix {prefix!r}, which the format's namespaces do not bind"
-        raise LayoutError(msg)
-    return f"{{{namespaces[prefix]}}}{local}"
-
-
 def _document(body: bytes, tag: str) -> etree._Element:
     """Parse *body* into its root element, hardened, and check the root is *tag*, or raise ReadError."""
     # shortcut: the whole tree is held, about 15-20 times the body; fine for tables of a few MB, a large one would

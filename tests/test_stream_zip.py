@@ -480,7 +480,7 @@ _A_MIB = _deflated(bytes(1 << 20))
 
 
 @pytest.mark.parametrize(
-    ("body", "switches", "error", "says"),
+    ("body", "settings", "error", "says"),
     [
         (b"<html>", {}, CorruptArchiveError, _NO_ZIP),
         (b"", {}, CorruptArchiveError, _NO_ZIP),
@@ -735,10 +735,10 @@ _A_MIB = _deflated(bytes(1 << 20))
     ],
 )
 async def test_a_zip_that_is_not_the_member_raises(
-    body: bytes, switches: dict[str, bool], error: type[ReadError], says: str
+    body: bytes, settings: dict[str, bool], error: type[ReadError], says: str
 ) -> None:
     with pytest.raises(ReadError, match=says) as raised:
-        await _read(body, **switches)
+        await _read(body, **settings)
     assert raised.type is error
 
 

@@ -219,9 +219,11 @@ uv add "flatread[excel,xml,html,pdf] @ git+https://github.com/kelsayed17/flatrea
 
 Python 3.14; polars and msgspec, plus each extra's parsers: `excel` xlrd, `xml` lxml, `html` lxml and Scrapling, `pdf`
 pdfminer.six. flatread's native core is Rust, built on install, and reads an `.xlsx` and an `.xls` itself, through
-calamine, with no extra; xlrd, the `excel` extra, reads a BIFF3 or BIFF4 workbook alone. A git install needs a Rust
-toolchain (1.88 or later; `rustup` installs one). Each tag's GitHub release carries a wheel for Linux (glibc and musl,
-x86_64 and aarch64), macOS (arm64 and x86_64) and Windows (x86_64), which installs with no toolchain.
+calamine, with no extra; xlrd, the `excel` extra, reads a BIFF3 or BIFF4 workbook alone. A stage whose extra is not
+installed raises `LayoutError` naming it as the stage is built (`Html reads HTML through scrapling and lxml: install
+flatread[html]`), and a BIFF3 or BIFF4 workbook, which only its body reveals, `ReadError` as it is read. A git install
+needs a Rust toolchain (1.88 or later; `rustup` installs one). Each tag's GitHub release carries a wheel for Linux
+(glibc and musl, x86_64 and aarch64), macOS (arm64 and x86_64) and Windows (x86_64), which installs with no toolchain.
 
 ## Versions
 

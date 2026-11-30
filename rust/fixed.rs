@@ -1,4 +1,4 @@
-//! A fixed-width table's lines cut at their spans, as `flatread.next.Fixed`'s grid cut them in polars before the
+//! A fixed-width table's lines cut at their spans, as `flatread.Fixed`'s grid cut them in polars before the
 //! native core: a line is *laid out* where it is as many characters long as the last span's end and holds only spaces
 //! between its spans, and each of its cells is then its span's characters stripped of spaces (U+0020 alone, as
 //! polars' `strip_chars(" ")`); any other line, a null one too, holds no cell. A span counts characters, as polars'

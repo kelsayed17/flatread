@@ -1082,6 +1082,21 @@ def test_a_text_fields_word_for_none_and_an_empty_cell_read_as_written() -> None
     assert fr.Reader(_Kinds, fr.Sheet(sheet="S")).rows(body)[1] == _Kinds("NA", None, None, None)
 
 
+class _Spaced(msgspec.Struct, frozen=True, gc=False):
+    name: Annotated[str, fr.Label("Name")]
+    note: Annotated[str | None, fr.Label("Note"), fr.AsWritten()]
+
+
+def test_a_cell_of_spaces_keeps_its_text_and_is_empty_to_a_row_s_rules() -> None:
+    """Spaces alone are no value a kind stores: an empty row, no cell past the header, no title's, but for AsWritten."""
+    spaced = workbook({"S": [["Name", "Note", "  "], ["a", "x", "  "], ["  ", "  "], ["b", "  "]]})
+    with pytest.raises(ReadError, match=r"^row 3 is empty, and a table's rows run to its end$"):
+        fr.Reader(_Spaced, fr.Sheet()).rows(spaced)
+    assert fr.Reader(_Spaced, fr.Sheet(blank_rows="drop")).rows(spaced) == [_Spaced("a", "x"), _Spaced("b", "  ")]
+    titled = workbook({"S": [["Prices", "  "], ["Name", "Note"], ["a", "  "]]})
+    assert fr.Reader(_Spaced, fr.Sheet(), table=fr.Titled([re.compile("Prices")])).rows(titled) == [_Spaced("a", "  ")]
+
+
 # --- An .xlsx's shared strings count, held to the cap before calamine reserves room for them ---
 
 _MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'

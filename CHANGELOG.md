@@ -50,7 +50,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
 | `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as `HtmlFile._grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
 | `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as they did; `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` refused it |
-| `pages.text` | gone: `cell_text` reads a cell's text, each run stripped; an element's text with its runs as written is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
+| `pages.text` | gone: `cell_text` reads a cell's text as its page renders it, its runs as written, each run of whitespace one space, where `text` kept the whitespace as written: an element's text so is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
 | `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); a document that is no table is lxml's to parse, by the parser it built (`etree.XMLParser(resolve_entities=False, no_network=True, recover=False)`) |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
@@ -69,7 +69,10 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 `import flatread` loads the markers alone, and each stage on its first use, so a module that only declares row structs
 imports no polars, as `flatread.fields` promised. Every public signature resolves (`help()`, an editor's hover): a
 type a signature names from an extra (an HTML `Element`, an XML root) is an alias that loads no parser.
-`flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take.
+`flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take. Building an `Xml` or
+`XmlRecords` stage loads lxml, the `xml` extra, as it did (an `XmlRecords`' reader compiles its paths by it, refusing
+one that is no XPath when it is built), as the package's docstring now says, where it said every format loads its
+parser only when a body of it is read, as every other format does.
 
 **A reader declared wrong is refused when it is built.** One declared in one of these ways raises `LayoutError`,
 naming what is wrong, where it read the file wrong, raised at the first read, or let an `AttributeError` or a
@@ -85,6 +88,12 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 - A setting of a `Label`, `Format`, `Flag`, `Joined`, `Span`, `Cell` or `Annotation` that its annotation does not
   admit (`Label(1)`, `Format(5)`, `Flag(True, False)`, `Span("0", 3)`), as a stage's is, and the reader's own `empty`
   (`empty="yes"`).
+- A marker of one kind given a field twice (`Annotated[str, Label("A"), Label("B")]`, two `Format`s, two `Flag`s, two
+  `AsWritten()`s), of which the first alone was read and the rest dropped: a second `Label` is no other word for the
+  label, as its `alternatives` are, nor a second `Format` another format. A second `Numbered` was refused so already.
+- A struct of no field a table's cells hold, each `Numbered`, a `Cell`'s or one a stage states (a given value, a
+  trailer's group, a part's name's), whose every read was refused: `Preamble` let an `IndexError` escape, and `Header`
+  and `Headerless` refused every file's header or rows as not the struct's empty one.
 - A `Transcoded` source under a format that decodes its own bytes, in the encoding its file declares (`Xml`,
   `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`, or a `Derived` whose inner reader reads one), which
   read the UTF-8 it was handed as mojibake (`CafÃ©`), or a sheet as a corrupt archive.
@@ -108,6 +117,11 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
   `Csv(quote=None, misquoted=True)`. `AsWritten()` on a field that is no text still reads: each of its cells is typed
   as written, no word for no value or cleaner applied.
+- A stage whose extra is not installed: building an `Xml`, `XmlRecords`, `Html`, `HtmlRecords` or `Pdf` stage raises
+  `LayoutError` naming the extra to install (`Html reads HTML through scrapling and lxml: install flatread[html]`), its
+  parser found but not loaded, where the import's `ModuleNotFoundError` escaped naming the module alone, an HTML or a
+  PDF reader's at its first read. A BIFF3 or BIFF4 workbook under `Sheet`, which only its body reveals, raises
+  `ReadError` so as it is read (`a BIFF3 workbook reads through xlrd: install flatread[excel]`).
 
 A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s
@@ -149,6 +163,26 @@ of these; a body read before to the right rows reads to the same rows:
   so a pattern of the key's group refuses it (`the header's columns ['a'] are not keys`), as 7.x's `GroupedSheet`
   refused it, where the record's heading was read as the key's group. A `Long` of one key reads its whole header as
   stacked, as before.
+- **An `AsWritten()` field reads each cell as written under every finder**: a cell of spaces is that text, and a
+  word for no value that word, under `Cut` and on a sheet too (under `Header` or `Cut`), where `Cut` and the sheet's
+  grid blanked them first and the field read `None`. The engine blanks every other field's, as before. A cell of
+  spaces alone is still empty to the rules of a row (a sheet's empty row, its header's extent, a title's text, a cut's
+  rows): a sheet's keeps its text and no kind (`Cells.kinds`), as a format of one's own may mark one.
+- **A PDF body of whitespace alone** raises `EmptyBodyError`, as every format's empty body does, where pdfminer's
+  refusal of it was a plain `ReadError` (`the body is not a readable PDF: No /Root object!`).
+- **A PDF's content stream counts against the 128 MiB its streams may decode to each time a page or a form draws
+  it**, where pdfminer decodes a stream once and keeps its bytes, which each page drawing it parses again: a 3 KB body
+  whose ten pages drew one deflated 1 MB stream took 13 s, 1.3 s a page more however many pages, within the cap. The
+  refusal says so: `the PDF's streams decode to more than 134217728 bytes, a page's or a form's each time it is drawn`.
+- **`Transcoded` reads UTF-16 only from a body opening with its byte-order mark, however it is spelled**
+  (`"UTF-16"`, `"utf_16"`, `"U16"`: by its codec's name), where `"utf-16"` alone held to it and another spelling read
+  a cp1252 body of an even count of bytes as UTF-16, its text mojibake.
+- **An HTML cell's text is the text its page renders**: its runs as written, a `<br>` a space, each run of
+  whitespace one space and the ends stripped, so `Salt <b>Lake</b> City` reads `Salt Lake City` and `New<br>York`
+  `New York`, where the runs were joined stripped of their spaces (`SaltLakeCity`), as bs4's `get_text(strip=True)`
+  and 7.x's `pages.cell_text` joined them. A header's cells, a record's heading and `extend.cell_text` read so too. A
+  no-break space inside the text stays U+00A0, and a cell of a number, a date or a boolean that markup splits is
+  still refused.
 - **A message counts one in the singular**: `row 2 has 1 field`, `not 1 member`, `the body has 1 row`.
 - **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses, names
   the trailer's or the title's row, where it named row 1. One no row states, a part's name's, is named by what states
@@ -228,6 +262,19 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `table_header`, `table_cells` and `cell_text`, the helpers an `Html` subclass lays a table out by, each loading the
   HTML parser on its first use, and `Root`, the root an `XmlRecords`' namespaces callable is handed, where each was
   private to `flatread._html` or `flatread._markup`.
+- **A `Table`'s frames agree**, its kinds', floats' and moments' columns its text's, in order, and its rows as many
+  as its numbers: a table built otherwise raises `LayoutError`, naming the frame, where a finder or a header rule of
+  one's own that renamed a sheet's table's text alone (`dataclasses.replace(table, cells=...)`) made the engine raise
+  polars' `ColumnNotFoundError`. `Table.renamed` and `Table.selected` rename and pick a table's columns in every frame.
+- **A source's or a format's `each` may return its parts as any iterable**, a list or a tuple, where the reader
+  called `close` on it and raised `AttributeError`; one that has `close` (a generator) is closed as before. A body of
+  no parts raises `EmptyBodyError` (`the source found no part in the body`), or reads as no rows under `empty=True`,
+  where it raised `the body is a header and no rows`, and polars' `ValueError` under `empty=True`.
+- **`Lines.slice` and `Cells.slice` are Python's slice**, a negative start counted from the end, as their docstrings
+  say: `slice(-2, -1)` is the last row but one, where it read the last two.
+- **`flatread.extend` exports `records_of`**, the grid a format that knows its labels returns (a document's records),
+  where it was private to `flatread._stages`. `Pdf`'s docstring says that its first read replaces three of pdfminer's
+  stream decoders for every caller in the process, each pdfminer's own outside a flatread read.
 - **`Text` and `Fixed` take `blank_rows`**, as `Csv` and `Sheet` do, carried on the grid and held by every finder that
   reads a table's rows to its end: `"refuse"` (the default) raises `ReadError` naming its line, `"drop"` reads no row,
   and `"keep"` a row of no values. A fixed-width blank line refused raises that `ReadError`, a CSV's, where it raised

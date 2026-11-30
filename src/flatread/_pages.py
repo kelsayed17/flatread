@@ -20,7 +20,7 @@ import polars as pl
 
 from flatread._columns import Column
 from flatread._headers import _label
-from flatread._model import Cells, ReadContext, Stream, _FrozenMapping
+from flatread._model import Cells, ReadContext, Stream, _check_extra, _FrozenMapping
 from flatread._stages import _check_header, _unique, records_of
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import Link
@@ -123,6 +123,7 @@ class Html:
     unread_cells: typing.Literal["text", "value"] = "text"
 
     def __post_init__(self) -> None:
+        _check_extra(f"{type(self).__name__} reads HTML", "html", "scrapling", "lxml")
         if self.unread_cells not in ("text", "value"):
             msg = f"an Html reads a cell no field reads as text or as a value, not {self.unread_cells!r}"
             raise LayoutError(msg)
@@ -239,6 +240,7 @@ class HtmlRecords:
     heading_pattern: re.Pattern[str] | None = None
 
     def __post_init__(self) -> None:
+        _check_extra(f"{type(self).__name__} reads HTML", "html", "scrapling", "lxml")
         if (self.heading is None) != (self.heading_pattern is None):
             msg = (
                 "a heading and the pattern its text fullmatches go together: set both heading and heading_pattern,"

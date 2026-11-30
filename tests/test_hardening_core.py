@@ -4,6 +4,7 @@ A hostile or damaged zip, a body cut or not UTF-8, a cell typed strictly, a fiel
 XML document refused: each read raises the error its fault calls for, naming the row by its line in the file.
 """
 
+import contextlib
 import dataclasses
 import datetime as dt
 import io
@@ -20,6 +21,7 @@ import polars as pl
 import pytest
 
 import flatread as fr
+from flatread import extend as fx
 from flatread._zip import _zip64_sizes
 from flatread.errors import (
     ControlTotalError,
@@ -39,8 +41,6 @@ from tests.support.zips import HOSTILE, chunked
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable
-
-    from flatread import extend as fx
 
 # --- The error kinds --------------------------------------------------------------------------------------------------
 
@@ -623,6 +623,61 @@ def test_a_field_no_column_reads_is_refused_when_built(annotation: object, messa
 def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object, message: str) -> None:
     with pytest.raises(LayoutError, match=message):
         _built(annotation)
+
+
+@pytest.mark.parametrize(
+    ("annotation", "kind"),
+    [
+        (Annotated[str, Label("x"), Label("y")], "Label"),
+        (Annotated[dt.date, Label("x"), Format("%Y-%m-%d"), Format("%m/%d/%Y")], "Format"),
+        (Annotated[bool, Label("x"), Flag("Y", "N"), Flag("T", "F")], "Flag"),
+        (Annotated[str, Label("x"), AsWritten(), AsWritten()], "AsWritten"),
+        (Annotated[str, Label("x"), fr.Span(0, 1), fr.Span(1, 2)], "Span"),
+    ],
+    ids=["Label", "Format", "Flag", "AsWritten", "Span"],
+)
+def test_a_marker_given_twice_is_refused_when_built(annotation: object, kind: str) -> None:
+    # The first alone was read: a second Label is no other word for the label (its alternatives are), nor a second
+    # Format another format.
+    with pytest.raises(
+        LayoutError, match=rf"^the field 'x' is marked {kind} 2 times, and a field takes each marker once$"
+    ):
+        _built(annotation)
+
+
+class _OnlyNumbered(msgspec.Struct, frozen=True, gc=False):
+    row: Annotated[int, fr.Numbered(of="file")]
+
+
+class _OnlyGiven(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[str, Label("a")]
+
+
+class _OnlyCelled(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[str, fr.Cell("A1")]
+
+
+@pytest.mark.parametrize(
+    ("row", "format", "table", "source"),
+    [
+        (_OnlyNumbered, fr.Csv(), fr.Header(), None),
+        (_OnlyNumbered, fr.Csv(), fr.Preamble(), None),
+        (_OnlyGiven, fr.Csv(), fr.Given({"a": "x"}, table=fr.Preamble()), None),
+        (_OnlyGiven, fr.Csv(), fr.Given({"a": "x"}, table=fr.Headerless()), None),
+        (_OnlyGiven, fr.Csv(), fr.Header(), fr.Zip(re.compile(r"(?P<a>\w+)\.csv"), every=True)),
+        (_OnlyCelled, fr.Sheet(), fr.Header(), None),
+    ],
+    ids=["numbered, Header", "numbered, Preamble", "given, Preamble", "given, Headerless", "a part's name", "a Cell"],
+)
+def test_a_struct_of_no_field_a_table_s_cells_hold_is_refused_when_built(
+    row: type[msgspec.Struct],
+    format: fx.Parser,  # noqa: A002 (the stage's name)
+    table: fx.TableFinder,
+    source: fx.Source | None,
+) -> None:
+    # Every read would refuse its rows (Preamble's raised IndexError), as the cells hold no column of a field.
+    with pytest.raises(LayoutError, match=rf"^no field of {row.__name__} is read from a cell of its table: each is "):
+        fr.Reader(row, format, table=table, source=source)
 
 
 _NOT_WRITTEN = r"^the field 'x''s Format '{}' is no {} polars reads and writes: "
@@ -1631,6 +1686,35 @@ def test_as_written_reads_a_number_field_s_cells_as_written_too() -> None:
         fr.Reader(Counted, fr.Csv(), cells=[fr.Padded()]).rows(b"Count\n 5 \n")
 
 
+class _Noted(msgspec.Struct, frozen=True, gc=False):
+    key: Annotated[str, Label("k")]
+    note: Annotated[str | None, Label("n"), AsWritten()]
+
+
+_NOTES = [["k", "n"], ["a", "   "], ["b", "NA"], ["c", "x"]]
+
+
+@pytest.mark.parametrize(
+    ("format", "table", "body"),
+    [
+        (fr.Csv(), fr.Header(), b"k,n\na,   \nb,NA\nc,x\n"),
+        (fr.Csv(), fr.Cut(), b"k,n\na,   \nb,NA\nc,x\n"),
+        (fr.Csv(), fr.Found(key="key"), b"k,n\na,   \nb,NA\nc,x\n"),
+        (fr.Sheet(), fr.Header(), workbook({"S": _NOTES})),
+        (fr.Sheet(), fr.Cut(), workbook({"S": _NOTES})),
+    ],
+    ids=["Csv, Header", "Csv, Cut", "Csv, Found", "Sheet, Header", "Sheet, Cut"],
+)
+def test_as_written_keeps_a_cell_of_spaces_and_a_word_for_none_under_every_finder(
+    format: fx.Parser,  # noqa: A002 (the stage's name)
+    table: fx.TableFinder,
+    body: bytes,
+) -> None:
+    """No cell of an ``AsWritten()`` field is blanked or trimmed: the engine blanks the others', not the grid or Cut."""
+    reader = fr.Reader(_Noted, format, table=table, null_values=["NA"])
+    assert reader.rows(body) == [_Noted("a", "   "), _Noted("b", "NA"), _Noted("c", "x")]
+
+
 @pytest.mark.parametrize(
     ("build", "given"),
     [
@@ -1686,3 +1770,159 @@ def test_a_stage_holds_a_read_only_copy_of_a_mapping_shown_as_a_dict_and_hashed_
         typing.cast("dict[str, str]", held)["x"] = "urn:y"
     assert f"{setting}={{'x': 'urn:x'}}" in repr(stage)  # a dict's repr, not mappingproxy({...})
     assert hash(stage) == hash(build({"x": "urn:x"}))
+
+
+# --- A stage of one's own: the grids and tables flatread.extend hands it and takes back, and the parts it reads -------
+
+
+@dataclasses.dataclass(frozen=True)
+class _Capitals:
+    """A finder of one's own: a sheet's table below row 1, a header writing the struct's labels in capitals."""
+
+    renamed: bool
+    stated: frozenset[str] = frozenset()
+    vouches: bool = False
+
+    def find(self, grid: fx.Grid, read: fx.ReadContext) -> fx.Table:
+        cells = typing.cast("fx.Cells", grid)
+        labels = {column.label.upper(): column.label for column in read.columns.values()}
+        names = {str(at): labels[text] for at, text in enumerate(cells.text.row(0))}
+        rows = cells.slice(1)
+        table = fx.Table(rows.text, rows.numbers, rows.kinds, rows.floats, rows.moments)
+        return table.renamed(names) if self.renamed else dataclasses.replace(table, cells=table.cells.rename(names))
+
+
+def test_a_stage_of_one_s_own_renames_a_sheet_s_table_in_every_frame_or_is_refused() -> None:
+    body = workbook({"S": [["SYMBOL", "VOLUME"], ["A", 7]]})
+    assert fr.Reader(_Volume, fr.Sheet(), table=_Capitals(renamed=True)).rows(body) == [_Volume("A", 7)]
+    with pytest.raises(
+        LayoutError,
+        match=r"^the table's kinds are columns \['0', '1'\], where its cells are \['Symbol', 'Volume'\]: a stage "
+        r"renames or selects a table's columns in every frame, by its renamed\(\) or selected\(\)$",
+    ):  # until 2026-11-29 the engine's polars.ColumnNotFoundError: "Symbol" not found
+        fr.Reader(_Volume, fr.Sheet(), table=_Capitals(renamed=False)).rows(body)
+
+
+def test_a_table_is_renamed_and_its_columns_picked_in_every_frame() -> None:
+    kinds = pl.DataFrame({"a": ["number"], "b": ["text"]})
+    floats = pl.DataFrame({"a": [1.0], "b": [None]}, schema={"a": pl.Float64, "b": pl.Float64})
+    table = fx.Table(pl.DataFrame({"a": ["1"], "b": ["x"]}), pl.Series([2]), kinds, floats, None, frozenset({"b"}))
+    renamed = table.renamed({"b": "B"})
+    assert [None if f is None else f.columns for f in renamed.frames()] == [["a", "B"], ["a", "B"], ["a", "B"], None]
+    assert renamed.written == {"B"}
+    selected = table.selected(["b"])
+    assert [None if f is None else f.columns for f in selected.frames()] == [["b"], ["b"], ["b"], None]
+    assert (selected.written, table.selected(["a"]).written) == ({"b"}, frozenset())
+    assert selected.numbers.to_list() == [2]
+
+
+@pytest.mark.parametrize(
+    ("frames", "numbers", "message"),
+    [
+        (
+            {"kinds": pl.DataFrame({"b": ["text"]})},
+            [2],
+            r"^the table's kinds are columns \['b'\], where its cells are \['a'\]: ",
+        ),
+        (
+            {"moments": pl.DataFrame({"a": [None, None]})},
+            [2],
+            r"^the table's moments are 2 rows, where its cells are 1 row$",
+        ),
+        ({}, [2, 3], r"^the table's numbers are 2, where its cells are 1 row$"),
+    ],
+    ids=["another frame's columns", "another frame's height", "numbers of another count"],
+)
+def test_a_table_whose_frames_disagree_is_refused(
+    frames: dict[str, typing.Any], numbers: list[int], message: str
+) -> None:
+    with pytest.raises(LayoutError, match=message):
+        fx.Table(pl.DataFrame({"a": ["1"]}), pl.Series(numbers), **frames)
+    assert fx.Table(pl.DataFrame(), pl.Series([2, 3])).cells.height == 0  # polars holds no rows in no columns
+
+
+@dataclasses.dataclass(frozen=True)
+class _Days:
+    """A source of one's own read part by part, its parts the bodies *parts* holds, each named by its day."""
+
+    parts: tuple[bytes, ...]
+    every: bool = True
+    stated: frozenset[str] = frozenset()
+
+    def open(self, body: bytes, read: fx.ReadContext) -> contextlib.AbstractContextManager[fx.Stream]:
+        del read
+        return contextlib.nullcontext(io.BytesIO(body))  # never called: the reader opens each part
+
+    def each(self, body: bytes) -> list[tuple[re.Match[str], contextlib.AbstractContextManager[fx.Stream]]]:
+        del body
+        named = re.compile(r"day \d")
+        return [
+            (typing.cast("re.Match[str]", named.fullmatch(f"day {n}")), contextlib.nullcontext(io.BytesIO(part)))
+            for n, part in enumerate(self.parts)
+        ]
+
+
+@dataclasses.dataclass(frozen=True)
+class _NoSheets:
+    """A format of one's own read part by part, a file of no parts."""
+
+    every: bool = True
+    stated: frozenset[str] = frozenset()
+
+    def grid(self, stream: fx.Stream, read: fx.ReadContext) -> fx.Grid:
+        return fr.Csv().grid(stream, read)  # never called: the file has no part
+
+    def each(self, data: bytes) -> tuple[()]:
+        del data
+        return ()
+
+
+def test_a_stage_s_parts_are_any_iterable_closed_if_it_can_be() -> None:
+    # Until 2026-11-29 the reader closed every stage's parts: a list raised AttributeError
+    reader = fr.Reader(_Volume, fr.Csv(), source=_Days((b"Symbol,Volume\nA,1\n", b"Symbol,Volume\nB,2\n")))
+    assert reader.rows(b"") == [_Volume("A", 1), _Volume("B", 2)]
+
+
+@pytest.mark.parametrize(
+    ("stages", "what"),
+    [({"source": _Days(())}, "source"), ({"format": _NoSheets()}, "format")],
+    ids=["a source", "a format"],
+)
+def test_a_body_of_no_parts_is_empty_or_no_rows_where_the_reader_takes_none(
+    stages: dict[str, typing.Any], what: str
+) -> None:
+    built: dict[str, typing.Any] = {"format": fr.Csv(), **stages}
+    with pytest.raises(EmptyBodyError, match=rf"^the {what} found no part in the body$"):
+        fr.Reader(_Volume, **built).frame(b"")
+    frame = fr.Reader(_Volume, **built, empty=True).frame(b"")  # until 2026-11-29 polars' ValueError, of no frames
+    assert frame.equals(fr.Reader(_Volume, fr.Csv(), empty=True).frame(b"Symbol,Volume\n"))
+
+
+@pytest.mark.parametrize(
+    ("start", "end"), [(-2, -1), (-3, None), (1, -1), (-10, 2), (4, 2), (2, 10), (10, None), (-1, None), (0, -10)]
+)
+def test_a_grid_s_slice_is_python_s(start: int, end: int | None) -> None:
+    rows = list("abcde")
+    numbers = pl.Series(range(1, 6))
+    lines = fx.Lines(cells=pl.DataFrame({"0": rows}), widths=pl.Series([1] * 5), raw=pl.Series(rows), numbers=numbers)
+    cells = fx.Cells(pl.DataFrame({"0": rows}), pl.Series(rows), numbers, kinds=pl.DataFrame({"0": ["text"] * 5}))
+    # until 2026-11-29 a negative start was taken as it was given: slice(-2, -1) read the last two rows
+    assert lines.slice(start, end).raw.to_list() == rows[start:end]
+    sliced = cells.slice(start, end)
+    assert sliced.raw.to_list() == sliced.text["0"].to_list() == rows[start:end]
+    assert sliced.numbers.to_list() == list(range(1, 6))[start:end]
+    assert typing.cast("pl.DataFrame", sliced.kinds).height == len(rows[start:end])
+
+
+class _Pairs:
+    """A format of one's own that knows its labels: each line a record of ``label=value`` cells, split at ``|``."""
+
+    def grid(self, stream: fx.Stream, read: fx.ReadContext) -> fx.Cells:
+        labels = [column.label for column in read.columns.values()]
+        records = [dict(cell.split("=") for cell in line.split("|")) for line in stream.read().decode().splitlines()]
+        return fx.records_of(pl.DataFrame(records, schema=dict.fromkeys(labels, pl.String)))
+
+
+def test_a_format_of_one_s_own_that_knows_its_labels_returns_records_of_its_text() -> None:
+    rows = fr.Reader(_Volume, _Pairs()).rows(b"Volume=7|Symbol=A\nSymbol=B|Volume=2\n")
+    assert rows == [_Volume("A", 7), _Volume("B", 2)]

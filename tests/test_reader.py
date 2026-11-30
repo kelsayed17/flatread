@@ -2142,6 +2142,14 @@ class TestThousandsZippedOrBareAndTranscoded:
         assert reader.rows("Name\ncafé\n".encode("cp1252") + b"\x1a") == [_WhereName("café")]
         assert reader.rows("Name\ncafé\n".encode()) == [_WhereName("café")]
 
+    @pytest.mark.parametrize("spelling", ["utf-16", "UTF-16", "utf_16", "U16"])
+    def test_transcoded_reads_utf_16_only_where_the_body_opens_with_its_mark_however_it_is_spelled(
+        self, spelling: str
+    ) -> None:
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Transcoded([spelling, "cp1252"]))
+        assert reader.rows("Name\ncafé\n".encode("cp1252")) == [_WhereName("café")]  # bytes UTF-16 decodes, no mark
+        assert reader.rows("Name\ncafé\n".encode("utf-16")) == [_WhereName("café")]
+
     def test_transcoded_reads_a_zips_member(self) -> None:
         source = fr.Transcoded(["cp1252"], source=fr.Zip(re.compile(r".*\.csv")))
         body = self._zip("x.csv", "Name\n€\n".encode("cp1252"))
@@ -2578,7 +2586,7 @@ def test_a_misquoted_csv_reads_a_stray_quote_as_text() -> None:
 
 
 class TestLong:
-    """LongFile's switches as Long's: several keys, spacers, scattered and beside columns, repeats."""
+    """Long's settings: several keys, spacers, scattered and beside columns, repeats."""
 
     class One(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -2945,7 +2953,7 @@ class TestReport:
                 monkeypatch.setattr(f"flatread.{module}._polars_lines", lambda *_: None)
 
     @staticmethod
-    def _sales(**report: typing.Any) -> fr.Report:  # noqa: ANN401 (Report's switches)
+    def _sales(**report: typing.Any) -> fr.Report:  # noqa: ANN401 (Report's settings)
         sales = fr.Report(line=TestReport._LINE, header_lines=TestReport._HEADER_LINES, framing=TestReport._FRAMING)
         return dataclasses.replace(sales, **report)
 
@@ -3326,7 +3334,7 @@ class TestHtml:
         [
             (
                 html.page(html.ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N")),
-                [_ACME, html.Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False)],
+                [_ACME, html.Holding(2, dt.date(2025, 4, 25), "A Muni Bond", None, held=False)],
             ),
             (html.page(html.ROW).replace(b"<tbody>", b"<tbody><tr></tr>"), [_ACME]),
             (
@@ -3435,7 +3443,7 @@ class TestHtml:
         page = html.linked
         empty = "the ['File'] columns have an empty cell, a short row or no column, and every cell holds a value: row 1"
         for cell, expected in [
-            ('<a href="/a.zip">A <b>file</b></a>', [html.File("Afile", "/a.zip", 7)]),
+            ('<a href="/a.zip">A <b>file</b></a>', [html.File("A file", "/a.zip", 7)]),
             ("A", (ReadError, empty)),
             (
                 '<a href="/a">A</a><a href="/b">B</a>',
@@ -3673,7 +3681,7 @@ class TestHtmlRecords:
             link: Annotated[str, Label(""), Link()]
 
         reader = fr.Reader(Anchor, fr.HtmlRecords(record="a"))
-        assert reader.rows(b'<a href="/x">X <b>y</b></a>') == [Anchor("Xy", "/x")]
+        assert reader.rows(b'<a href="/x">X <b>y</b></a>') == [Anchor("X y", "/x")]
 
     def test_a_reader_that_takes_no_rows_reads_no_record_as_none(self) -> None:
         stage = fr.HtmlRecords(
@@ -5831,7 +5839,7 @@ class TestABiffWorkbook:
         reader = fr.Reader(self.AsText, fr.Sheet(), table=fr.Cut(), null_values=["#DIV/0!", "#N/A"])
         assert reader.rows(self._biff(version)) == [
             self.AsText("2003-07-01 00:00:00", "true", None, "4", "0.1"),
-            self.AsText("2003-07-02", "false", None, "-3", None),
+            self.AsText("2003-07-02", "false", None, "-3", "  "),  # a cell of spaces as written
         ]
 
     def test_each_cell_is_of_the_kind_xlrd_reads(self) -> None:

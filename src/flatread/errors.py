@@ -41,10 +41,8 @@ class ReadError(ValueError):
 
     Where a reader knows them, the error carries where as values too, each ``None`` where it does not: :attr:`row`,
     the row its message names; :attr:`label`, the column's label; and :attr:`member`, the zip member read (or the sheet,
-    in a workbook read sheet by sheet). A
-    :mod:`flatread` reader numbers a row as its file does (a text file's line, a sheet's row) and sets all three
-    wherever its message names them; the other readers set ``row`` and ``label`` on a cell's error, numbering rows
-    as their messages do.
+    in a workbook read sheet by sheet). A reader numbers a row as its file does (a text file's line, a sheet's row) and
+    sets all three wherever its message names them.
     """
 
     def __init__(
@@ -89,4 +87,4 @@ class EncodingError(ReadError):
 
 
 class LayoutError(ValueError):
-    """A reader declared wrong: its row struct's markers or its switches describe no file it can read."""
+    """A reader declared wrong: its row struct's markers or its stages' settings describe no file it can read."""

@@ -249,7 +249,7 @@ def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as
 
 
 def _check_formats(name: str, scalar: object, written: Format) -> None:
-    """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in (see :class:`File`)."""
+    """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in, as ``Format`` says."""
     for written_as in (written.strptime, *written.alternatives):
         if scalar is dt.date and not _DAY.search(written_as):
             _period(written_as)  # refuses a directive a period is not written with
@@ -348,13 +348,13 @@ def _parts(column: Column) -> list[Column]:
 def _decoded(body: bytes, encodings: Sequence[str], *, lossy: bool = False) -> str:
     """Return *body* as text in the first of *encodings* that decodes it, or raise ``ReadError``.
 
-    ``utf-16`` decodes only a body opening with its byte-order mark. With *lossy*, a byte the last encoding does not
-    decode is U+FFFD.
+    UTF-16, whatever its spelling (``"UTF-16"``, ``"utf_16"``, ``"U16"``: its codec's name), decodes only a body opening
+    with its byte-order mark. With *lossy*, a byte the last encoding does not decode is U+FFFD.
     """
     tried = [
         encoding
         for encoding in encodings
-        if encoding != "utf-16" or body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        if codecs.lookup(encoding).name != "utf-16" or body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
     ]
     error = None
     for encoding in tried:

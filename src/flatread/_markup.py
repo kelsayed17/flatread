@@ -6,15 +6,16 @@ Their grid is every record's text under the struct's labels. A name or path may 
 """
 
 import dataclasses
+import importlib
 import typing
 from collections.abc import Callable, Mapping, Sequence
 
 import polars as pl
 
 from flatread._columns import Column
-from flatread._model import Cells, ReadContext, Stream, TableFinder, _freeze
+from flatread._model import Cells, ReadContext, Stream, TableFinder, _check_extra, _freeze
 from flatread._stages import records_of
-from flatread.errors import ReadError
+from flatread.errors import LayoutError, ReadError
 
 if typing.TYPE_CHECKING:
     from lxml import etree
@@ -25,9 +26,26 @@ type Root = etree._Element  # noqa: SLF001 (lxml's element type, as lxml names i
 __all__ = ["Xml", "XmlRecords"]
 
 
+def _load_lxml(stage: object) -> None:
+    """Load lxml, the xml extra, as the XML stage *stage* is built (an ``XmlRecords`` compiles its paths by it)."""
+    _check_extra(f"{type(stage).__name__} reads XML", "xml", "lxml")
+    importlib.import_module("flatread._xml")
+
+
+def _qualified(name: str, namespaces: Mapping[str, str]) -> str:
+    """Return *name* as lxml writes it: ``{namespace}local`` for a prefixed ``prefix:local``; raise LayoutError."""
+    prefix, colon, local = name.rpartition(":")
+    if not colon:
+        return name
+    if prefix not in namespaces:
+        msg = f"the name {name!r} writes the prefix {prefix!r}, which the format's namespaces do not bind"
+        raise LayoutError(msg)
+    return f"{{{namespaces[prefix]}}}{local}"
+
+
 def _grid(cells: list[list[str | None]], read: ReadContext, root: str, record: str) -> Cells:
     """Return the records' *cells* under the struct's labels, or raise ``ReadError`` for none unless *read* takes it."""
-    from flatread._xml import _no_records  # noqa: PLC0415 (the xml extra loads only when XML is read)
+    from flatread._xml import _no_records  # noqa: PLC0415 (the xml extra, which the stage loaded as it was built)
 
     if not cells and not read.empty:
         raise ReadError(_no_records(root, record))
@@ -53,12 +71,11 @@ class Xml:
     namespaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        _load_lxml(self)
         _freeze(self)
         self._tags()
 
     def _tags(self) -> tuple[str, str]:
-        from flatread._xml import _qualified  # noqa: PLC0415 (the xml extra)
-
         return _qualified(self.root, self.namespaces), _qualified(self.record, self.namespaces)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
@@ -95,13 +112,12 @@ class XmlRecords:
     namespaces: Mapping[str, str] | Callable[[Root], Mapping[str, str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        _load_lxml(self)
         _freeze(self)
         self._root()
 
     def _root(self) -> str:
         """Return the root's tag: its name qualified by a mapping *namespaces*, or by none for a callable."""
-        from flatread._xml import _qualified  # noqa: PLC0415 (the xml extra)
-
         return _qualified(self.root, self.namespaces if isinstance(self.namespaces, Mapping) else {})
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:

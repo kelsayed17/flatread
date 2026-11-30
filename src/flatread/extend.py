@@ -7,12 +7,14 @@ columns), :class:`Shaper` (reshapes it), :class:`Cleaner` (cleans a column's tex
 out of its lines). Each is handed the read's :class:`ReadContext`, where it notes what the stages after it need, and
 each protocol's docstring names the members beside its methods that the reader reads off a stage of it. A header rule,
 a shaper and a cleaner are handed the row struct's fields as :class:`Column` values, and a records stage a page's lines
-as :class:`PdfLine` values. A page read its own way subclasses :class:`~flatread.Html` or
-:class:`~flatread.HtmlRecords`, whose methods take each :data:`Element` of the parsed page (its tables, rows and cells)
-and return :class:`HtmlRows`, laid out by :func:`table_header` and :func:`table_cells` and each cell's text read by
-:func:`cell_text`, which load the HTML parser on their first use, as a page's format does. An ``XmlRecords`` whose
-namespaces are a callable is handed each document's :data:`Root`. A stage built on another reader reads by
-:func:`frame_and_context`, which returns the read's context beside its frame.
+as :class:`PdfLine` values. A format that knows its labels (a document's records) returns :func:`records_of` its frame
+of text, a grid whose every row is a row under the frame's columns; a stage that renames or picks a :class:`Table`'s
+columns does so by its ``renamed`` and ``selected``, in every frame. A page read its own way subclasses
+:class:`~flatread.Html` or :class:`~flatread.HtmlRecords`, whose methods take each :data:`Element` of the parsed page
+(its tables, rows and cells) and return :class:`HtmlRows`, laid out by :func:`table_header` and :func:`table_cells`
+and each cell's text read by :func:`cell_text`, which load the HTML parser on their first use, as a page's format does.
+An ``XmlRecords`` whose namespaces are a callable is handed each document's :data:`Root`. A stage built on another
+reader reads by :func:`frame_and_context`, which returns the read's context beside its frame.
 """
 
 import importlib
@@ -39,6 +41,7 @@ from flatread._model import (
 )
 from flatread._pages import Element, HtmlRows
 from flatread._reader import frame_and_context
+from flatread._stages import records_of
 
 if typing.TYPE_CHECKING:
     from flatread._html import cell_text, table_cells, table_header
@@ -84,6 +87,7 @@ __all__ = [
     "TableFinder",
     "cell_text",
     "frame_and_context",
+    "records_of",
     "table_cells",
     "table_header",
 ]

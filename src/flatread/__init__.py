@@ -27,7 +27,13 @@ column; a reader declared wrong raises :class:`~flatread.errors.LayoutError` whe
 
 A read's errors are in :mod:`flatread.errors`, and what a stage of one's own implements in :mod:`flatread.extend`. The
 markers load with this module and each stage on its first use, so a module that only declares row structs imports no
-polars; a format loads its parser, an extra's, only when a body of it is read.
+polars, and importing flatread loads no parser. An extra brings a format's parser: ``xml`` lxml, for :class:`Xml` and
+:class:`XmlRecords`; ``html`` Scrapling and lxml, for :class:`Html` and :class:`HtmlRecords`; ``pdf`` pdfminer.six, for
+:class:`Pdf`; and ``excel`` xlrd, for a BIFF3 or BIFF4 workbook under :class:`Sheet`. Building an ``Xml`` or
+``XmlRecords`` stage loads lxml (an ``XmlRecords`` reader compiles its paths by it), and every other format loads its
+parser only when a body of it is read. A stage whose extra is not installed raises ``LayoutError`` naming it as it is
+built (``Html reads HTML through scrapling and lxml: install flatread[html]``), and a BIFF3 or BIFF4 workbook, which
+only its body reveals, ``ReadError`` as it is read.
 """
 
 import importlib
