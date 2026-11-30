@@ -14,15 +14,19 @@ each row's number, :class:`Numbered`; an unquoted file's text field that may hol
 an SDMX series' field read from its annotation of a type, :class:`Annotation`. msgspec ignores the metadata: the
 struct's JSON keys stay its field names.
 
-Each marker is a frozen dataclass, equal to a marker of its kind and settings alone and hashable, as a stage is: a
-marker's one required setting is given first or by name (``Label("Date")``), and every other by name
-(``Label("Date", alternatives=("Day",))``, ``Flag(true="Y", false="N")``), but for ``Span``'s *start* and *end*, one
-range given first, as ``slice`` takes them (``Span(0, 4)``).
+Each marker is a frozen dataclass, equal to a marker of its kind and settings alone and hashable, a setting given as a
+list held as a tuple: a marker's one required setting is given first or by name (``Label("Date")``), and every other by
+name (``Label("Date", alternatives=("Day",))``, ``Flag(true="Y", false="N")``), but for ``Span``'s *start* and *end*,
+one range given first, as ``slice`` takes them (``Span(0, 4)``).
 """
 
 import dataclasses
+import typing
 from collections.abc import Sequence
 from typing import Literal
+
+if typing.TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 __all__ = [
     "Annotation",
@@ -76,6 +80,10 @@ class NonFinite:
     inf: str | None = None
     minus_inf: str | None = None
 
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
+
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class NumberText:
@@ -115,6 +123,10 @@ class Numbered:
     of: Literal["file", "table"] = dataclasses.field(kw_only=False)
     start: int = 1
 
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
+
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Spilled:
@@ -129,13 +141,15 @@ class Spilled:
     """
 
 
-def _held(marker: object, setting: str) -> None:
-    """Hold *marker*'s *setting*, given as a sequence (a list), as a tuple, so the marker hashes and none can change it.
+def _held(marker: DataclassInstance) -> None:
+    """Hold each of *marker*'s settings given as a sequence (a list) as a tuple, so it hashes and none can change it.
 
-    A text, or a value of another kind, is kept as given: the reader refuses it when it is built, naming the setting.
+    A text, or a value of another kind, is kept as given. The reader refuses a setting its annotation does not admit
+    when it is built, naming it: ``Flag(true=["Y"], false=["N"])`` hashes, held as ``('Y',)`` and ``('N',)``.
     """
-    if isinstance(value := getattr(marker, setting), Sequence) and not isinstance(value, (str, bytes, tuple)):
-        object.__setattr__(marker, setting, tuple(value))
+    for field in dataclasses.fields(marker):
+        if isinstance(value := getattr(marker, field.name), Sequence) and not isinstance(value, (str, bytes, tuple)):
+            object.__setattr__(marker, field.name, tuple(value))
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -152,8 +166,8 @@ class Label:
     alternatives: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        """Hold *alternatives* given as a list as a tuple."""
-        _held(self, "alternatives")
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -186,8 +200,8 @@ class Format:
     end: bool = False
 
     def __post_init__(self) -> None:
-        """Hold *alternatives* given as a list as a tuple."""
-        _held(self, "alternatives")
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -202,6 +216,10 @@ class Joined:
     label: str = dataclasses.field(kw_only=False)
     separator: str = " "
 
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
+
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Flag:
@@ -213,6 +231,10 @@ class Flag:
     true: str
     false: str
 
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
+
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Span:
@@ -223,6 +245,10 @@ class Span:
 
     start: int = dataclasses.field(kw_only=False)
     end: int = dataclasses.field(kw_only=False)
+
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -248,6 +274,10 @@ class Annotation:
 
     type: str = dataclasses.field(kw_only=False)
 
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)
+
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Cell:
@@ -258,3 +288,7 @@ class Cell:
     """
 
     address: str = dataclasses.field(kw_only=False)
+
+    def __post_init__(self) -> None:
+        """Hold each setting given as a list as a tuple."""
+        _held(self)

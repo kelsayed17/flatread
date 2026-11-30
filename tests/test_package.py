@@ -177,11 +177,19 @@ def test_a_marker_is_a_frozen_dataclass_taking_its_settings_by_keyword_but_a_lon
         required = [p.name for p in parameters if p.default is p.empty]
         positional = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
         assert positional == (required if len(required) == 1 or marker is fields.Span else []), name
-    # A marker equals a marker of its kind and settings alone, and hashes, a list of alternatives held as a tuple.
+    # A marker equals a marker of its kind and settings alone.
     assert fields.Link() != ()
     assert fields.Span(0, 4) != (0, 4)
-    listed = fields.Label("a", alternatives=["b"])  # ty: ignore[invalid-argument-type] (a list, held as a tuple)
-    assert hash(listed) == hash(fields.Label("a", alternatives=("b",)))
+
+
+def test_a_marker_built_from_lists_holds_them_as_tuples_and_hashes() -> None:
+    """Each setting given as a list is held as a tuple, which the reader refuses where its annotation admits none."""
+    for name in fields.__all__:
+        marker = getattr(fields, name)
+        settings = [field.name for field in dataclasses.fields(marker)]
+        listed = marker(**{setting: ["x"] for setting in settings})
+        assert [getattr(listed, setting) for setting in settings] == [("x",)] * len(settings), name
+        assert hash(listed) == hash(marker(**dict.fromkeys(settings, ("x",)))), name
 
 
 def test_a_name_the_package_lacks_is_an_attribute_error_and_dir_lists_every_stage() -> None:

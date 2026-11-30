@@ -329,7 +329,8 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   marker says for one: `Sheet(text_numbers=True)` is `NumberText()` on each of its number fields.
 - **A field marker is a frozen dataclass**, as a stage is: `Label`, `Format`, `Joined`, `Flag`, `Span`, `Link`,
   `Annotation` and `Cell` were NamedTuples, which took every setting by place, iterated as tuples and equaled them
-  (`Link() == ()`). Each equals a marker of its kind and settings alone and hashes, and takes its one required
+  (`Link() == ()`). Each equals a marker of its kind and settings alone and hashes, a setting given as a list held as
+  a tuple (`Flag(true=["Y"], false=["N"])` hashes, and the reader refuses it when built), and takes its one required
   setting first and every other by name, as a stage does: `Flag("Y", "N")` is `Flag(true="Y", false="N")`,
   `Label("Name", ("Title",))` is `Label("Name", alternatives=("Title",))`, `Joined("Year", "-")` is `Joined("Year",
   separator="-")`, and `Format("%H:%M", "UTC")` is `Format("%H:%M", time_zone="UTC")`. `Span(0, 4)` takes its range
