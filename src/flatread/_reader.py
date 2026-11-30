@@ -179,7 +179,8 @@ class Reader[RowT: msgspec.Struct]:
         A part of no rows is an answer: the reader's *empty* judges the parts' found tables as one.
         """
         parts, found, read = [], 0, self._context(body)
-        with contextlib.closing(self._each(body, read)) as each:
+        # A panic opening the parts (a workbook its every sheet's read from, a zip's next member) is no part's.
+        with _unpanicked(None), contextlib.closing(self._each(body, read)) as each:
             for match, opened, format in each:  # noqa: A001 (the part's format)
                 read = self._context(body)
                 read.member = match.string
@@ -232,16 +233,12 @@ class Reader[RowT: msgspec.Struct]:
         A found table of no rows is refused unless *empty*.
         """
         try:
-            frame, found = self._typed_frame(opened, read, format)
-            _check_empty(found, empty=empty)
+            with _unpanicked(read.member):
+                frame, found = self._typed_frame(opened, read, format)
+                _check_empty(found, empty=empty)
         except ReadError as e:
             e.member = e.member or read.member  # where in the zip, or in the workbook, it went wrong
             raise
-        except BaseException as e:
-            if not _panicked(e):
-                raise
-            msg = f"the body made the reader's Rust code panic, as no file of the format does: {e}"
-            raise ReadError(msg, member=read.member) from e
         return frame, found
 
     def _typed_frame(
@@ -269,6 +266,18 @@ class Reader[RowT: msgspec.Struct]:
         else:
             with self._source.open(body, read) as stream:
                 yield stream
+
+
+@contextlib.contextmanager
+def _unpanicked(member: str | None) -> Generator[None]:
+    """Raise a Rust panic inside (pyo3's ``PanicException``, a ``BaseException``) as ``ReadError``, naming *member*."""
+    try:
+        yield
+    except BaseException as e:
+        if not _panicked(e):
+            raise
+        msg = f"the body made the reader's Rust code panic, as no file of the format does: {e}"
+        raise ReadError(msg, member=member) from e
 
 
 def frame_and_context(reader: Reader[typing.Any], body: bytes) -> tuple[pl.DataFrame, ReadContext]:

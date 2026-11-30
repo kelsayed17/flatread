@@ -88,16 +88,16 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   same pass, and a run of one cell (a long table's date) is read once. A zone, any other directive, or a leap second
   is polars' to read.
 - `Workbook(body)`, an `.xlsx` or an `.xls` (BIFF5, BIFF8) open in calamine, and its `read(name, nulls, cells,
-  columns)`: one parse of a sheet into its grid's text, kinds, floats and moments, each an Arrow batch of its columns,
-  from row 1 and the first column holding a cell. An `.xlsx` sheet is streamed cell by cell (`worksheet_cells_reader`),
-  so a span it declares allocates nothing and one its cells make past *cells* cells or *columns* columns (Python's
-  caps, 2^23 and 16,384) is refused as it is found; an `.xls` is bounded before calamine builds it, by the records
-  calamine reads: each sheet's cells from its BOUNDSHEET's place, its DIMENSIONS, and its sheets' spans in all
-  (`check_xls(body, cells, columns)`, `rust/xls.rs`, held to the Python it ports, `tests/support/xls_bound.py`: 5 ms for
-  a million-cell sheet, where Python's took 220, against calamine's own 20 ms open and 29 ms read).
-  A number cell's text is its shortest round-trip (ryu); a date cell's moment is calamine's, its milliseconds rounded,
-  and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word for none names are refused
-  (`SheetError`), naming the cell.
+  columns)`: one parse of a sheet into its grid's text, kinds (a byte a cell, read as an Enum of the `Kind` values),
+  floats and moments, each an Arrow batch of its columns, from row 1 and the first column holding a cell. An `.xlsx`
+  sheet is streamed cell by cell (`worksheet_cells_reader`), so a span it declares allocates nothing and one its cells
+  make past *cells* cells or *columns* columns (Python's caps, 2^23 and 16,384) is refused as it is found; an `.xls`
+  is bounded before calamine builds it, by the records calamine reads: each sheet's cells from its BOUNDSHEET's place,
+  its DIMENSIONS, and its sheets' spans in all (`check_xls(body, cells, columns)`, `rust/xls.rs`, held to the Python
+  it ports, `tests/support/xls_bound.py`: 5 ms for a million-cell sheet, where Python's took 220, against calamine's
+  own 20 ms open and 29 ms read). A number cell's text is its shortest round-trip (ryu); a date cell's moment is
+  calamine's, its milliseconds rounded, and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word
+  for none names are refused (`SheetError`), naming the cell.
 - `Workbook(body, strings, inflated)` checks each part calamine reads of an `.xlsx`, as it opens it and as it reads a
   sheet, before calamine reads it, found as calamine finds it by calamine's own zip and XML readers (`rust/xlsx.rs`):
   the bytes its zip declares it inflates to, past *inflated* (`flatread._zip._INFLATED_MAX`, 1 GiB), to which zip 9

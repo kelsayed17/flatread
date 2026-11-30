@@ -30,6 +30,7 @@ from flatread._columns import (
 )
 from flatread._headers import _LACKED, _laid_out
 from flatread._model import (
+    _KIND,
     Cells,
     Grid,
     HeaderRule,
@@ -779,7 +780,7 @@ class Sheet:
                 )
         text, kinds, floats, moments = (
             pl.DataFrame(frame, schema=dict.fromkeys(frame, dtype))
-            for frame, dtype in zip(frames, (pl.String, pl.String, pl.Float64, pl.Datetime("us")), strict=True)
+            for frame, dtype in zip(frames, _LACKED, strict=True)
         )
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(sheet.nrows), numbers=_numbered(sheet.nrows)), places, read)
@@ -2420,7 +2421,6 @@ class Long:
         A value cell blank or one of *nulls*, the reader's words for no value, is empty.
         """
         by_label = {label: name for name, label in record} | dict(besides)
-        lacked = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
         # Long row i is record row i // width's key i % width (key by key: key i // height's row i % height). Each
         # column gathers the wide one by it: no unpivot, nor a second pass to put its rows in record order, and no
         # column of the long table's own beside the struct's, so no heading can be one.
@@ -2464,11 +2464,11 @@ class Long:
 
         frames = [
             long(frame, kind, text=at in (0, 1))
-            for at, (frame, kind) in enumerate(zip(table.frames(), lacked, strict=True))
+            for at, (frame, kind) in enumerate(zip(table.frames(), _LACKED, strict=True))
         ]
         cells = typing.cast("pl.DataFrame", frames[0])
         if frames[1] is not None:  # a key is text, whatever kind its column's cells are
-            frames[1] = frames[1].with_columns(pl.lit("text").alias(key.label) for key in keys)
+            frames[1] = frames[1].with_columns(pl.lit("text", _KIND).alias(key.label) for key in keys)
         if self.empty_cells == "drop":  # a word for no value as written, as Cut reads one
             text = cells[value.label]
             keep = (text.str.strip_chars().fill_null("") != "") & ~text.is_in(list(nulls))

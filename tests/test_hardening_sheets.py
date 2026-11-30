@@ -24,6 +24,7 @@ from xlrd import compdoc
 import flatread as fr
 from flatread import _excel
 from flatread import extend as fx
+from flatread._model import _KIND
 from flatread.errors import ReadError, UnknownLayoutError
 from tests.support import xls_bound
 from tests.support.compound import FREE, compound, with_word
@@ -636,6 +637,21 @@ def test_an_xls_workbooks_boolean_cells_read_and_its_error_cells_are_refused() -
 
 @pytest.mark.parametrize(
     "body",
+    [workbook({"S": [["a", 1.5], [True, dt.date(2026, 1, 2)]]}), _XLWT, _biff3(_biff_date(46_024.0))],
+    ids=[".xlsx", ".xls", "BIFF3"],
+)
+def test_a_sheets_kinds_are_a_byte_a_cell_compared_as_their_text(body: bytes) -> None:
+    """Each grid's kinds an Enum of the Kind values, a byte a cell where they were 16 of text, read as before."""
+    read = fx.ReadContext(body=body, null_values=frozenset({"#DIV/0!", "#N/A"}))
+    kinds = fr.Sheet().grid(io.BytesIO(body), read).kinds
+    assert kinds is not None
+    assert set(kinds.dtypes) == {_KIND}
+    assert {kind for column in kinds.iter_columns() for kind in column} <= {None, *typing.get_args(fx.Kind.__value__)}
+    assert (kinds["0"] == "text").any()
+
+
+@pytest.mark.parametrize(
+    "body",
     [
         pytest.param(compound({"Workbook": _STREAM}), id="in sectors of its own"),
         pytest.param(compound({"Workbook": _RECORDS}), id="in the mini stream"),
@@ -682,12 +698,14 @@ def _big() -> bytes:
             "its chain of sectors loops at sector 2",
             id="a looping mini FAT, read as the document opens",
         ),
+        pytest.param(with_word(_OWN, 76 + 4, 0), "its DIFAT lists the FAT's sector 0 twice$", id="a FAT sector twice"),
     ],
 )
 def test_a_compound_document_calamine_cannot_read_or_would_loop_in_is_refused(body: bytes, why: str) -> None:
     """Refused before calamine opens it: one calamine refuses or panics on, and a chain that loops.
 
-    calamine may follow a loop without end: a directory's, a DIFAT's, or one over a sector it reads as empty.
+    calamine may follow a loop without end: a directory's, a DIFAT's, or one over a sector it reads as empty. It reads
+    a FAT sector as often as the DIFAT lists it: a 264 KiB body listing one 65,581 times built a FAT of 269 MB.
     """
     with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}"):
         _grid(body)
@@ -1321,6 +1339,28 @@ def test_a_sheet_spanning_past_the_cap_is_refused_before_a_load(sheet: str, span
 
 
 @pytest.mark.parametrize(
+    ("cell", "row", "past"),
+    [
+        ("XFD1", 1, False),
+        ("XFE1", 1, True),
+        ("UVXWK1", 1, True),  # column 10,000,000, by which the grid's columns were sized: 380 MiB
+        ("A1048576", 1_048_576, False),
+        ("A1048577", 1_048_577, True),
+    ],
+)
+def test_a_cell_past_excels_last_row_or_column_is_refused(cell: str, row: int, *, past: bool) -> None:
+    """No workbook holds a cell past ``XFD1048576``, the last of Excel's 1,048,576 rows by 16,384 columns."""
+    body = _parts(_data(f'<row r="{row}"><c r="{cell}"><v>1</v></c></row>'))
+    if not past:
+        assert _grid(body).shape == (row, 1)
+        return
+    message = f"^the cell {cell} lies past Excel's sheet of 1048576 rows by 16384 columns, where no workbook holds one$"
+    with pytest.raises(ReadError, match=message) as raised:
+        _grid(body)
+    assert raised.value.row == row
+
+
+@pytest.mark.parametrize(
     "sheet",
     [
         pytest.param(
@@ -1806,6 +1846,22 @@ def test_a_sheet_read_sheet_by_sheet_keeps_its_errors_kind() -> None:
     with pytest.raises(UnknownLayoutError, match=r"^the header \['Other'\] is not \['Name'\]$") as caught:
         reader.rows(workbook({"Report 2025": [["Name"], ["a"]], "Report 2026": [["Other"], ["b"]]}))
     assert caught.value.member == "Report 2026"
+
+
+def test_a_workbooks_sheets_read_sheet_by_sheet_are_held_to_the_cap_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each sheet's grid is built as it is read: three of 2 rows by 1 column, 6 cells in all, as an .xls's are held.
+
+    Eighty sheets of two cells 2^23 rows apart, each at the cap, took 15 s and 4 GB from a 25 KiB body.
+    """
+    reader = fr.Reader(_Year, fr.Sheet(sheet=re.compile(r"(?P<year>\d{4})"), every=True))
+    body = workbook({"2024": [["Name"], ["a"]], "2025": [["Name"], ["b"]], "2026": [["Name"], ["c"]]})
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    assert [row.name for row in reader.rows(body)] == ["a", "b", "c"]
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 5)
+    message = r"^the workbook's sheets span more than the 5 cells its sheets are read to, in all$"
+    with pytest.raises(ReadError, match=message) as caught:
+        reader.rows(body)
+    assert caught.value.member == "2026"
 
 
 # --- BIFF bodies, each error named by the sheet's row ---

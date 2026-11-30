@@ -1,11 +1,11 @@
 //! A workbook's sheets read by calamine, each in one parse: every cell's kind, text and value, as Arrow columns.
 //!
 //! An `.xlsx` sheet is streamed cell by cell (calamine's `worksheet_cells_reader`), so a sheet declaring a huge span
-//! allocates nothing for it: only the cells it holds are kept, and a span of them past its [`Bounds`] is refused as it
-//! is found. Each part calamine reads of an `.xlsx`, as it opens it and as it reads a sheet, is held to the bytes it
-//! inflates to before calamine reads it, and its shared strings to their count (`rust/xlsx.rs`). An `.xls` workbook
-//! (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells at once: flatread bounds its sheets before
-//! (`rust/xls.rs`).
+//! allocates nothing for it: only the cells it holds are kept, and a span of them past its [`Bounds`], or a cell past
+//! Excel's last row or column, is refused as it is found. Each part calamine reads of an `.xlsx`, as it opens it and
+//! as it reads a sheet, is held to the bytes it inflates to before calamine reads it, and its shared strings to their
+//! count (`rust/xlsx.rs`). An `.xls` workbook (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells
+//! at once: flatread bounds its sheets before (`rust/xls.rs`).
 //!
 //! A sheet's grid is its rows from the first, to its last holding a cell, and its columns from the first holding one
 //! to the last: each cell a text, a number, a boolean or a moment (a date or time cell, on Excel's serial days), its
@@ -18,7 +18,7 @@ use std::fmt::Write;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicrosecondBuilder};
+use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicrosecondBuilder, UInt8Builder};
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use calamine::{Data, DataRef, Reader, Xls, Xlsx};
@@ -47,12 +47,21 @@ const LAST_MS: f64 = 253_402_300_799_999.0;
 const DAY_60: i64 = 60 - EPOCH_DAYS;
 /// The bound below which a whole number's text is its `i64`'s.
 const EXACT_INT: f64 = 9_007_199_254_740_992.0;
+/// Excel's sheet, 1,048,576 rows by 16,384 columns (`XFD1048576`): no workbook holds a cell past it, and one calamine
+/// places past it, its reference's arithmetic wrapping at 2^32, would size the grid's columns by its place.
+const EXCEL_ROWS: u32 = 1 << 20;
+const EXCEL_COLUMNS: u32 = 1 << 14;
+/// A cell's kind in the grid, a byte: its place among `flatread._model.Kind`'s, text, number, bool and moment.
+const TEXT: u8 = 0;
+const NUMBER: u8 = 1;
+const BOOL: u8 = 2;
+const MOMENT: u8 = 3;
 
-/// A workbook open in calamine; an `.xlsx` beside its body, its sheets paired with their parts as calamine pairs them,
-/// and how far its parts are read, each sheet's checked before calamine reads it.
+/// A workbook open in calamine; an `.xlsx` beside its zip as flatread read it, its sheets paired with their parts as
+/// calamine pairs them, and how far its parts are read, each sheet's checked before calamine reads it.
 pub enum Book {
-    Xlsx { book: Xlsx<Cursor<Arc<[u8]>>>, body: Arc<[u8]>, sheets: Vec<(String, String)>, limits: Limits },
-    Xls(Xls<Cursor<Vec<u8>>>),
+    Xlsx { book: Xlsx<Cursor<Arc<[u8]>>>, opened: xlsx::Opened, limits: Limits },
+    Xls(Xls<Cursor<Arc<[u8]>>>),
 }
 
 /// Why a sheet is not read: calamine's error, or a cell the grid refuses (its message, and its row from 1).
@@ -69,12 +78,11 @@ impl<E: std::fmt::Display> From<E> for Failure {
 
 /// Open *body* as an `.xlsx` (a zip) or an `.xls` (a compound document), by the bytes it opens with: an `.xlsx` whose
 /// parts calamine reads as it opens it pass *limits* (refused as [`Failure::Refused`]).
-pub fn open(body: Vec<u8>, limits: Limits) -> Result<Book, Failure> {
+pub fn open(body: Arc<[u8]>, limits: Limits) -> Result<Book, Failure> {
     if body.starts_with(b"PK") {
-        let sheets = xlsx::open(&body, limits).map_err(|message| Failure::Refused(message, None))?;
-        let body: Arc<[u8]> = body.into();
-        let book = Xlsx::new(Cursor::new(Arc::clone(&body)))?;
-        Ok(Book::Xlsx { book, body, sheets, limits })
+        let opened = xlsx::open(&body, limits).map_err(|message| Failure::Refused(message, None))?;
+        let book = Xlsx::new(Cursor::new(body))?;
+        Ok(Book::Xlsx { book, opened, limits })
     } else {
         Ok(Book::Xls(Xls::new(Cursor::new(body))?))
     }
@@ -109,7 +117,7 @@ struct Column<'a> {
     ordered: bool,
 }
 
-/// The cells of a sheet, column by column, as they are found.
+/// The cells of a sheet, column by column, as they are found, and the cells the workbook's sheets read before it span.
 struct Cells<'a> {
     columns: Vec<Column<'a>>,
     rows: usize,
@@ -119,6 +127,7 @@ struct Cells<'a> {
     nulls: &'a [String],
     is_1904: bool,
     bounds: Bounds,
+    spanned: usize,
 }
 
 /// The name Excel gives the cell at *row* and column *at* (both from 0): `A1`.
@@ -134,8 +143,13 @@ fn address(row: u32, at: u32) -> String {
 }
 
 impl<'a> Cells<'a> {
-    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds) -> Self {
-        Self { columns: Vec::new(), rows: 0, first: usize::MAX, last: 0, held: 0, nulls, is_1904, bounds }
+    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds, spanned: usize) -> Self {
+        Self { columns: Vec::new(), rows: 0, first: usize::MAX, last: 0, held: 0, nulls, is_1904, bounds, spanned }
+    }
+
+    /// The cells the sheet's grid spans: its rows by its columns.
+    fn span(&self) -> usize {
+        if self.held == 0 { 0 } else { self.rows * (self.last - self.first + 1) }
     }
 
     /// Keep *value* at *row* and column *at*, or refuse it, or the span it makes past the bounds.
@@ -151,10 +165,24 @@ impl<'a> Cells<'a> {
             );
             return Err(Failure::Refused(message, None));
         }
+        if self.spanned + rows * columns > cells {
+            // Each sheet's grid is built as it is read: a workbook's sheets read one by one (`every`) are held to the
+            // cells an `.xls`'s are as it opens.
+            let message =
+                format!("the workbook's sheets span more than the {cells} cells its sheets are read to, in all");
+            return Err(Failure::Refused(message, None));
+        }
         if self.held >= cells {
             // A cell written over and over: more writings than the span holds cells.
             let message = format!("a sheet of the workbook writes more than the {cells} cells a sheet is read to");
             return Err(Failure::Refused(message, None));
+        }
+        if row >= EXCEL_ROWS || at >= EXCEL_COLUMNS {
+            let message = format!(
+                "the cell {} lies past Excel's sheet of 1048576 rows by 16384 columns, where no workbook holds one",
+                address(row, at)
+            );
+            return Err(Failure::Refused(message, Some(row + 1)));
         }
         (self.rows, self.first, self.last) = (rows, first, last);
         self.held += 1;
@@ -335,22 +363,29 @@ fn integer(number: i64) -> f64 {
     number as f64
 }
 
-/// The grid of a sheet read: its text, kinds, floats and moments, each a batch of the columns `0`, `1`, ..., and the
-/// place of its first column on the sheet (`A` is 0).
+/// The grid of a sheet read: its text, kinds (each cell's a byte, [`TEXT`] to [`MOMENT`]), floats and moments, each a
+/// batch of the columns `0`, `1`, ..., and the place of its first column on the sheet (`A` is 0).
 pub struct Grid {
     pub frames: [RecordBatch; 4],
     pub first: u32,
 }
 
-/// Read the sheet *name* of *book* into its grid, within *bounds*; *nulls* are the reader's words for none, which an
-/// error cell may be.
-pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Result<Grid, Failure> {
+/// Read the sheet *name* of *book* into its grid, within *bounds*, and add the cells it spans to *spanned*, the cells
+/// its sheets read before span, which with it are held to `bounds.cells`; *nulls* are the reader's words for none,
+/// which an error cell may be.
+pub fn read(
+    book: &mut Book,
+    name: &str,
+    nulls: &[String],
+    bounds: Bounds,
+    spanned: &mut usize,
+) -> Result<Grid, Failure> {
     match book {
-        Book::Xlsx { book, body, sheets, limits } => {
-            xlsx::sheet(body, sheets, name, *limits).map_err(|message| Failure::Refused(message, None))?;
+        Book::Xlsx { book, opened, limits } => {
+            xlsx::sheet(opened, name, *limits).map_err(|message| Failure::Refused(message, None))?;
             let is_1904 = book.has_1904_epoch();
             let mut reader = book.worksheet_cells_reader(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
             while let Some(cell) = reader.next_cell()? {
                 let (row, at) = cell.get_position();
                 let value = match cell.get_value() {
@@ -367,12 +402,13 @@ pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Re
                 };
                 cells.keep(row, at, value)?;
             }
+            *spanned += cells.span();
             Ok(cells.grid())
         }
         Book::Xls(book) => {
             let is_1904 = book.has_1904_epoch();
             let range = book.worksheet_range(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
             let (top, left) = range.start().unwrap_or((0, 0));
             for (row, at, data) in range.used_cells() {
                 let (row, at) = (top + row as u32, left + at as u32);
@@ -389,6 +425,7 @@ pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Re
                 };
                 cells.keep(row, at, value)?;
             }
+            *spanned += cells.span();
             Ok(cells.grid())
         }
     }
@@ -399,7 +436,7 @@ impl Cells<'_> {
     fn grid(mut self) -> Grid {
         let rows = self.rows;
         let (first, count) = if self.held == 0 { (0, 0) } else { (self.first, self.last - self.first + 1) };
-        let mut builders: Vec<(StringViewBuilder, StringViewBuilder, Float64Builder, TimestampMicrosecondBuilder)> =
+        let mut builders: Vec<(StringViewBuilder, UInt8Builder, Float64Builder, TimestampMicrosecondBuilder)> =
             Vec::with_capacity(count);
         let (mut digits, mut text) = (ryu::Buffer::new(), String::new());
         for at in first..first + count {
@@ -417,54 +454,50 @@ impl Cells<'_> {
                 column.cells = kept;
             }
             let mut texts = StringViewBuilder::with_capacity(rows);
-            let mut kinds = StringViewBuilder::with_capacity(rows);
+            let mut kinds = UInt8Builder::with_capacity(rows);
             let mut floats = Float64Builder::with_capacity(rows);
             let mut moments = TimestampMicrosecondBuilder::with_capacity(rows);
             let mut filled = 0;
             for (row, value) in column.cells {
                 for _ in filled..row as usize {
                     texts.append_null();
-                    kinds.append_null();
                 }
+                kinds.append_nulls(row as usize - filled);
                 floats.append_nulls(row as usize - filled);
                 moments.append_nulls(row as usize - filled);
                 let (kind, number, moment) = match value {
                     Value::Text(written) => {
                         texts.append_value(written);
-                        ("text", None, None)
+                        (Some(TEXT), None, None)
                     }
                     Value::Number(number) => {
                         number_text(number, &mut digits, &mut text);
                         texts.append_value(&text);
-                        ("number", Some(number), None)
+                        (Some(NUMBER), Some(number), None)
                     }
                     Value::Bool(value) => {
                         texts.append_value(if value { "true" } else { "false" });
-                        ("bool", None, None)
+                        (Some(BOOL), None, None)
                     }
                     Value::Moment(ms) => {
                         moment_text(ms, &mut text);
                         texts.append_value(&text);
-                        ("moment", None, Some(ms * 1_000))
+                        (Some(MOMENT), None, Some(ms * 1_000))
                     }
                     Value::Blank => {
                         texts.append_null();
-                        ("", None, None)
+                        (None, None, None)
                     }
                 };
-                if kind.is_empty() {
-                    kinds.append_null();
-                } else {
-                    kinds.append_value(kind);
-                }
+                kinds.append_option(kind);
                 floats.append_option(number);
                 moments.append_option(moment);
                 filled = row as usize + 1;
             }
             for _ in filled..rows {
                 texts.append_null();
-                kinds.append_null();
             }
+            kinds.append_nulls(rows - filled);
             floats.append_nulls(rows - filled);
             moments.append_nulls(rows - filled);
             builders.push((texts, kinds, floats, moments));
@@ -488,7 +521,7 @@ impl Cells<'_> {
         Grid {
             frames: [
                 frame(DataType::Utf8View, texts),
-                frame(DataType::Utf8View, kinds),
+                frame(DataType::UInt8, kinds),
                 frame(DataType::Float64, floats),
                 frame(DataType::Timestamp(TimeUnit::Microsecond, None), moments),
             ],

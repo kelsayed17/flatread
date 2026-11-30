@@ -15,13 +15,13 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _second
-from flatread._model import ReadContext, Table, _freeze
+from flatread._model import _KIND, ReadContext, Table, _freeze
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 
 __all__ = ["Headers", "Named"]
 
 #: The dtype of a column a header lacks in each of a table's frames: its text, kinds, floats and moments.
-_LACKED: typing.Final = (pl.String, pl.String, pl.Float64, pl.Datetime("us"))
+_LACKED: typing.Final = (pl.String, _KIND, pl.Float64, pl.Datetime("us"))
 
 
 def _label(name: str) -> str:

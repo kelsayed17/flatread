@@ -598,7 +598,8 @@ def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
     (text, kinds, floats, moments), first = _read(body)
     assert first == 1
     assert text.rows() == [("Name", "N"), ("a", "1.5"), ("true", "2026-01-02 03:04:05"), (None, "7")]
-    assert kinds.rows() == [("text", "text"), ("text", "number"), ("bool", "moment"), (None, "number")]
+    # Each cell's kind is its place among them: text 0, number 1, bool 2, moment 3.
+    assert kinds.rows() == [(0, 0), (0, 1), (2, 3), (None, 1)]
     assert floats["1"].to_list() == [None, 1.5, None, 7.0]
     assert moments["1"].to_list() == [None, None, dt.datetime(2026, 1, 2, 3, 4, 5), None]
 
@@ -635,7 +636,7 @@ def test_a_workbooks_refusals_name_the_cell_and_carry_its_row() -> None:
     message, row = caught.value.args
     assert (message.startswith("the cell A3 holds the error #N/A, which is no value"), row) == (True, 3)
     (text, kinds, *_), _ = _read(erred, ["#N/A"])
-    assert (text["0"].to_list(), kinds["0"].to_list()) == (["n", "1.5", None], ["text", "number", None])
+    assert (text["0"].to_list(), kinds["0"].to_list()) == (["n", "1.5", None], [0, 1, None])
     day_60 = swapped(workbook({"S": [["d"], [dt.date(2026, 1, 2)]]}), FIRST_SHEET, b"<v>46024</v>", b"<v>60</v>")
     with pytest.raises(_native.SheetError) as caught:
         _read(day_60)
@@ -1142,6 +1143,7 @@ def _two_squares() -> bytes:
 @example(_two_squares(), 7, 2)  # the sheets past the cells in all
 @example(_two_squares(), 8, 2)  # at them
 @example(compound({"Workbook": bytes(5_000)}, shift=12), 8, 2)  # a version 4 document of no mini stream
+@example(with_word(_two_squares(), 80, 0), 8, 2)  # a FAT sector its DIFAT lists twice
 @given(_xls_bodies(), st.one_of(st.integers(1, 60), st.integers(60, 200)), st.integers(1, 32))
 def test_check_xls_refuses_as_the_python_reading_it_ports_does(body: bytes, cells: int, columns: int) -> None:
     """The same words for each body refused, under these caps; each body passed passed alike."""

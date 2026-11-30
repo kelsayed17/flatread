@@ -39,7 +39,7 @@ from tests.support.zips import HOSTILE
 from tests.test_native import _reference as _by_csv
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from scrapling.parser import Selector as Element
 
@@ -631,6 +631,15 @@ def test_titled_names_titles_and_counts_rows() -> None:
 def test_a_sheet_with_no_cells_is_empty() -> None:
     with pytest.raises(EmptyBodyError):
         fr.Reader(_Release, fr.Sheet()).frame(workbook({"S": []}))
+
+
+@pytest.mark.parametrize("body", [b"", b" \n\t "], ids=["no bytes", "whitespace"])
+@pytest.mark.parametrize("every", [False, True], ids=["a sheet", "sheet by sheet"])
+def test_a_sheet_of_an_empty_body_is_empty(body: bytes, *, every: bool) -> None:
+    """As every format's empty body is, where calamine refused it as no compound document (``Cfb error``)."""
+    sheet = fr.Sheet(sheet=re.compile("S"), every=True) if every else fr.Sheet()
+    with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
+        fr.Reader(_Release, sheet).frame(body)
 
 
 def test_a_long_table_s_record_and_keys_are_checked() -> None:
@@ -1589,10 +1598,23 @@ def test_a_rust_panic_is_a_read_error_and_any_other_base_exception_passes() -> N
             del stream, read
             raise self.raised
 
-    with pytest.raises(ReadError, match="panic"):
-        fr.Reader(_Price, Raising(PanicException("index out of bounds"))).frame(b"")
-    with pytest.raises(KeyboardInterrupt):
-        fr.Reader(_Price, Raising(KeyboardInterrupt())).frame(b"")
+    @dataclasses.dataclass(frozen=True)
+    class RaisingParts(Raising):
+        """A format read part by part whose parts' opening raises: a workbook's, read sheet by sheet."""
+
+        every: typing.ClassVar[bool] = True
+        stated: typing.ClassVar[frozenset[str]] = frozenset()
+
+        def each(self, data: bytes) -> Iterator[tuple[re.Match[str], fx.Parser]]:
+            del data
+            raise self.raised
+
+    for format in (Raising, RaisingParts):  # noqa: A001 (the stage)
+        with pytest.raises(ReadError, match=r"^the body made the reader's Rust code panic") as raised:
+            fr.Reader(_Price, format(PanicException("index out of bounds"))).frame(b"")
+        assert type(raised.value.__cause__) is PanicException
+        with pytest.raises(KeyboardInterrupt):
+            fr.Reader(_Price, format(KeyboardInterrupt())).frame(b"")
 
 
 def test_titled_states_its_titles_groups_and_a_long_sheet_s_keys_are_text() -> None:

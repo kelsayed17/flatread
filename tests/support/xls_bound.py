@@ -70,7 +70,7 @@ class _Compound:
     Its sectors are of 512 or 4,096 bytes after the header, which fills the first; its FAT is the sectors its DIFAT
     lists, the header's 109 ids and its chain of DIFAT sectors; its directory is a chain, of 128-byte entries, the
     first the root, whose stream is the mini stream. A document calamine cannot read raises ReadError, as does a chain
-    that loops, which calamine follows without end.
+    that loops, which calamine follows without end, and a DIFAT listing a FAT sector twice, which calamine reads twice.
     """
 
     def __init__(self, body: bytes) -> None:
@@ -88,7 +88,13 @@ class _Compound:
             seen.add(sid)
             difat += _words(self.sector(sid))
             sid = difat.pop()
-        self.fat = [word for sid in difat if sid < _DIFAT_SECTOR for word in _words(self.sector(sid))]
+        self.fat, listed = [], set()
+        for sid in (sid for sid in difat if sid < _DIFAT_SECTOR):
+            # calamine reads a FAT sector each time the DIFAT lists it: one listed over and over is a FAT of many bodies
+            if sid in listed:
+                _not_compound(f"its DIFAT lists the FAT's sector {sid} twice")
+            listed.add(sid)
+            self.fat += _words(self.sector(sid))
         # A last entry cut short calamine drops: the directory is its whole entries.
         directory = self.chain(struct.unpack_from("<I", body, 48)[0], self.fat)
         entries = [directory[at : at + 128] for at in range(0, len(directory) - 127, 128)]
