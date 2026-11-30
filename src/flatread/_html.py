@@ -8,16 +8,14 @@ from lxml.etree import fromstring
 from lxml.html import HtmlElement, HTMLParser
 from scrapling.parser import Selector
 
-from flatread._columns import _count
+from flatread._columns import _count, _exported
+from flatread._model import Element
 from flatread.errors import (
     EncodingError,
     RaggedRowError,
     ReadError,
     UnknownLayoutError,
 )
-
-#: A parsed page's element, scrapling's ``Selector``: what each helper here walks.
-type Element = Selector
 
 
 def parse_html(markup: str | bytes) -> Element | None:
@@ -237,3 +235,7 @@ def _check_heads(heading: tuple[Element, re.Match[str]] | None, heads: int) -> N
     if heading is not None and not heads:
         msg = f"the headings {[cell_text(heading[0])]!r} head no record"
         raise ReadError(msg)
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread.extend", cell_text, table_cells, table_header)

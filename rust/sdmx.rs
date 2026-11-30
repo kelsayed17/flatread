@@ -35,17 +35,16 @@ create_exception!(
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 pub struct Spec {
-    /// The namespace and local name of the message's root, a data set, an observation, a series' annotations, and an
-    /// annotation, its type and its text.
+    /// The namespace and local name of the message's root, a data set, a series, an observation, a series'
+    /// annotations, and an annotation, its type and its text.
     root: (String, String),
     data_set: (String, String),
+    series: (String, String),
     observation: (String, String),
     annotations: (String, String),
     annotation: (String, String),
     annotation_type: (String, String),
     annotation_text: (String, String),
-    /// A series' local name, in any namespace.
-    series: String,
     /// The data set's attribute naming it, and the name of the one read.
     id_attribute: String,
     read: String,
@@ -153,13 +152,11 @@ enum Role {
     Root,
     /// A data set, the root's child.
     Set,
-    /// A series: in the data set read (its content checked), and outside any data set. *stray* is its tag where lxml
-    /// names it no series (`p:Series`, of a prefix bound to no namespace; `_named` read lxml's tag) or it stands
-    /// outside a data set.
+    /// A series: in the data set read (its content checked), and *outside*, its tag, where it stands outside any data
+    /// set.
     Series {
         read: bool,
-        outside: bool,
-        stray: Option<String>,
+        outside: Option<String>,
     },
     /// An observation of the series read.
     Observation,
@@ -175,7 +172,7 @@ enum Role {
 /// What stands last in a data set before a series: what `_drop_read` checked lxml's previous sibling for.
 enum Child {
     Series,
-    /// An element's tag: any but a series lxml names one.
+    /// An element's tag: any but a series.
     Element(String),
     /// A comment's or a processing instruction's text, its first 200 characters.
     Leaf(String),
@@ -313,7 +310,7 @@ impl<'s> Read<'s> {
         let name = element.name;
         let depth = self.roles.len();
         let is_set = name.is(names(&spec.data_set));
-        let is_series = !is_set && name.local == spec.series;
+        let is_series = !is_set && name.is(names(&spec.series));
         if depth == 0 {
             self.root = Some((name.tag(), name.is(names(&spec.root))));
         }
@@ -345,8 +342,7 @@ impl<'s> Read<'s> {
             if read {
                 self.series = Some(self.read_series(element));
             }
-            let named = name.ns.is_some() || name.prefix.is_none();
-            Role::Series { read, outside: !in_set, stray: (!named || !in_set).then(|| name.tag()) }
+            Role::Series { read, outside: (!in_set).then(|| name.tag()) }
         } else if depth == 0 {
             Role::Root
         } else {
@@ -481,10 +477,10 @@ impl<'s> Read<'s> {
                 }
                 self.ended = true;
             }
-            Role::Series { read, outside, stray } => {
+            Role::Series { read, outside } => {
                 self.turned = Some(false);
-                if outside {
-                    return Err(Fault::Outside(stray.expect("a series outside a data set has its tag")));
+                if let Some(tag) = outside {
+                    return Err(Fault::Outside(tag));
                 }
                 if read {
                     let series = self.series.take().expect("inside the series read");
@@ -505,7 +501,7 @@ impl<'s> Read<'s> {
                 if let Some(refused) = refused {
                     return Err(refused);
                 }
-                set.last = Some(stray.map_or(Child::Series, Child::Element));
+                set.last = Some(Child::Series);
                 set.tail.clear();
             }
             Role::Annotation => {

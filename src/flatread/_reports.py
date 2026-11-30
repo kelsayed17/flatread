@@ -23,12 +23,22 @@ from flatread._columns import (
     _at_once,
     _check_ending,
     _count,
+    _exported,
     _find_all,
     _lines,
     _polars_lines,
     _translated,
 )
-from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
+from flatread._model import (
+    Grid,
+    Lines,
+    ReadContext,
+    Stages,
+    Stream,
+    Table,
+    _check_settings,
+    _freeze,
+)
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -45,9 +55,10 @@ __all__ = ["Keyed", "Report", "Text"]
 class Text:
     r"""A file of text lines, each line one cell (its raw text too), numbered from 1.
 
-    A line ends at ``\n`` or ``\r\n``, and with *splitlines* at a lone ``\r`` too; any other character is its line's
-    (a form feed, a NUL, U+2028), where ``str.splitlines`` would break at some. The body is UTF-8, a byte-order mark
-    off, or raises ``EncodingError``: a legacy encoding is :class:`Transcoded`'s to read. *final_line_ending* is
+    A line ends at ``\n`` or ``\r\n``, and with *universal_newlines* at a lone ``\r`` too, as Python's universal
+    newlines end one; any other character is its line's (a form feed, a NUL, U+2028), where ``str.splitlines`` would
+    break at some. The body is UTF-8, a byte-order mark off, or raises ``EncodingError``: a legacy encoding is
+    :class:`Transcoded`'s to read. *final_line_ending* is
     :class:`Csv`'s. An empty body, or one of whitespace alone, raises. *blank_rows* is what a blank line inside the
     table is, as :class:`Csv`'s is: ``"refuse"`` raises ``ReadError``, naming its line; ``"drop"`` reads no row;
     ``"keep"`` a row of no values, or under :class:`Report`, a line its patterns read. A blank line is an empty one, as
@@ -55,7 +66,7 @@ class Text:
     is one of whitespace alone, as a printed report's is.
     """
 
-    splitlines: bool = False
+    universal_newlines: bool = False
     final_line_ending: bool | None = None
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
@@ -69,7 +80,7 @@ class Text:
         if self.final_line_ending is not None:
             _check_ending(body, final_line_ending=self.final_line_ending)
         lines = _lines(body).alias("raw")
-        if self.splitlines:
+        if self.universal_newlines:
             lines = lines.str.split("\r").explode()
         return Lines(
             cells=pl.DataFrame({"0": lines}),
@@ -126,9 +137,9 @@ class Report:
         """The kinds of line that are not a row's: the header's, the framing's and the last line."""
         return [*self.header_lines, *self.framing, *(() if self.last_line is None else (self.last_line,))]
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a group that names none of *columns*' fields, or a field of both kinds of group."""
-        del format
+        del stages
         cells, stated = self._groups()
         if stray := (cells | stated) - {column.field for column in columns}:
             msg = f"the report's groups {sorted(stray)} name no field of the row read from its cells"
@@ -372,7 +383,8 @@ class Keyed:
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
     header's order. Each pattern finds what Python's ``finditer`` finds, its every match (in polars' engine where it
     reads the pattern as Python's does). A *key* that is no field the cells hold, or the last of them, raises
-    ``LayoutError`` when the reader is built.
+    ``LayoutError`` when the reader is built, as does a format that stores its cells' kinds, a sheet's (one that stores
+    date cells, ``moments``): a keyed report reads text lines.
     """
 
     cell: re.Pattern[str] = re.compile(r"\S+")
@@ -382,9 +394,11 @@ class Keyed:
     def __post_init__(self) -> None:
         _check_settings(self)  # its patterns compiled from str
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
-        """Raise ``LayoutError`` for a key field that is none of *columns*, or one with no value field after it."""
-        del table
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
+        """Raise ``LayoutError`` for a key field none of *columns* is, one with no value field after it, or a sheet."""
+        if getattr(stages.format, "moments", False):  # a sheet's cells, each of a kind, where a report's are text
+            msg = "a keyed report reads text lines, not a sheet's cells"
+            raise LayoutError(msg)
         fields = [column.field for column in columns]
         if self.key is not None and self.key not in fields:
             msg = f"the key field {self.key!r} is no field of the row read from its cells"
@@ -400,7 +414,7 @@ class Keyed:
         fields = [column.field for column in columns]
         at = fields.index(self.key) if self.key is not None else len(fields) - 2
         key, first, *rest = columns[at:]
-        if table.kinds is not None:
+        if table.kinds is not None:  # a format of one's own whose cells are of kinds, which stores no date
             msg = "a keyed report reads text lines, not a sheet's cells"
             raise LayoutError(msg)
         keyed, cells = self.cell if self.key_cell is None else self.key_cell, table.cells
@@ -431,3 +445,7 @@ class Keyed:
         emptied = [pl.when(cs.by_name(label).list.len() > 0).then(cs.by_name(label)) for label in split]
         long = found.with_columns(*emptied, pl.Series(number, table.numbers)).explode(cs.by_name(*split))
         return Table(long.drop(number), long[number].alias("number"))
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", Keyed, Report, Text)

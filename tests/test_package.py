@@ -1,7 +1,10 @@
 """The package's names: the markers load with it, each stage on its first use, and every exported name is its own."""
 
+import dataclasses
 import importlib
 import inspect
+import pickle
+import pydoc
 import re
 import struct
 import subprocess
@@ -137,12 +140,56 @@ def test_every_exported_name_is_its_defining_module_s() -> None:
         assert getattr(fr, name) is getattr(module, name), name
 
 
+def test_every_exported_name_is_shown_and_pickled_as_the_public_module_s_that_exports_it() -> None:
+    from flatread import errors, extend  # noqa: PLC0415 (the public modules beside flatread and its fields)
+
+    for module in (fields, errors, extend):
+        for name in module.__all__:
+            if not isinstance(value := getattr(module, name), typing.TypeAliasType):  # an alias keeps its own
+                assert value.__module__ == module.__name__, name
+    for name in fr._WHERE:
+        assert getattr(fr, name).__module__ == "flatread", name
+    shown = pydoc.plain(pydoc.render_doc(fr.Csv))
+    assert shown.startswith("Python Library Documentation: class Csv in module flatread\n"), shown
+    for public in (fr, extend):
+        assert "flatread._" not in pydoc.plain(pydoc.render_doc(public)), public.__name__
+    with pytest.raises(OSError, match=r"^source code not available$"):
+        inspect.getsource(extend.Stream)  # its first line is a line of the module defining it: no wrong source
+    assert pickle.dumps(fr.Csv()).count(b"flatread") == 1  # the stage pickled by its public path alone
+    trailer = fr.Trailer(re.compile("^END"))
+    assert pickle.loads(pickle.dumps(trailer)) == trailer  # noqa: S301 (a stage of its own)
+
+
 def test_a_stage_takes_its_settings_by_keyword_but_a_lone_required_one() -> None:
     for name in fr._WHERE.keys() - {"Reader", "stream_zip"}:
         parameters = inspect.signature(getattr(fr, name)).parameters.values()
         required = [p.name for p in parameters if p.default is p.empty]
         positional = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
         assert positional == (required if len(required) == 1 else []), name
+
+
+def test_a_marker_is_a_frozen_dataclass_taking_its_settings_by_keyword_but_a_lone_required_one() -> None:
+    for name in fields.__all__:
+        marker = getattr(fields, name)
+        assert dataclasses.is_dataclass(marker), name
+        assert (marker.__dataclass_params__.frozen, "__slots__" in vars(marker)) == (True, True), name
+        parameters = inspect.signature(marker).parameters.values()
+        required = [p.name for p in parameters if p.default is p.empty]
+        positional = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
+        assert positional == (required if len(required) == 1 or marker is fields.Span else []), name
+    # A marker equals a marker of its kind and settings alone.
+    assert fields.Link() != ()
+    assert fields.Span(0, 4) != (0, 4)
+
+
+def test_a_marker_built_from_lists_holds_them_as_tuples_and_hashes() -> None:
+    """Each setting given as a list is held as a tuple, which the reader refuses where its annotation admits none."""
+    for name in fields.__all__:
+        marker = getattr(fields, name)
+        settings = [field.name for field in dataclasses.fields(marker)]
+        listed = marker(**{setting: ["x"] for setting in settings})
+        assert [getattr(listed, setting) for setting in settings] == [("x",)] * len(settings), name
+        assert hash(listed) == hash(marker(**dict.fromkeys(settings, ("x",)))), name
 
 
 def test_a_name_the_package_lacks_is_an_attribute_error_and_dir_lists_every_stage() -> None:

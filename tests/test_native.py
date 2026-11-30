@@ -523,7 +523,7 @@ def _moments(draw: st.DrawFn) -> _Moments:
 def _moments_alike(
     dtype: pl.Date | pl.Datetime | pl.Time, written: Format, cells: list[str | None], nulls: list[str] | None
 ) -> None:
-    periods = [dtype == pl.Date and not _columns._DAY.search(f) for f in (written.strptime, *written.alternatives)]
+    periods = [dtype == pl.Date and not _columns._DAY.search(f) for f in (written.format, *written.alternatives)]
     series = pl.Series("c", cells, pl.String)
     native = _columns._native_moments(series, dtype, written, periods, nulls)
     if native is None:  # a leap second, which the core leaves to polars: every generated format is the core's
@@ -657,14 +657,15 @@ class _SdmxSeries(msgspec.Struct, frozen=True, gc=False):
 
 
 def _sdmx_format(stage: type[fr.Sdmx], **settings: typing.Any) -> fr.Sdmx:  # noqa: ANN401 (a stage's settings)
-    """Return *stage* reading the tests' messages' D data set, its elements of the prefix x, bound to urn:x."""
+    """Return *stage* reading the tests' messages' D data set: its elements of the prefix x, its series of k."""
     return stage(
         data_set="D",
         root="message:MessageGroup",
         data_set_element="x:DataSet",
+        series="k:Series",
         observation="x:Obs",
         annotations="x:Annotations",
-        namespaces={"x": "urn:x"},
+        namespaces={"x": "urn:x", "k": "urn:k"},
         **settings,
     )
 
@@ -770,7 +771,7 @@ def _sdmx_observation(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
 
 @st.composite
 def _sdmx_series(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
-    tag = _pick(draw, faulty, [b"k:Series", b"k:Series", b"Series", b"x:Series"], [b"q:Series"])
+    tag = _pick(draw, faulty, [b"k:Series"], [b"q:Series", b"Series", b"x:Series"])
     attributes = draw(_sdmx_attributes(faulty, b"SERIES_NAME", b"FREQ"))
     notes = draw(_sdmx_notes(faulty))
     observations = [draw(_sdmx_observation(faulty)) for _ in range(draw(st.integers(0, 3)))]
@@ -861,6 +862,8 @@ def _sdmx_alike(native: tuple[object, ...], lxml: tuple[object, ...], *, cut: bo
 @example(message=(sdmx.message(sdmx.GOOD, b"\n" + b" " * 70_000, sdmx.GOOD.replace(b"S1", b"S2")), True, True, False))
 def test_read_sdmx_reads_as_lxml_read(message: tuple[bytes, bool, bool, bool]) -> None:
     body, by_series, zip_member, cut = message
+    if b"<![CDATA[" in body and etree.LIBXML_VERSION < (2, 14):
+        return  # a libxml2 before 2.14 (lxml's Windows wheels) reads a CDATA section otherwise: an empty one as none
     data = zipped(("D.xml", body, zipfile.ZIP_DEFLATED)) if zip_member else body
     native, lxml = (_sdmx_outcome(reader, data) for reader in _SDMX_READERS[by_series, zip_member])
     _sdmx_alike(native, lxml, cut=cut)
@@ -1040,9 +1043,9 @@ def test_read_sdmx_reads_two_fields_of_one_attribute_as_lxml_read(observation: b
 
 def test_read_sdmx_refuses_a_read_of_no_column() -> None:
     spec: dict[str, object] = dict.fromkeys(
-        ["root", "data_set", "observation", "annotations", "annotation", "annotation_type"], ("", "")
+        ["root", "data_set", "series", "observation", "annotations", "annotation", "annotation_type"], ("", "")
     )
-    spec |= {"annotation_text": ("", ""), "series": "", "id_attribute": "", "read": "", "columns": []}
+    spec |= {"annotation_text": ("", ""), "id_attribute": "", "read": "", "columns": []}
     with pytest.raises(ValueError, match=r"^one column at least: the series' key$"):
         _native.read_sdmx(io.BytesIO(b""), spec | {"by_series": False, "loose": 1})
 

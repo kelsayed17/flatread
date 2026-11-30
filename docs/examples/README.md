@@ -223,11 +223,11 @@ Rows 10, 16 and 19 between the product groups are empty and stay rows of no valu
 21: 'Estimated gross notional amount outstanding, August 2 weekly snapshot, by product type and tenor (millions of USD), all participant types and currencies. Data are adjusted for double-counting of cleared trades to show a single exposure for each trade.' |  |  |  |
 ```
 
-### `Sheet(text_numbers=True)`
+### `NumberText`
 
-[`text_numbers_sheet.txt`](text_numbers_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart2_headlineCPI_contr_YoY`). Read by `Reader(Row, fr.Sheet(sheet="chart2_headlineCPI_contr_YoY", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["notes"])), cells=[fr.Padded()], null_values=["NA"])` ([`Sheet`](../../src/flatread/_stages.py)).
+[`text_numbers_sheet.txt`](text_numbers_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart2_headlineCPI_contr_YoY`). Read by `Reader(Row, fr.Sheet(sheet="chart2_headlineCPI_contr_YoY"), table=fr.Header(header=fr.Headers(unread=["notes"])), cells=[fr.Padded()], null_values=["NA"])` ([`NumberText`](../../src/flatread/fields.py) on each figure's field).
 
-Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). `text_numbers=True` reads a number field's text cell as its text's number, strictly, where a number field otherwise refuses a text cell; `Padded()` strips the spaces first, and `NA` is a word for no value. A field marked `NumberText()` reads so alone. The notes column I is not read.
+Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). A number field marked `NumberText()` reads its text cell as its text's number, strictly, where a number field otherwise refuses a text cell; `Padded()` strips the spaces first, and `NA` is a word for no value. The notes column I is not read.
 
 ```
 # sheet: chart2_headlineCPI_contr_YoY
@@ -620,7 +620,7 @@ p1 top 466.0: SP@64.95 Broadcom@103.95 Inc.@147.11 -@164.62 Common@170.15 Stock@
 
 [`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip("DSR_data.xml"))` ([`Sdmx`](../../src/flatread/_stages.py)).
 
-The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
+The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. Its series is a `kf:Series`, `kf` bound on its data set to the DSR key family's namespace, so the reader names it `series="kf:Series"` and binds `kf` to `http://www.federalreserve.gov/structure/compact/DSR_DSR` in `namespaces`, beside `frb`'s. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
 
 Its twin: [`Observations`](#observations) reads a row per observation.
 
@@ -649,9 +649,9 @@ Its twin: [`Observations`](#observations) reads a row per observation.
 
 ### `Derived`
 
-[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner=..., shape=monthly))` ([`Derived`](../../src/flatread/_stages.py)).
+[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner=..., transform=monthly))` ([`Derived`](../../src/flatread/_stages.py)).
 
-An inner reader reads it long (a row per series and month heading); the shape, `monthly`, names each heading's month, the one before the one left of it, and returns the row's cells as text for the reader to type. Unlike [`Long`](#long), which reads a wide table long itself, it reshapes a frame another reader made.
+An inner reader reads it long (a row per series and month heading); the transform, `monthly`, names each heading's month, the one before the one left of it, and returns the row's cells as text for the reader to type. Unlike [`Long`](#long), which reads a wide table long itself, it reshapes a frame another reader made.
 
 ```
 ,Oct `26,Sep,Aug,Jul,Jun,May
@@ -1027,9 +1027,9 @@ Jan1972,-1.7000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,-0.4182,
 
 ### `Cut(band=...)`
 
-[`beside_grid.csv`](beside_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=4, band=(1, 4)), cells=[fr.Thousands()])` ([`Cut`](../../src/flatread/_stages.py)).
+[`beside_grid.csv`](beside_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=6, band=(1, 4)), cells=[fr.Thousands()])` ([`Cut`](../../src/flatread/_stages.py)).
 
-Two fee reviews side by side, with an empty column between, their header cells holding line breaks. `band=(1, 4)` cuts the first review's columns, B to D; `(5, None)` would cut the second's to the grid's end, so a table that grows to the right keeps every column. `header_row` counts the file's rows, a quoted cell's line breaks inside its row. The excerpt keeps the first ten columns, written out again as CSV.
+Two fee reviews side by side, with an empty column between, their header cells holding line breaks. `band=(1, 4)` cuts the first review's columns, B to D; `(5, None)` would cut the second's to the grid's end, so a table that grows to the right keeps every column. `header_row=6` is the header's row as an error numbers it, the line it starts on: the row above it, its cells holding line breaks, runs over lines 3 to 5. The excerpt keeps the first ten columns, written out again as CSV.
 
 Its twin: [`Beside(at=...)`](#besideat) names each column of a sheet's table.
 
@@ -1301,9 +1301,9 @@ ABSSF|AIRBOSS OF AMERICA CP NEW(F)|u|Y||
 
 ### `Headers(unread=...)`
 
-[`sheet_file-unread.txt`](sheet_file-unread.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart5_coreCPI_granularCont_MoM`). Read by `Reader(Row, fr.Sheet(sheet="chart5_coreCPI_granularCont_MoM", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["", "notes"])), cells=[fr.Padded()])` ([`Headers`](../../src/flatread/_headers.py)).
+[`sheet_file-unread.txt`](sheet_file-unread.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart5_coreCPI_granularCont_MoM`). Read by `Reader(Row, fr.Sheet(sheet="chart5_coreCPI_granularCont_MoM"), table=fr.Header(header=fr.Headers(unread=["", "notes"])), cells=[fr.Padded()])` ([`Headers`](../../src/flatread/_headers.py)).
 
-Column A holds the sheet's own row numbers under an empty header cell, and BS the prose notes; neither is read, each dropped by its label wherever it stands (`""`, `notes`). The figures are padded text cells (`' 0.217499'`), which [`Sheet(text_numbers=True)`](#sheettext_numberstrue) reads.
+Column A holds the sheet's own row numbers under an empty header cell, and BS the prose notes; neither is read, each dropped by its label wherever it stands (`""`, `notes`). The figures are padded text cells (`' 0.217499'`), which their fields read, each marked [`NumberText()`](#numbertext).
 
 ```
 # sheet: chart5_coreCPI_granularCont_MoM
@@ -1664,7 +1664,7 @@ Its twins: [`Zip`](#zip) refuses a body with no matching member; [`Zip(every=Tru
 
 ### `stream_zip`
 
-[`streamed_zip.txt`](streamed_zip.txt), an excerpt of a file FINRA publishes. Read by `fr.stream_zip(chunks, member=re.compile(r"FNQCsh\d{6}\.txt"), alone=True)` ([`stream_zip`](../../src/flatread/_stages.py)), its bytes joined for `Reader(Row, fr.Csv(separator="|", closing="sometimes"), table=fr.Trailer(re.compile(r"(?P<count>\d+)")))`.
+[`streamed_zip.txt`](streamed_zip.txt), an excerpt of a file FINRA publishes. Read by `fr.stream_zip(chunks, re.compile(r"FNQCsh\d{6}\.txt"), alone=True)` ([`stream_zip`](../../src/flatread/_stages.py)), its bytes joined for `Reader(Row, fr.Csv(separator="|", closing="sometimes"), table=fr.Trailer(re.compile(r"(?P<count>\d+)")))`.
 
 One 2 MB member written with a data descriptor, read forward as the download arrives: its bytes yielded as they inflate, then its CRC-32 and size checked against the descriptor. `alone=True` makes a second member raise. `stream_zip` is a function beside the reader, which takes a whole body: a caller joins the bytes for a reader of the member, or cuts them into blocks of whole lines.
 
@@ -1821,4 +1821,4 @@ Only the synthetic bodies in the tests reach these, so they have no excerpt:
 - `Header(strip=True)` (EIA files): no recorded header cell is padded.
 - `AsWritten()` on a text file's field (SEC files): every recorded index, log and roster reads the same without it.
 - `Text(blank_rows="keep")` under `Report` (SEC files): no recorded index has a blank line below its rule.
-- `Text(splitlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
+- `Text(universal_newlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
