@@ -2242,7 +2242,8 @@ class Found:
         rows = below.with_frames(
             [None if f is None else f.filter(keep) for f in below.frames()], below.numbers.filter(keep)
         )
-        placed = {name: below.cells.columns[place] for place, name in enumerate(names) if name is not None}
+        columns_of = below.cells.columns  # once: polars builds the list anew each time it is asked
+        placed = {name: columns_of[place] for place, name in enumerate(names) if name is not None}
         labels = list(placed) if self.open else [column.label for column in columns]
         laid = _laid_out(rows, {column: label for label, column in placed.items()}, labels)
         if self.section_field is None:
