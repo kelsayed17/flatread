@@ -33,7 +33,7 @@ create_exception!(
     SplitError,
     PyValueError,
     "A body `csv` refuses: args are the message, the first line of the row refused (from 1), and why: `cut` inside a \
-     quoted cell, `misquoted`, or `unclosed` by its closing separator."
+     quoted cell, `misquoted`, or `unclosed` by its closing separator; or `long`, a body past 4 GiB, its row `None`."
 );
 
 create_exception!(
@@ -120,8 +120,8 @@ fn raised(failure: Failure) -> PyErr {
 /// and `number` (its first line, from 1). *closing* is a separator closing the lines, past their last cell, whose
 /// empty cell is no cell: `always` (every line's, refusing a row without it or a quoted cell spanning lines),
 /// `sometimes` (a row's where its line ends with it), or `None`. Raises `SplitError` for a body `csv` refuses under
-/// *strict*, or *closing* refuses, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and
-/// `ValueError` for a separator or quote that is not one character, or another *closing*.
+/// *strict*, or *closing* refuses, or a body past 4 GiB, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode`
+/// raises it), and `ValueError` for a separator or quote that is not one character, or another *closing*.
 #[pyfunction]
 #[pyo3(signature = (body, separator, quote, strict, closing = None))]
 fn split_csv(
@@ -143,7 +143,13 @@ fn split_csv(
             return Err(PyValueError::new_err(format!("a closing separator is always or sometimes, not {other}")));
         }
     };
-    let Ok(text) = std::str::from_utf8(body.as_bytes()) else {
+    let bytes = body.as_bytes();
+    if u32::try_from(bytes.len()).is_err() {
+        // A view reaches its cell's text at a 32-bit offset: refused before the UTF-8 check reads the body.
+        let message = format!("the body is {} bytes, past the {} (4 GiB) a body is split to", bytes.len(), u32::MAX);
+        return Err(SplitError::new_err((message, None::<i64>, "long")));
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
         // Python's own decoder raises the error, naming the byte as `bytes.decode` names it.
         body.call_method1("decode", ("utf-8",))?;
         return Err(PyValueError::new_err("the body is not UTF-8"));

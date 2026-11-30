@@ -2,7 +2,7 @@
 from typing import Any
 
 # A body csv refuses: args are the message, the first line of the row refused (from 1), and why: "cut" inside a quoted
-# cell, "misquoted", or "unclosed" by its closing separator.
+# cell, "misquoted", or "unclosed" by its closing separator; or "long", a body past 4 GiB, its row None.
 class SplitError(ValueError): ...
 
 # An SDMX message read_sdmx refuses: args are why ("root", "placed", "cut", ...) and what it found, for Sdmx to word.

@@ -160,11 +160,11 @@ Catch `ReadError` to handle bad data, and let a `LayoutError` fail loudly. No ot
 parser's own error, or its panic (polars' and calamine's are `BaseException`s), is a `ReadError`.
 
 **Hostile bodies.** A read is bounded by its body: a zip member inflates to at most 1 GiB in all, a PDF's streams
-decode to at most 128 MiB and its forms nest 16 deep, an SDMX message holds at most 1 MiB outside its series, and an
-`.xlsx` or `.xls` sheet spans at most 2^23 cells and 16,384 columns, none past Excel's last cell, `XFD1048576`, and a
-workbook's sheets 2^23 cells in all. Past a bound the read raises `ReadError`, before it holds the rest. A sheet's grid
-holds some 70 bytes a cell as it is read (each cell's text, kind, number and moment, and each row's text and number):
-one at the 2^23-cell bound some 550 MiB.
+decode to at most 128 MiB and its forms nest 16 deep, an SDMX message holds at most 1 MiB outside its series, an
+`.xlsx` or `.xls` sheet spans at most 2^23 cells and 16,384 columns, none past Excel's last cell, `XFD1048576`, a
+workbook's sheets 2^23 cells in all, and a CSV is at most 4 GiB. Past a bound the read raises `ReadError`, before it
+holds the rest. A sheet's grid holds some 70 bytes a cell as it is read (each cell's text, kind, number and moment, and
+each row's text and number): one at the 2^23-cell bound some 550 MiB.
 
 **Exact cells.** flatread's native core, in Rust, splits a CSV as Python's `csv` module reads its lines and types its
 plain columns, a thread a core. A number padded with whitespace (`" 5"`) is refused unless a `Padded` cleaner strips

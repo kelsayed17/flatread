@@ -469,6 +469,13 @@ observations in 285 ms where it took 1.2 s. Where a read differs:
 - **The 1 MiB a message may hold outside its series** is counted to the byte, where lxml's reads of 32 KiB counted it
   a read at a time.
 
+**A CSV's split is bounded by its body.** The native splitter refuses a body it could not split within bounds, as a
+sheet's span and an SDMX message's header are bounded:
+
+- **A body past 4 GiB** (4,294,967,295 bytes) raises `ReadError` before it is read, where the splitter's assertion
+  panicked, raised as `the body made the reader's Rust code panic`: a cell's view reaches its text at a 32-bit offset.
+  A `Text` or `Fixed` body holding a NUL, which the native splitter splits into its lines, is refused alike.
+
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
 from `pyproject.toml`'s version, releases nothing.

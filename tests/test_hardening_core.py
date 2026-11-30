@@ -12,6 +12,7 @@ import math
 import pickle
 import re
 import struct
+import sys
 import typing
 import zipfile
 import zlib
@@ -22,6 +23,7 @@ import polars as pl
 import pytest
 
 import flatread as fr
+from flatread import _native
 from flatread import extend as fx
 from flatread._zip import _zip64_sizes
 from flatread.errors import (
@@ -323,6 +325,46 @@ def test_a_quote_left_open_at_the_end_was_cut(body: bytes, row: int) -> None:
     """Bodies polars' CSV reader panicked on: split as ``csv`` splits them, a cell open to their end."""
     with pytest.raises(TruncatedFileError, match=rf"^row {row}: unexpected end of data$"):
         fr.Reader(_Row, fr.Csv()).rows(body)
+
+
+class _Letter(msgspec.Struct, frozen=True, gc=False):
+    letter: Annotated[str, fr.Span(0, 1)]
+
+
+_PAST_4_GIB = r"^the body is 4294967296 bytes, past the 4294967295 \(4 GiB\) a body is split to$"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows commits the 4 GiB that bytes(2**32) asks for")
+def test_a_body_past_4_gib_is_refused_unread() -> None:
+    """A split's views reach their text at a 32-bit offset: a longer body is refused before it is read, not panicked on.
+
+    ``bytes(2**32)`` is zeros the OS lends a page at a time as they are touched, and the refusals touch none.
+    """
+    body = bytes(2**32)
+    with pytest.raises(_native.SplitError) as raised:
+        _native.split_csv(body, ",", '"', True)  # noqa: FBT003 (the native signature)
+    assert raised.value.args[1:] == (None, "long")
+    with pytest.raises(ReadError, match=_PAST_4_GIB):
+        _PAIRS.rows(body)
+    with pytest.raises(ReadError, match=_PAST_4_GIB):  # holding a NUL, its lines are split natively
+        fr.Reader(_Letter, fr.Fixed(), table=fr.Headerless()).rows(body)
+
+
+def test_the_refusal_of_a_body_past_4_gib_is_a_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both callers of the native splitter raise its refusal as ``ReadError``: on Windows too, the refusal stood in."""
+    message = "the body is 4294967296 bytes, past the 4294967295 (4 GiB) a body is split to"
+
+    def refused(*args: object) -> typing.NoReturn:
+        del args
+        raise _native.SplitError(message, None, "long")
+
+    monkeypatch.setattr(_native, "split_csv", refused)
+    with pytest.raises(ReadError, match=_PAST_4_GIB) as raised:
+        _PAIRS.rows(b"Name,Value\na,1\n")
+    assert type(raised.value) is ReadError
+    with pytest.raises(ReadError, match=_PAST_4_GIB) as raised:
+        fr.Reader(_Letter, fr.Fixed(), table=fr.Headerless()).rows(b"a\x00\n")
+    assert type(raised.value) is ReadError
 
 
 class _Panicking:

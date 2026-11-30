@@ -380,6 +380,7 @@ pub fn split(
         line: 1,
         held: String::new(),
     };
+    // `split_csv` refuses a longer body: a view's 32-bit offset would wrap, which `Column::finish` relies on it not to.
     assert!(u32::try_from(text.len()).is_ok(), "a body of under 4 GiB, as a view's offset reaches");
     let mut grid = Grid {
         text,
