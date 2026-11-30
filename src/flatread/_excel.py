@@ -24,7 +24,7 @@ import polars as pl
 from flatread import _native
 from flatread._model import _KIND
 from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _inflated, _listed_once
-from flatread.errors import CorruptArchiveError, ReadError, UnknownLayoutError
+from flatread.errors import CorruptArchiveError, EmptyBodyError, ReadError, UnknownLayoutError
 
 #: A boolean cell as the native reader writes it as text.
 _BOOLEAN_CELLS: Final = ("true", "false")
@@ -102,14 +102,16 @@ def _workbook(body: bytes) -> _native.Workbook:
     since calamine builds every sheet as it opens the workbook: each sheet's span and DIMENSIONS to :data:`_SPAN_MAX`
     cells and :data:`_COLUMNS_MAX` columns, and its sheets to :data:`_SPAN_MAX` cells in all. An ``.xlsx`` is a zip,
     checked first (:func:`_check_xlsx`), whose sheets are each bounded as they are read; and each part calamine reads
-    of it, as it opens it and as it reads a sheet, is held to :data:`flatread._zip._INFLATED_MAX` bytes as it inflates,
-    whatever size the zip declares (calamine's zip reader inflates a deflated part to its end), and its shared strings
-    to :data:`_SPAN_MAX`, as their part counts them and as it holds them, in the native core (``rust/xlsx.rs``):
-    calamine reserves room for the count, 24 bytes a string, unchecked (a 2 KB body counting 4 billion had it reserve
-    96 GB), and builds each string it holds. The count is held to the cap, not to what the part's size could hold (5
-    bytes a string at the least): that size is the zip's word, which calamine's reader does not read. A body that is
-    neither is calamine's to read or refuse.
+    of it, as it opens it and as it reads a sheet, is held to :data:`flatread._zip._INFLATED_MAX` bytes, the size its
+    zip declares, to which zip 9 holds calamine's read of it, and its shared strings to :data:`_SPAN_MAX`, as their part
+    counts them and as it holds them, in the native core (``rust/xlsx.rs``): calamine reserves room for the count, 24
+    bytes a string, unchecked (a 2 KB body counting 4 billion had it reserve 96 GB), and builds each string it holds,
+    counted as they inflate where the part's declared size could hold more. A body that is neither is calamine's to
+    read or refuse; an empty one, or one of whitespace alone, raises EmptyBodyError, as every format's does.
     """
+    if not body.strip():
+        msg = "the body is empty"
+        raise EmptyBodyError(msg)
     if body.startswith(_COMPOUND) and (refused := _native.check_xls(body, _SPAN_MAX, _COLUMNS_MAX)) is not None:
         raise ReadError(refused)
     if body.startswith(b"PK"):

@@ -348,6 +348,9 @@ the body. A sheet reads as it did, but for these:
   opens the workbook through calamine as its parts are listed, outside the guard each part's read is in, so a panic
   there escaped as pyo3's `PanicException`, a `BaseException`; the parts' listing, a workbook's or a zip's, is now in
   the guard too.
+- **An empty body under `Sheet`**, or one of whitespace alone, raises `EmptyBodyError` ("the body is empty"), as every
+  format's does, where it raised a plain `ReadError` of calamine's words (`Cfb error: Invalid OLE (0 bytes is too
+  small ...`).
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same

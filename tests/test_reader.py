@@ -633,6 +633,15 @@ def test_a_sheet_with_no_cells_is_empty() -> None:
         fr.Reader(_Release, fr.Sheet()).frame(workbook({"S": []}))
 
 
+@pytest.mark.parametrize("body", [b"", b" \n\t "], ids=["no bytes", "whitespace"])
+@pytest.mark.parametrize("every", [False, True], ids=["a sheet", "sheet by sheet"])
+def test_a_sheet_of_an_empty_body_is_empty(body: bytes, *, every: bool) -> None:
+    """As every format's empty body is, where calamine refused it as no compound document (``Cfb error``)."""
+    sheet = fr.Sheet(sheet=re.compile("S"), every=True) if every else fr.Sheet()
+    with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
+        fr.Reader(_Release, sheet).frame(body)
+
+
 def test_a_long_table_s_record_and_keys_are_checked() -> None:
     reader = fr.Reader(_Reading, fr.Csv(), shape=fr.Long(keys=re.compile(r"[A-Z][a-z]{2}"), key=lambda m: m[0][:2]))
     assert reader.rows(b",Jan,Feb\nA,1,\n") == [_Reading("A", "Ja", 1.0), _Reading("A", "Fe", None)]
