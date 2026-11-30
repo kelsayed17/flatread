@@ -250,7 +250,7 @@ def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as
 
 def _check_formats(name: str, scalar: object, written: Format) -> None:
     """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in, as ``Format`` says."""
-    for written_as in (written.strptime, *written.alternatives):
+    for written_as in (written.format, *written.alternatives):
         if scalar is dt.date and not _DAY.search(written_as):
             _period(written_as)  # refuses a directive a period is not written with
         elif written.end:
@@ -554,7 +554,7 @@ def _moment(
     them, holds none, as the engine blanks a date field's cells. The native core reads the formats it can
     (:func:`_native_moments`), polars the rest, each cell alike.
     """
-    formats = (written.strptime, *written.alternatives)
+    formats = (written.format, *written.alternatives)
     periods = [dtype == pl.Date and not _DAY.search(written_as) for written_as in formats]
     read = _native_moments(cells, dtype, written, periods, nulls)
     if read is None:
@@ -573,7 +573,7 @@ def _native_parts(written: Format, periods: Sequence[bool]) -> list[tuple[list[s
     """
     if written.time_zone is not None:
         return None
-    formats = (written.strptime, *written.alternatives)
+    formats = (written.format, *written.alternatives)
     for written_as, period in zip(formats, periods, strict=True):
         if period:
             _period(written_as)
@@ -587,7 +587,7 @@ def _moment_kind(dtype: pl.DataType) -> str:
 def _reads_natively(written: Format, dtype: pl.DataType) -> bool:
     """Whether the native core reads a column of *dtype* by *written* (``rust/moments.rs``), whatever its cells."""
     periods = [
-        dtype == pl.Date and not _DAY.search(written_as) for written_as in (written.strptime, *written.alternatives)
+        dtype == pl.Date and not _DAY.search(written_as) for written_as in (written.format, *written.alternatives)
     ]
     parts = _native_parts(written, periods)
     return parts is not None and _native.reads_moments(parts, _moment_kind(dtype))
@@ -626,7 +626,7 @@ def _polars_moments(
     cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written: Format, periods: Sequence[bool]
 ) -> tuple[pl.Series, pl.Series]:
     """Return *cells* read as :func:`_moment` reads them, in polars: the values, and whether each is one none reads."""
-    formats = (written.strptime, *written.alternatives)
+    formats = (written.format, *written.alternatives)
     parsed = [
         _read_period(cells, written_as, end=written.end) if period else _strptime(cells, dtype, written_as)
         for written_as, period in zip(formats, periods, strict=True)

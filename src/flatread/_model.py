@@ -12,7 +12,6 @@ text. A :class:`Cells` grid is a sheet's or a document's: rectangular, each row 
 kind (text, a number, a boolean, a moment) its format knows, with its native value beside its text.
 """
 
-import annotationlib
 import contextlib
 import dataclasses
 import importlib.util
@@ -557,20 +556,17 @@ def _check_setting(setting: str, value: object, annotation: object) -> None:
 def _check_settings(stage: object, owner: str = "the") -> None:
     """Refuse a stage or a marker whose setting its annotation does not admit (``"never"``, ``"yes"``), and its stages'.
 
-    Each setting of a dataclass (a stage, a marker such as ``Numbered``) or of a NamedTuple marker (``Label``,
-    ``Format``) is held to its annotation, as :func:`_admits` reads one: a text where a collection is due is refused,
+    Each setting of a dataclass (a stage, a marker such as ``Label`` or ``Numbered``) is held to its annotation, as
+    :func:`_admits` reads one: a text where a collection is due is refused,
     as are a pattern that is no compiled one of ``str`` and a sequence holding one. A stage a setting holds (a finder's
     header rule, a ``Given``'s table) is checked as a stage is. *owner* opens the error: a marker's names its field
     (``the field 'row''s``).
     """
     if isinstance(stage, type):
         return
-    if dataclasses.is_dataclass(stage):
-        settings = {field.name: field.type for field in dataclasses.fields(stage) if field.init}
-    elif isinstance(stage, tuple) and hasattr(stage, "_fields"):  # a NamedTuple's fields, by their annotations
-        settings = annotationlib.get_annotations(type(stage), format=annotationlib.Format.FORWARDREF)
-    else:
+    if not dataclasses.is_dataclass(stage):
         return
+    settings = {field.name: field.type for field in dataclasses.fields(stage) if field.init}
     named = type(stage).__name__
     whose = f"{named}'" if named.endswith("s") else f"{named}'s"  # Headers' unread, as Csv's closing
     for name, annotation in settings.items():

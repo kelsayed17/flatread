@@ -13,10 +13,16 @@ text, :class:`NumberText`, and a group's label written on its first row alone, :
 each row's number, :class:`Numbered`; an unquoted file's text field that may hold its separator, :class:`Spilled`; and
 an SDMX series' field read from its annotation of a type, :class:`Annotation`. msgspec ignores the metadata: the
 struct's JSON keys stay its field names.
+
+Each marker is a frozen dataclass, equal to a marker of its kind and settings alone and hashable, as a stage is: a
+marker's one required setting is given first or by name (``Label("Date")``), and every other by name
+(``Label("Date", alternatives=("Day",))``, ``Flag(true="Y", false="N")``), but for ``Span``'s *start* and *end*, one
+range given first, as ``slice`` takes them (``Span(0, 4)``).
 """
 
 import dataclasses
-from typing import Literal, NamedTuple
+from collections.abc import Sequence
+from typing import Literal
 
 __all__ = [
     "Annotation",
@@ -36,7 +42,7 @@ __all__ = [
 ]
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class AsWritten:
     """A field whose every cell is its text exactly as the file writes it.
 
@@ -45,12 +51,10 @@ class AsWritten:
     one, so a sheet's ``7`` is never ``"7"`` without a word, and a CUSIP or ZIP code stored as a number does not lose
     its leading zeros unnoticed. A field that is no text is typed from its cells as written: no cleaner cleans them,
     and a word for no value is that word, which its type refuses.
-
-    A dataclass where the other markers are tuples: a tuple of no fields would equal ``Link()``, and ``()``.
     """
 
 
-@dataclasses.dataclass(frozen=True, kw_only=True)
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class NonFinite:
     """A float field whose cells may be NaN or an infinity: an SDMX value, a ratio.
 
@@ -65,7 +69,7 @@ class NonFinite:
     cleaner empties it (``Padded()``). A word is a spelling polars reads as its value, exactly, and none of the
     reader's words for no value. A field that is no float, a word that is none of its value's, or a word under
     ``Sheet`` (a sheet stores its numbers, so it writes no word for one) raises ``LayoutError`` when the reader is
-    built. A dataclass, as :class:`AsWritten` is.
+    built.
     """
 
     nan: str | None = None
@@ -73,7 +77,7 @@ class NonFinite:
     minus_inf: str | None = None
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class NumberText:
     """A number field whose cells a sheet may store as text: ``' 1.03'`` beside ``0.60``.
 
@@ -81,22 +85,22 @@ class NumberText:
     an int's is digits after an optional ``-``, of 64 bits; a float's a decimal (``-1.03``, ``.5``; no exponent,
     ``nan`` or ``inf``). Every other number field still refuses a text cell. A
     field that is no int or float, or one read by a format other than ``Sheet`` (only a sheet stores a cell's kind),
-    raises ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    raises ``LayoutError`` when the reader is built.
     """
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Carried:
     """A group's label written on its first row alone (a sector over its holdings).
 
     Where a row leaves the field empty, it takes the value of the row above: its text is filled once cleaned and
     shaped, before it is typed. A carried field still empty on the table's first row is refused as any empty cell
     is, unless it admits ``None``. A ``Cell`` field, one cell for every row, carries nothing: it raises
-    ``LayoutError`` when the reader is built. A dataclass, as :class:`AsWritten` is.
+    ``LayoutError`` when the reader is built.
     """
 
 
-@dataclasses.dataclass(frozen=True, kw_only=True)
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Numbered:
     """A field no cell holds, each row's number: ``Annotated[int, Numbered(of="file")]``.
 
@@ -105,14 +109,14 @@ class Numbered:
     its finder found them, the first *start*; a part of a table read in parts (``every``) is a table of its own. A long
     table's rows read from one row of the file share its number and its place, whichever rows the shape drops or however
     it orders them. The field is an ``int`` and takes no other marker, once, and a whole *start* is a table's; otherwise
-    the reader raises ``LayoutError`` when it is built. A dataclass, as :class:`AsWritten` is.
+    the reader raises ``LayoutError`` when it is built.
     """
 
-    of: Literal["file", "table"]
+    of: Literal["file", "table"] = dataclasses.field(kw_only=False)
     start: int = 1
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class Spilled:
     """A text field an unquoted file may write its separator in (SEC's ``BAM| ENTMT INC``).
 
@@ -121,12 +125,21 @@ class Spilled:
     narrower, reads as any row does, and a header that lacks the label raises ``UnknownLayoutError``. One field of a
     struct spills, a ``str`` a column holds, read by a ``Csv`` that quotes nothing (``quote=None``) under a finder that
     cuts its table below a header line (``Header``, ``Preamble``, ``Titled``, ``Noted``, or a ``Given``, ``Sectioned``
-    or ``Trailer`` over one); otherwise the reader raises ``LayoutError`` when it is built. A dataclass, as
-    :class:`AsWritten` is.
+    or ``Trailer`` over one); otherwise the reader raises ``LayoutError`` when it is built.
     """
 
 
-class Label(NamedTuple):
+def _held(marker: object, setting: str) -> None:
+    """Hold *marker*'s *setting*, given as a sequence (a list), as a tuple, so the marker hashes and none can change it.
+
+    A text, or a value of another kind, is kept as given: the reader refuses it when it is built, naming the setting.
+    """
+    if isinstance(value := getattr(marker, setting), Sequence) and not isinstance(value, (str, bytes, tuple)):
+        object.__setattr__(marker, setting, tuple(value))
+
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Label:
     """A field's column: the label its file writes in the header (``""``: a sheet's header cell that is empty).
 
     A nested XML document's field gives the XPath from its record to its node instead (``@id``, ``../statedistrict``).
@@ -135,14 +148,19 @@ class Label(NamedTuple):
     ``file_number``); only a header read by name (:class:`flatread.Named`) takes them.
     """
 
-    text: str
+    text: str = dataclasses.field(kw_only=False)
     alternatives: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        """Hold *alternatives* given as a list as a tuple."""
+        _held(self, "alternatives")
 
-class Format(NamedTuple):
-    """How a date or time field's cells are written: their format and, for a time, its zone.
 
-    A format is chrono's dialect, as polars reads it (``%-m`` a month unpadded, ``%e`` a day padded with a space), but
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Format:
+    """How a date or time field's cells are written: their *format* and, for a time, its zone.
+
+    A *format* is chrono's dialect, as polars reads it (``%-m`` a month unpadded, ``%e`` a day padded with a space), but
     for ``%f``, read as Python writes it: six digits of a second (chrono's ``%6f``; its own ``%f`` is nine). A cell is
     exactly what its format writes for its value (``1/2/2026`` is no ``%m/%d/%Y``), and a month's name is matched as
     written (``%b`` reads ``Jan``, so a file writing ``JAN`` needs a cleaner first).
@@ -162,13 +180,18 @@ class Format(NamedTuple):
     A ``Format`` that is no format of its field raises ``LayoutError`` when the reader is built.
     """
 
-    strptime: str
+    format: str = dataclasses.field(kw_only=False)
     time_zone: str | None = None
     alternatives: tuple[str, ...] = ()
     end: bool = False
 
+    def __post_init__(self) -> None:
+        """Hold *alternatives* given as a list as a tuple."""
+        _held(self, "alternatives")
 
-class Joined(NamedTuple):
+
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Joined:
     """A date written across two columns: its own ``Label``'s cell, then *label*'s, read as one text by its Format.
 
     The two cells are joined by *separator* (``Annotated[dt.date, Label("Index Month"), Joined("Index Year"),
@@ -176,12 +199,13 @@ class Joined(NamedTuple):
     has no field of its own. Both cells hold a value, or neither does.
     """
 
-    label: str
+    label: str = dataclasses.field(kw_only=False)
     separator: str = " "
 
 
-class Flag(NamedTuple):
-    """How a boolean field's cells are written: its words for true and for false (``Flag("Y", "N")``).
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Flag:
+    """How a boolean field's cells are written: its words for true and for false (``Flag(true="Y", false="N")``).
 
     Without one, a boolean column is ``true`` and ``false``.
     """
@@ -190,14 +214,19 @@ class Flag(NamedTuple):
     false: str
 
 
-class Span(NamedTuple):
-    """Where a fixed-width file's column sits on each line: characters *start* up to *end*, as Python slices count."""
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Span:
+    """Where a fixed-width file's column sits on each line: characters *start* up to *end*, as Python slices count.
 
-    start: int
-    end: int
+    The two are one range, given first, as ``slice`` takes them: ``Span(0, 4)``.
+    """
+
+    start: int = dataclasses.field(kw_only=False)
+    end: int = dataclasses.field(kw_only=False)
 
 
-class Link(NamedTuple):
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Link:
     """An HTML field whose value is its cell's link: the ``href`` of the cell's one ``<a>``, or the cell's own.
 
     A cell with no link, or a link with no ``href``, holds no value; one with several raises.
@@ -207,7 +236,8 @@ class Link(NamedTuple):
     """
 
 
-class Annotation(NamedTuple):
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Annotation:
     """An SDMX series' field read from its annotation of the type *type*: its ``AnnotationText``.
 
     ``Annotated[str, Annotation("Short Description")]``, where the series' other fields are its attributes. Only
@@ -216,14 +246,15 @@ class Annotation(NamedTuple):
     is built, as does one on the struct's first field, the series' key, which is an attribute.
     """
 
-    type: str
+    type: str = dataclasses.field(kw_only=False)
 
 
-class Cell(NamedTuple):
+@dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
+class Cell:
     """A sheet's field that one cell states for every row, as Excel names the cell (``"I1"``).
 
     A date over the table, the code atop a column: the field takes no column, and only a sheet reader
     (:class:`flatread.Sheet`) reads it, typed as a cell of its column would be.
     """
 
-    address: str
+    address: str = dataclasses.field(kw_only=False)

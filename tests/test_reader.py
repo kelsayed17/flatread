@@ -975,7 +975,7 @@ def test_a_number_cell_reads_as_text_where_the_field_is_as_written() -> None:
 def test_a_sheet_s_moment_cell_is_its_value_and_its_text_is_read_by_its_format() -> None:
     class Stamp(msgspec.Struct, frozen=True):
         at: Annotated[dt.datetime, Format("%Y-%m-%d %H:%M")]
-        flag: Annotated[bool, Flag("Y", "N")]
+        flag: Annotated[bool, Flag(true="Y", false="N")]
 
     body = workbook({"S": [["at", "flag"], [dt.date(2026, 1, 2), "Y"], ["2026-01-03 09:30", True]]})
     assert fr.Reader(Stamp, fr.Sheet()).rows(body) == [
@@ -1850,7 +1850,7 @@ def test_a_sheet_reads_by_its_grid_where_a_field_is_not_plain() -> None:
 
     class Flagged(msgspec.Struct, frozen=True):
         s: str
-        f: Annotated[bool, Flag("Y", "N")]
+        f: Annotated[bool, Flag(true="Y", false="N")]
 
     assert fr.Reader(Flagged, fr.Sheet())._typed is None
 
@@ -3285,8 +3285,8 @@ class TestARepeatedLabel:
     class Stamps(msgspec.Struct, frozen=True, gc=False):
         opened: Annotated[dt.date, Label("Date"), Format("%m/%d/%Y")]
         closed: Annotated[dt.date, Label("Date"), Format("%m/%d/%Y")]
-        held: Annotated[bool, Label("Y/N"), Flag("Y", "N")]
-        sold: Annotated[bool, Label("Y/N"), Flag("Y", "N")]
+        held: Annotated[bool, Label("Y/N"), Flag(true="Y", false="N")]
+        sold: Annotated[bool, Label("Y/N"), Flag(true="Y", false="N")]
 
     @pytest.mark.parametrize(
         ("row", "message", "label"),
@@ -3487,7 +3487,7 @@ class TestHtml:
 
     def test_a_header_read_by_name_finds_a_label_s_alternative(self) -> None:
         class Named(msgspec.Struct, frozen=True, gc=False):
-            name: Annotated[str, Label("Name", ("Asset",))]
+            name: Annotated[str, Label("Name", alternatives=("Asset",))]
             rate: Annotated[float, Label("Rate")]
 
         reader = fr.Reader(Named, fr.Html(), table=fr.Header(header=fr.Named()))
@@ -3993,7 +3993,7 @@ class _Spanned(msgspec.Struct, frozen=True):
     count: Annotated[int, Label("COUNT"), Span(5, 10)]
     rate: Annotated[float | None, Label("RATE"), Span(10, 15)]
     day: Annotated[dt.date, Label("DAY"), Format("%Y%m%d"), Span(15, 23)]
-    open: Annotated[bool, Label("O"), Flag("Y", "N"), Span(23, 24)]
+    open: Annotated[bool, Label("O"), Flag(true="Y", false="N"), Span(23, 24)]
 
 
 _FIXED = fr.Reader(_Spanned, fr.Fixed())
@@ -4696,7 +4696,10 @@ class TestANonFiniteField:
                 Annotated[float | None, NonFinite(nan="NaN")],
                 r"^the field 'value' writes \['NaN'\] as its values, which",
             ),
-            (Annotated[bool | None, Flag("Y", "N")], r"^the field 'value' writes \['N'\] as its values, which the"),
+            (
+                Annotated[bool | None, Flag(true="Y", false="N")],
+                r"^the field 'value' writes \['N'\] as its values, which the",
+            ),
         ],
         ids=["a NonFinite word", "a Flag word"],
     )
@@ -5072,7 +5075,7 @@ class TestAWrappedFinder:
 
     class Titled(msgspec.Struct, frozen=True, gc=False):
         table: str
-        name: Annotated[str, Label("Name", ("Title",))]  # an alternative a header read by name takes
+        name: Annotated[str, Label("Name", alternatives=("Title",))]  # an alternative a header read by name takes
         count: Annotated[int, Label("Count")]
 
     @staticmethod
@@ -5111,7 +5114,9 @@ class TestAWrappedFinder:
 
     def test_a_finder_of_one_s_own_over_a_header_read_by_name_declares_its_rule_and_reads(self) -> None:
         class Counted(msgspec.Struct, frozen=True, gc=False):
-            name: Annotated[str, Label("Name", ("Title",))]  # an alternative only a header read by name takes
+            name: Annotated[
+                str, Label("Name", alternatives=("Title",))
+            ]  # an alternative only a header read by name takes
             count: Annotated[int, Label("Count")]
 
         @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -6323,7 +6328,7 @@ class TestASpilledField:
 
     class Titled(msgspec.Struct, frozen=True, gc=False):
         id: Annotated[int, Label("ID")]
-        name: Annotated[str, Label("NAME", ("TITLE",)), fr.Spilled()]
+        name: Annotated[str, Label("NAME", alternatives=("TITLE",)), fr.Spilled()]
         value: Annotated[float, Label("VALUE")]
 
     class Optional(msgspec.Struct, frozen=True, gc=False):

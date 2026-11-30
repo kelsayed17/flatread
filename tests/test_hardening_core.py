@@ -516,7 +516,7 @@ def test_a_csv_boolean_is_true_or_false_exactly(word: str) -> None:
 
 def test_a_flag_s_cell_is_one_of_its_words_and_one_among_few_distinct_cells_is_named_by_its_line() -> None:
     class Open(msgspec.Struct, frozen=True, gc=False):
-        open: Annotated[bool, Label("Open"), Flag("Y", "N")]
+        open: Annotated[bool, Label("Open"), Flag(true="Y", false="N")]
 
     reader = fr.Reader(Open, fr.Csv())
     assert reader.rows(b"Open\nY\nN\n") == [Open(open=True), Open(open=False)]
@@ -611,8 +611,11 @@ def test_a_field_no_column_reads_is_refused_when_built(annotation: object, messa
 @pytest.mark.parametrize(
     ("annotation", "message"),
     [
-        (Annotated[str, Label("x"), Flag("Y", "N")], r"^the field 'x' is no boolean, so it takes no Flag$"),
-        (Annotated[bool, Label("x"), Flag("Y", "Y")], r"^the field 'x''s Flag writes true and false both as 'Y'"),
+        (Annotated[str, Label("x"), Flag(true="Y", false="N")], r"^the field 'x' is no boolean, so it takes no Flag$"),
+        (
+            Annotated[bool, Label("x"), Flag(true="Y", false="Y")],
+            r"^the field 'x''s Flag writes true and false both as 'Y'",
+        ),
         (
             Annotated[int, Label("x"), msgspec.Meta(pattern="[0-9]+")],
             r"^the field 'x' is no text, so its Meta takes no ",
@@ -630,7 +633,7 @@ def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object
     [
         (Annotated[str, Label("x"), Label("y")], "Label"),
         (Annotated[dt.date, Label("x"), Format("%Y-%m-%d"), Format("%m/%d/%Y")], "Format"),
-        (Annotated[bool, Label("x"), Flag("Y", "N"), Flag("T", "F")], "Flag"),
+        (Annotated[bool, Label("x"), Flag(true="Y", false="N"), Flag(true="T", false="F")], "Flag"),
         (Annotated[str, Label("x"), AsWritten(), AsWritten()], "AsWritten"),
         (Annotated[str, Label("x"), fr.Span(0, 1), fr.Span(1, 2)], "Span"),
     ],
@@ -1461,7 +1464,7 @@ def test_a_pattern_that_is_no_compiled_one_of_str_is_refused_when_built(
     ("annotation", "message"),
     [
         (Annotated[str, _with(Label, text=1)], "the field 'x''s Label's text is 1, not a str"),
-        (Annotated[dt.date, _with(Format, strptime=5)], "the field 'x''s Format's strptime is 5, not a str"),
+        (Annotated[dt.date, _with(Format, format=5)], "the field 'x''s Format's format is 5, not a str"),
         (Annotated[bool, _with(Flag, true=True, false=False)], "the field 'x''s Flag's true is True, not a str"),
         (Annotated[str, _with(fr.Span, start="0", end=3)], "the field 'x''s Span's start is '0', not an int"),
         (

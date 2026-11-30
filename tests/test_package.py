@@ -1,5 +1,6 @@
 """The package's names: the markers load with it, each stage on its first use, and every exported name is its own."""
 
+import dataclasses
 import importlib
 import inspect
 import re
@@ -143,6 +144,22 @@ def test_a_stage_takes_its_settings_by_keyword_but_a_lone_required_one() -> None
         required = [p.name for p in parameters if p.default is p.empty]
         positional = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
         assert positional == (required if len(required) == 1 else []), name
+
+
+def test_a_marker_is_a_frozen_dataclass_taking_its_settings_by_keyword_but_a_lone_required_one() -> None:
+    for name in fields.__all__:
+        marker = getattr(fields, name)
+        assert dataclasses.is_dataclass(marker), name
+        assert (marker.__dataclass_params__.frozen, "__slots__" in vars(marker)) == (True, True), name
+        parameters = inspect.signature(marker).parameters.values()
+        required = [p.name for p in parameters if p.default is p.empty]
+        positional = [p.name for p in parameters if p.kind is not p.KEYWORD_ONLY]
+        assert positional == (required if len(required) == 1 or marker is fields.Span else []), name
+    # A marker equals a marker of its kind and settings alone, and hashes, a list of alternatives held as a tuple.
+    assert fields.Link() != ()
+    assert fields.Span(0, 4) != (0, 4)
+    listed = fields.Label("a", alternatives=["b"])  # ty: ignore[invalid-argument-type] (a list, held as a tuple)
+    assert hash(listed) == hash(fields.Label("a", alternatives=("b",)))
 
 
 def test_a_name_the_package_lacks_is_an_attribute_error_and_dir_lists_every_stage() -> None:

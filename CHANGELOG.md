@@ -86,7 +86,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   `Titled([r"..."])`, `Long(keys=r"...")`, `HtmlRecords(heading_pattern=r"...")`, `Keyed(cell=r"...")`,
   `Sheet(sheet=re.compile(b"..."))`).
 - A setting of a `Label`, `Format`, `Flag`, `Joined`, `Span`, `Cell` or `Annotation` that its annotation does not
-  admit (`Label(1)`, `Format(5)`, `Flag(True, False)`, `Span("0", 3)`), as a stage's is, and the reader's own `empty`
+  admit (`Label(1)`, `Format(5)`, `Flag(true=True, false=False)`, `Span("0", 3)`), as a stage's is, and the reader's own `empty`
   (`empty="yes"`).
 - A marker of one kind given a field twice (`Annotated[str, Label("A"), Label("B")]`, two `Format`s, two `Flag`s, two
   `AsWritten()`s), of which the first alone was read and the rest dropped: a second `Label` is no other word for the
@@ -311,6 +311,14 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `Transcoded` source under it, at any depth, which decodes a zip's bytes as text (`Transcoded(encodings,
   source=Zip(...))` decodes the member), and a format that decodes its own bytes refuses a `Transcoded` anywhere in
   its source chain, not only as its source.
+- **A field marker is a frozen dataclass**, as a stage is: `Label`, `Format`, `Joined`, `Flag`, `Span`, `Link`,
+  `Annotation` and `Cell` were NamedTuples, which took every setting by place, iterated as tuples and equaled them
+  (`Link() == ()`). Each equals a marker of its kind and settings alone and hashes, and takes its one required
+  setting first and every other by name, as a stage does: `Flag("Y", "N")` is `Flag(true="Y", false="N")`,
+  `Label("Name", ("Title",))` is `Label("Name", alternatives=("Title",))`, `Joined("Year", "-")` is `Joined("Year",
+  separator="-")`, and `Format("%H:%M", "UTC")` is `Format("%H:%M", time_zone="UTC")`. `Span(0, 4)` takes its range
+  first, as `slice` does, and `Numbered("file")` its one setting. `Format`'s first setting is `format`, where it was
+  `strptime`: a format is chrono's dialect, which polars names a format, not `strptime`'s.
 
 **A sheet is read in one parse, by flatread's native core.** calamine, in Rust (`rust/sheet.rs`), reads each cell's
 kind, text and value at once, where fastexcel loaded a sheet three times for its grid (its text, floats and booleans),

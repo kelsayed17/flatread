@@ -523,7 +523,7 @@ def _moments(draw: st.DrawFn) -> _Moments:
 def _moments_alike(
     dtype: pl.Date | pl.Datetime | pl.Time, written: Format, cells: list[str | None], nulls: list[str] | None
 ) -> None:
-    periods = [dtype == pl.Date and not _columns._DAY.search(f) for f in (written.strptime, *written.alternatives)]
+    periods = [dtype == pl.Date and not _columns._DAY.search(f) for f in (written.format, *written.alternatives)]
     series = pl.Series("c", cells, pl.String)
     native = _columns._native_moments(series, dtype, written, periods, nulls)
     if native is None:  # a leap second, which the core leaves to polars: every generated format is the core's

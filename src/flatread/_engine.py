@@ -683,7 +683,7 @@ def _check_words(fields: Sequence[msgspec.structs.FieldInfo], null_values: Colle
     nulls = set(null_values)
     for field in fields:
         metadata = _metadata(field.type)
-        words = list(_marker(metadata, Flag) or ())
+        words = [] if (flag := _marker(metadata, Flag)) is None else [flag.true, flag.false]
         if (non_finite := _marker(metadata, NonFinite)) is not None:
             words += [word for word in (non_finite.nan, non_finite.inf, non_finite.minus_inf) if word is not None]
         if clash := sorted(nulls.intersection(words)):
