@@ -113,7 +113,7 @@ struct Column<'a> {
     ordered: bool,
 }
 
-/// The cells of a sheet, column by column, as they are found.
+/// The cells of a sheet, column by column, as they are found, and the cells the workbook's sheets read before it span.
 struct Cells<'a> {
     columns: Vec<Column<'a>>,
     rows: usize,
@@ -123,6 +123,7 @@ struct Cells<'a> {
     nulls: &'a [String],
     is_1904: bool,
     bounds: Bounds,
+    spanned: usize,
 }
 
 /// The name Excel gives the cell at *row* and column *at* (both from 0): `A1`.
@@ -138,8 +139,13 @@ fn address(row: u32, at: u32) -> String {
 }
 
 impl<'a> Cells<'a> {
-    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds) -> Self {
-        Self { columns: Vec::new(), rows: 0, first: usize::MAX, last: 0, held: 0, nulls, is_1904, bounds }
+    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds, spanned: usize) -> Self {
+        Self { columns: Vec::new(), rows: 0, first: usize::MAX, last: 0, held: 0, nulls, is_1904, bounds, spanned }
+    }
+
+    /// The cells the sheet's grid spans: its rows by its columns.
+    fn span(&self) -> usize {
+        if self.held == 0 { 0 } else { self.rows * (self.last - self.first + 1) }
     }
 
     /// Keep *value* at *row* and column *at*, or refuse it, or the span it makes past the bounds.
@@ -153,6 +159,13 @@ impl<'a> Cells<'a> {
                 "a sheet of the workbook spans {rows} rows by {columns} columns, past the {cells} cells and {most} \
                  columns a sheet is read to"
             );
+            return Err(Failure::Refused(message, None));
+        }
+        if self.spanned + rows * columns > cells {
+            // Each sheet's grid is built as it is read: a workbook's sheets read one by one (`every`) are held to the
+            // cells an `.xls`'s are as it opens.
+            let message =
+                format!("the workbook's sheets span more than the {cells} cells its sheets are read to, in all");
             return Err(Failure::Refused(message, None));
         }
         if self.held >= cells {
@@ -353,15 +366,22 @@ pub struct Grid {
     pub first: u32,
 }
 
-/// Read the sheet *name* of *book* into its grid, within *bounds*; *nulls* are the reader's words for none, which an
-/// error cell may be.
-pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Result<Grid, Failure> {
+/// Read the sheet *name* of *book* into its grid, within *bounds*, and add the cells it spans to *spanned*, the cells
+/// its sheets read before span, which with it are held to `bounds.cells`; *nulls* are the reader's words for none,
+/// which an error cell may be.
+pub fn read(
+    book: &mut Book,
+    name: &str,
+    nulls: &[String],
+    bounds: Bounds,
+    spanned: &mut usize,
+) -> Result<Grid, Failure> {
     match book {
         Book::Xlsx { book, body, sheets, limits } => {
             xlsx::sheet(body, sheets, name, *limits).map_err(|message| Failure::Refused(message, None))?;
             let is_1904 = book.has_1904_epoch();
             let mut reader = book.worksheet_cells_reader(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
             while let Some(cell) = reader.next_cell()? {
                 let (row, at) = cell.get_position();
                 let value = match cell.get_value() {
@@ -378,12 +398,13 @@ pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Re
                 };
                 cells.keep(row, at, value)?;
             }
+            *spanned += cells.span();
             Ok(cells.grid())
         }
         Book::Xls(book) => {
             let is_1904 = book.has_1904_epoch();
             let range = book.worksheet_range(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
             let (top, left) = range.start().unwrap_or((0, 0));
             for (row, at, data) in range.used_cells() {
                 let (row, at) = (top + row as u32, left + at as u32);
@@ -400,6 +421,7 @@ pub fn read(book: &mut Book, name: &str, nulls: &[String], bounds: Bounds) -> Re
                 };
                 cells.keep(row, at, value)?;
             }
+            *spanned += cells.span();
             Ok(cells.grid())
         }
     }

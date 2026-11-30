@@ -1832,6 +1832,22 @@ def test_a_sheet_read_sheet_by_sheet_keeps_its_errors_kind() -> None:
     assert caught.value.member == "Report 2026"
 
 
+def test_a_workbooks_sheets_read_sheet_by_sheet_are_held_to_the_cap_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each sheet's grid is built as it is read: three of 2 rows by 1 column, 6 cells in all, as an .xls's are held.
+
+    Eighty sheets of two cells 2^23 rows apart, each at the cap, took 15 s and 4 GB from a 25 KiB body.
+    """
+    reader = fr.Reader(_Year, fr.Sheet(sheet=re.compile(r"(?P<year>\d{4})"), every=True))
+    body = workbook({"2024": [["Name"], ["a"]], "2025": [["Name"], ["b"]], "2026": [["Name"], ["c"]]})
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    assert [row.name for row in reader.rows(body)] == ["a", "b", "c"]
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 5)
+    message = r"^the workbook's sheets span more than the 5 cells its sheets are read to, in all$"
+    with pytest.raises(ReadError, match=message) as caught:
+        reader.rows(body)
+    assert caught.value.member == "2026"
+
+
 # --- BIFF bodies, each error named by the sheet's row ---
 
 

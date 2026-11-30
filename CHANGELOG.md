@@ -335,6 +335,9 @@ the body. A sheet reads as it did, but for these:
   it, as the bound read it: a 264 KiB document listing one sector 65,581 times built a FAT of 269 MB, 282 MiB in all
   before the bound refused the chain it looped in, and a 520 KiB one took 540 MiB; each is refused at once, in 26 MiB.
   A compound document lists each of its FAT's sectors once.
+- **A workbook read sheet by sheet (`every=True`) is held to 2^23 cells in all**, its sheets' grids spanning past them
+  refused (`ReadError`, naming the sheet), as an `.xls`'s sheets are as it opens. Each sheet was held to the cap
+  alone: eighty sheets of two cells 2^23 rows apart took 17 s and 3.3 GB from a 25 KiB `.xlsx`.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same

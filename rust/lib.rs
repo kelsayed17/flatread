@@ -44,9 +44,10 @@ create_exception!(
      cell's row (from 1), or `None`."
 );
 
-/// A workbook open in calamine (`rust/sheet.rs`), read a sheet at a time: an `.xlsx`, or an `.xls` (BIFF5 or BIFF8).
+/// A workbook open in calamine (`rust/sheet.rs`), read a sheet at a time: an `.xlsx`, or an `.xls` (BIFF5 or BIFF8),
+/// beside the cells the sheets read of it span.
 #[pyclass(module = "flatread._native", frozen)]
-struct Workbook(std::sync::Mutex<sheet::Book>);
+struct Workbook(std::sync::Mutex<(sheet::Book, usize)>);
 
 #[pymethods]
 impl Workbook {
@@ -57,21 +58,21 @@ impl Workbook {
     fn new(py: Python<'_>, body: &Bound<'_, PyBytes>, strings: usize, inflated: u64) -> PyResult<Self> {
         let body = body.as_bytes().to_vec();
         let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
-        Ok(Self(std::sync::Mutex::new(book)))
+        Ok(Self(std::sync::Mutex::new((book, 0))))
     }
 
     /// The workbook's sheets' names, in order.
     #[getter]
     fn sheet_names(&self) -> PyResult<Vec<String>> {
         let book = self.0.lock().map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(book.sheet_names())
+        Ok(book.0.sheet_names())
     }
 
     /// Read the sheet *name*: its text, kinds, floats and moments, each an Arrow stream of the columns `0`, `1`, ...,
     /// and the place of its first column on the sheet (`A` is 0). *nulls* are the reader's words for none, which an
-    /// error cell may be; a sheet holds at most *cells* cells, its rows by its columns, and *columns* columns. Raises
-    /// `SheetError` for a cell no reading takes or a span past those bounds, and `ValueError`, calamine's message, for
-    /// a sheet that will not load.
+    /// error cell may be; a sheet holds at most *cells* cells, its rows by its columns, and *columns* columns, and the
+    /// sheets read of the workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a span past
+    /// those bounds, and `ValueError`, calamine's message, for a sheet that will not load.
     fn read(
         &self,
         py: Python<'_>,
@@ -81,7 +82,12 @@ impl Workbook {
         columns: usize,
     ) -> PyResult<(Stream, Stream, Stream, Stream, u32)> {
         let bounds = sheet::Bounds { cells, columns };
-        let read = py.detach(|| sheet::read(&mut *self.0.lock()?, name, &nulls, bounds)).map_err(raised)?;
+        let read = py
+            .detach(|| {
+                let (book, spanned) = &mut *self.0.lock()?;
+                sheet::read(book, name, &nulls, bounds, spanned)
+            })
+            .map_err(raised)?;
         let [text, kinds, floats, moments] = read.frames.map(|batch| {
             let schema = batch.schema();
             Stream::new(vec![batch], schema)
