@@ -11,10 +11,12 @@ import typing
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
+from unittest import mock
 
 import msgspec
 import polars as pl
 import pytest
+from polars.series.string import StringNameSpace
 
 import flatread as fr
 from flatread import extend as fx
@@ -3033,15 +3035,35 @@ class TestReport:
         reader = fr.Reader(Coded, fr.Text(), table=Folded(line=re.compile(r"(?P<name>\S+) (?P<n>\d+)")))
         assert reader.rows(b"abc\n1\ndef\n2\n") == [Coded("abc", 1), Coded("def", 2)]
 
-    def test_kinds_polars_reads_alone_but_not_in_one_pass_are_read_line_by_line(self) -> None:
-        class Long(msgspec.Struct, frozen=True, gc=False):
-            run: str
+    def test_kinds_polars_reads_alone_but_not_in_one_pass_are_read_line_by_line(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class Sold(msgspec.Struct, frozen=True, gc=False):
+            region: str
+            store: str
 
-        # Each within the size polars' engine compiles, the two in one alternation past it; a look-ahead it lacks.
-        run, rule = re.compile("(?P<run>a{250000})"), re.compile("b{250000}")
-        assert (_alternation((run, rule)), _alternation((run, re.compile("(?=b)b")))) == (None, None)
-        reader = fr.Reader(Long, fr.Text(), table=fr.Report(run, framing=[rule]))
-        assert reader.rows(f"{'b' * 250_000}\n{'a' * 250_000}\n".encode()) == [Long("a" * 250_000)]
+        sold, region = re.compile(r"(?P<store>[a-z]+) [0-9]+"), re.compile(r"REGION (?P<region>[A-Z]+)")
+        assert _alternation((sold, re.compile("(?=b)b"))) is None  # a look-ahead, which polars' engine lacks
+        reader = fr.Reader(Sold, fr.Text(), table=fr.Report(sold, framing=[region]))
+        body, expected = b"REGION NORTH\nmain 12\nmill 3\n", [Sold("NORTH", "main"), Sold("NORTH", "mill")]
+        assert reader.rows(body) == expected  # in one pass
+        compiles = StringNameSpace.contains
+
+        def contains(self: StringNameSpace, pattern: str, *, literal: bool = False, strict: bool = True) -> pl.Series:
+            if "(?P<k0>" in pattern:  # the kinds' alternation, refused as polars refuses one past the size it compiles
+                msg = "regex error: Compiled regex exceeds size limit of 10485760 bytes."
+                raise pl.exceptions.ComputeError(msg)
+            return compiles(self, pattern, literal=literal, strict=strict)
+
+        monkeypatch.setattr(StringNameSpace, "contains", contains)
+        _alternation.cache_clear()  # the alternation read above, compiled
+        try:
+            assert _alternation((sold, region)) is None
+            with mock.patch.object(fr.Report, "rows", autospec=True, side_effect=fr.Report.rows) as rows:
+                assert reader.rows(body) == expected
+            assert rows.call_count == 1  # Python's engine read the lines one by one
+        finally:
+            _alternation.cache_clear()  # the alternation refused here
 
     def test_thousands_cleans_a_report_s_numbers_naming_the_line(self) -> None:
 
