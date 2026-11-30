@@ -18,6 +18,7 @@ import pytest
 
 import flatread as fr
 from flatread import extend as fx
+from flatread._reports import _alternation
 from flatread.errors import (
     ControlTotalError,
     CorruptArchiveError,
@@ -3031,6 +3032,16 @@ class TestReport:
 
         reader = fr.Reader(Coded, fr.Text(), table=Folded(line=re.compile(r"(?P<name>\S+) (?P<n>\d+)")))
         assert reader.rows(b"abc\n1\ndef\n2\n") == [Coded("abc", 1), Coded("def", 2)]
+
+    def test_kinds_polars_reads_alone_but_not_in_one_pass_are_read_line_by_line(self) -> None:
+        class Long(msgspec.Struct, frozen=True, gc=False):
+            run: str
+
+        # Each within the size polars' engine compiles, the two in one alternation past it; a look-ahead it lacks.
+        run, rule = re.compile("(?P<run>a{250000})"), re.compile("b{250000}")
+        assert (_alternation((run, rule)), _alternation((run, re.compile("(?=b)b")))) == (None, None)
+        reader = fr.Reader(Long, fr.Text(), table=fr.Report(run, framing=[rule]))
+        assert reader.rows(f"{'b' * 250_000}\n{'a' * 250_000}\n".encode()) == [Long("a" * 250_000)]
 
     def test_thousands_cleans_a_report_s_numbers_naming_the_line(self) -> None:
 

@@ -8,6 +8,7 @@ total line against the rows above it).
 """
 
 import dataclasses
+import functools
 import re
 import typing
 from collections.abc import Sequence
@@ -15,7 +16,18 @@ from collections.abc import Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread._columns import _BLANK, _NUL, Column, _check_ending, _count, _find_all, _lines, _polars_lines, _whole
+from flatread._columns import (
+    _BLANK,
+    _NUL,
+    Column,
+    _at_once,
+    _check_ending,
+    _count,
+    _find_all,
+    _lines,
+    _polars_lines,
+    _translated,
+)
 from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
 from flatread.errors import (
     EmptyBodyError,
@@ -132,9 +144,9 @@ class Report:
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the report's rows, each its cells and the fields stated above it, under the struct's labels.
 
-        polars' engine reads every line at once where it reads each pattern on them as Python's does, and Python's
-        reads them one by one otherwise, as :meth:`rows` does (a pattern of a flag or a look-around, a format's own
-        ``rows``): the two read each line alike.
+        polars' engine reads every line at once, every kind in one pass, where it reads each pattern on them as Python's
+        does, and Python's reads them one by one otherwise, as :meth:`rows` does (a pattern of a flag or a look-around,
+        a format's own ``rows``): the two read each line alike.
         """
         columns = self._written(read)
         if (table := self._found(grid, read, columns)) is not None:
@@ -157,16 +169,18 @@ class Report:
         return Table(cells, pl.Series("number", [number for _, number in records], pl.Int64))
 
     def _found(self, grid: Grid, read: ReadContext, columns: Sequence[Column]) -> Table | None:
-        """Return the table :meth:`find` returns, polars' engine finding every line's kind and groups at once.
+        """Return the table :meth:`find` returns, polars' engine finding every line's kind and groups in one pass.
 
         ``None`` where it might read a line otherwise than Python's, for :meth:`find` to read them one by one. A
         format's own :meth:`check_lines` is handed each line's match, Python's engine matching the line again by its
         kind.
         """
         kinds = [self.line, *self.kinds]
-        if _overrides(self, "rows") or (regexes := _polars_lines(kinds, grid.raw)) is None:
+        if _overrides(self, "rows") or _polars_lines(kinds, grid.raw) is None:
             return None
-        blank = grid.raw.str.contains(_BLANK)
+        if (alternation := _alternation(tuple(kinds))) is None:
+            return None
+        blank = _at_once(grid.raw, pl.first().str.contains(_BLANK))
         if self.last_line is not None:
             _check_end(self.last_line, next(iter(grid.raw.filter(~blank).tail(1)), ""))
         first = self._first(grid.raw.to_list()) if self.preamble else 0
@@ -175,12 +189,9 @@ class Report:
             if grid.blank_rows == "refuse":
                 raise _refused(int(numbers.filter(blank)[0]))
             lines, numbers = lines.filter(~blank), numbers.filter(~blank)
-        wholes = [_whole(regex) for regex in regexes]
-        named = [at for at, kind in enumerate(kinds) if not at or kind.groupindex]  # the row's, and those that state
-        groups = {at: lines.str.extract_groups(wholes[at]) for at in named}
-        # A row is a line whose row group "1", its whole match, holds; any other's kind is the first it fullmatches.
-        hits = [groups[0].struct.field("1").is_not_null(), *(lines.str.contains(whole) for whole in wholes[1:])]
-        kind = pl.select(pl.coalesce(pl.when(hit).then(at) for at, hit in enumerate(hits))).to_series()
+        found = _at_once(lines, pl.first().str.extract_groups(alternation)).struct  # each line's kind and its groups
+        hits = (pl.when(found.field(f"k{at}").is_not_null()).then(at) for at in range(len(kinds)))
+        kind = pl.select(pl.coalesce(hits)).to_series()  # the first kind each line fullmatches
         if (unread := kind.is_null().arg_true()).len():
             raise _unread(int(numbers[unread[0]]), lines[unread[0]])
         rows = kind == 0
@@ -194,15 +205,16 @@ class Report:
             self._check_header(lines.filter(rows.cum_sum() == 0).to_list())
         cells: dict[str, pl.Series] = {}
         for column in columns:
+            # The groups of each kind but a line's own are null: a field a kind's group states is the line's kind's.
+            named = [
+                found.field(f"k{at}_{pattern.groupindex[column.field]}")
+                for at, pattern in enumerate(kinds)
+                if column.field in pattern.groupindex
+            ]
             if column.field in self.line.groupindex:
-                values = groups[0].struct.field(column.field)
+                values = named[0]
             else:  # stated by the latest line above it of a kind whose group names it
-                stating = (
-                    pl.when(kind == at).then(found.struct.field(column.field))
-                    for at, found in groups.items()
-                    if at and column.field in kinds[at].groupindex
-                )
-                values = pl.select(pl.coalesce(stating).forward_fill()).to_series()
+                values = pl.select(pl.coalesce(named).forward_fill()).to_series()
             cells[column.label] = values.filter(rows)
         frame = pl.DataFrame(cells, schema={column.label: pl.String for column in columns})
         return Table(frame, numbers.filter(rows).alias("number"))
@@ -276,6 +288,39 @@ def _blank_lines(
         raise _refused(blank[0])
     kept = [(line, number) for line, number in zip(lines, numbers, strict=True) if line.strip()]
     return [line for line, _ in kept], [number for _, number in kept]
+
+
+@functools.lru_cache(maxsize=64)
+def _alternation(kinds: tuple[re.Pattern[str], ...]) -> str | None:
+    r"""Return a regex of polars' engine that fullmatches a line by the first of *kinds* that does, groups and all.
+
+    Each kind is a group of its own, ``k0`` (a row's), ``k1`` and on, and each of its named groups ``k0_1`` and on, by
+    its number in the kind's pattern: one ``extract_groups`` finds each line's kind and its groups. An alternation
+    fullmatches by its first branch that does, in Python's engine as in polars' (whose match is the one a backtracking
+    engine finds), each branch's groups as its own pattern's, and :func:`_translated` reads no flag, look-around or
+    reference that could reach past a branch. ``None`` for a kind polars' engine may read otherwise, or an alternation
+    past the size it compiles, for Python's to read the lines.
+    """
+    branches = []
+    for at, kind in enumerate(kinds):
+        if (found := _translated(kind)) is None:
+            return None
+        branches.append(f"(?P<k{at}>{_renamed(found[0], at, kind)})")
+    regex = rf"\A(?:{'|'.join(branches)})\z"
+    try:
+        pl.Series([""], dtype=pl.String).str.contains(regex)
+    except pl.exceptions.PolarsError:
+        return None
+    return regex
+
+
+def _renamed(regex: str, at: int, kind: re.Pattern[str]) -> str:
+    """Return *regex*, *kind* as :func:`_translated` writes it, each named group ``k{at}_{number}``: no two collide."""
+    return _NAMED.sub(lambda named: f"(?P<k{at}_{kind.groupindex[named[1]]}>", regex)
+
+
+#: A named group's opening in a regex :func:`_translated` writes, where a ``(`` is a group's, a literal its code point.
+_NAMED: typing.Final = re.compile(r"\(\?P<([^>]+)>")
 
 
 def _overrides(report: Report, method: str) -> bool:

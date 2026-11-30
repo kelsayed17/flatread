@@ -26,6 +26,7 @@ from hypothesis import strategies as st
 
 import flatread as fr
 from flatread._columns import _ASSERTIONS, _translated, _whole
+from flatread._reports import _alternation
 from flatread.errors import ReadError
 from flatread.fields import Label
 from tests.support.xlsx import workbook
@@ -393,3 +394,30 @@ def test_polars_reads_a_pattern_where_python_does_groups_and_all(regexes: list[s
         if pattern.fullmatch("") is None and _ASSERTIONS.search(written) is None:
             every = [[match.group() for match in pattern.finditer(line)] for line in drawn]
             assert drawn.str.extract_all(written).to_list() == every, regex
+
+
+@_SETTINGS
+@given(regexes=st.lists(_REGEX.map("(?P<whole>{})".format), min_size=2, max_size=4), data=st.data())
+def test_polars_finds_each_line_s_first_kind_in_one_pass_as_python_does(
+    regexes: list[str], data: st.DataObject
+) -> None:
+    # A report's kinds in one alternation: each line's kind the first that fullmatches it, its groups that kind's own.
+    with warnings.catch_warnings(action="ignore", category=FutureWarning):  # [[ and && in a class: literals
+        kinds = []
+        for regex in regexes:
+            with contextlib.suppress(re.error):  # two groups of one name, a repeat of nothing
+                kinds.append(re.compile(regex))
+        if (alternation := _alternation(tuple(kinds))) is None:
+            return
+        of_a_kind = [st.from_regex(kind, fullmatch=True) for kind in kinds]
+        drawn = st.lists(st.one_of(*of_a_kind, st.text("ab -,.]é\x1c")), min_size=4, max_size=10)
+        lines = pl.Series(data.draw(drawn), dtype=pl.String)
+    unsafe = [found[1] for found in map(_translated, kinds) if found is not None and found[1] is not None]
+    if unsafe:  # lines whose kinds polars' engine may read otherwise are Python's
+        lines = lines.filter(~pl.select(pl.any_horizontal(lines.str.contains(held) for held in unsafe)).to_series())
+    for line, got in zip(lines, lines.str.extract_groups(alternation).to_list(), strict=True):
+        first = next(((at, match) for at, kind in enumerate(kinds) if (match := kind.fullmatch(line))), None)
+        assert [at for at in range(len(kinds)) if got[f"k{at}"] is not None] == ([] if first is None else [first[0]])
+        if first is not None:
+            at, match = first
+            assert {name: got[f"k{at}_{number}"] for name, number in kinds[at].groupindex.items()} == match.groupdict()
