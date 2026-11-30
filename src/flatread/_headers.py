@@ -35,8 +35,10 @@ def _header(table: Table) -> list[str]:
 
 def _dropped(table: Table, unread: Collection[str], blank: Collection[str]) -> Table:
     """Return *table* without its columns under an *unread* or a *blank* label, refusing a blank one holding a value."""
-    names = [name for name in table.cells.columns if _label(name) in {*unread, *blank}]
-    for name in (name for name in names if _label(name) in blank):
+    blanks = set(blank)
+    dropping = blanks.union(unread)  # once, not a column at a time: a wide file's labels number thousands
+    names = [name for name in table.cells.columns if _label(name) in dropping]
+    for name in (name for name in names if _label(name) in blanks):
         held = (table.cells[name].fill_null("") != "").arg_true()  # a space too: the column holds nothing
         if held.len():
             at, label = int(held[0]), _label(name)
