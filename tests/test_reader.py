@@ -5831,7 +5831,7 @@ class TestABiffWorkbook:
         reader = fr.Reader(self.AsText, fr.Sheet(), table=fr.Cut(), null_values=["#DIV/0!", "#N/A"])
         assert reader.rows(self._biff(version)) == [
             self.AsText("2003-07-01 00:00:00", "true", None, "4", "0.1"),
-            self.AsText("2003-07-02", "false", None, "-3", None),
+            self.AsText("2003-07-02", "false", None, "-3", "  "),  # a cell of spaces as written
         ]
 
     def test_each_cell_is_of_the_kind_xlrd_reads(self) -> None:

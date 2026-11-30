@@ -9,8 +9,9 @@
 //!
 //! A sheet's grid is its rows from the first, to its last holding a cell, and its columns from the first holding one
 //! to the last: each cell a text, a number, a boolean or a moment (a date or time cell, on Excel's serial days), its
-//! text beside it. A cell of spaces alone holds nothing, as does an error cell (`#N/A`) that one of the reader's words
-//! for none names; any other error cell is refused, as is a date cell on Excel's day 60, 1900-02-29, or one of no date
+//! text beside it. A cell of spaces alone keeps its text but no kind, so a row's rules read it as empty and a field
+//! read as written reads its spaces; an error cell (`#N/A`) that one of the reader's words for none names holds
+//! nothing, and any other error cell is refused, as is a date cell on Excel's day 60, 1900-02-29, or one of no date
 //! (a year past 9999).
 
 use std::borrow::Cow;
@@ -104,7 +105,7 @@ enum Value<'a> {
     Bool(bool),
     /// A date or time cell's moment, in Unix milliseconds.
     Moment(i64),
-    /// A cell in the grid that holds nothing: of spaces alone, or an error a word for none names.
+    /// A cell in the grid that holds nothing: an error a word for none names.
     Blank,
 }
 
@@ -197,9 +198,9 @@ impl<'a> Cells<'a> {
         Ok(())
     }
 
-    /// The value of a text cell: nothing where it is spaces alone.
+    /// The value of a text cell, as written.
     fn text(text: Cow<'a, str>) -> Value<'a> {
-        if text.trim().is_empty() { Value::Blank } else { Value::Text(text) }
+        Value::Text(text)
     }
 
     /// The value of an error cell at *row* and *at*, *error* its text (`#N/A`): nothing where a word for none names it.
@@ -467,8 +468,10 @@ impl Cells<'_> {
                 moments.append_nulls(row as usize - filled);
                 let (kind, number, moment) = match value {
                     Value::Text(written) => {
+                        // Spaces alone are no value a kind stores: the row's rules read the cell as empty.
+                        let kind = if written.trim().is_empty() { None } else { Some(TEXT) };
                         texts.append_value(written);
-                        (Some(TEXT), None, None)
+                        (kind, None, None)
                     }
                     Value::Number(number) => {
                         number_text(number, &mut digits, &mut text);

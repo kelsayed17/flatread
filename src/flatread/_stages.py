@@ -151,6 +151,30 @@ def _split(
     )
 
 
+def _held(grid: Cells | Table) -> pl.DataFrame:
+    """Return the frame whose nulls are *grid*'s empty cells, as a row's rules read them: its kinds, where it has them.
+
+    A sheet's cell of spaces alone keeps its text and no kind, so its row's rules read it as empty, and the engine
+    reads its spaces by its field (``AsWritten()`` keeps them). A grid of no kinds (a text file's, a document's) holds
+    a value wherever it holds text.
+    """
+    text = grid.text if isinstance(grid, Cells) else grid.cells
+    return text if grid.kinds is None else grid.kinds
+
+
+def _raw(text: pl.DataFrame, kinds: pl.DataFrame) -> pl.Series:
+    """Return each row of a sheet's *text* as its raw text: its cells joined by tabs to its last one that holds one.
+
+    A cell of no kind (spaces alone) is empty here, as to every rule of a row.
+    """
+    held = text.select(pl.when(kinds[name].is_not_null()).then(pl.col(name)) for name in text.columns)
+    return (
+        held.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t"))
+        .to_series()
+        .alias("raw")
+    )
+
+
 def records_of(text: pl.DataFrame) -> Cells:
     """Return the cells grid of a format that knows its labels: *text*'s columns, every row a row, all of it text."""
     return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height), header=text.columns)
@@ -713,9 +737,8 @@ class Sheet:
         if grid.text.width != len(dtypes) or grid.text.row(0) != tuple(dtypes):
             return None
         below = grid.slice(1)
-        nones = [
-            below.text[c].is_null() | below.text[c].is_in(list(null_values)) for c in below.text.columns
-        ]  # a cell holding no value, what the engine blanks
+        held = _held(below)  # a cell of no kind holds no value: none, or spaces alone
+        nones = [held[c].is_null() | below.text[c].is_in(list(null_values)) for c in below.text.columns]
         if pl.select(pl.all_horizontal(nones).any()).item():  # a row of none: the finder's to refuse, drop or keep
             return None
         typed = []
@@ -742,10 +765,9 @@ class Sheet:
         places = list(range(first, first + text.width))
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
-        raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
         cells = Cells(
             text=text,
-            raw=raw.alias("raw"),
+            raw=_raw(text, kinds),
             numbers=_numbered(text.height),
             kinds=kinds,
             floats=floats,
@@ -771,8 +793,8 @@ class Sheet:
             text, kinds, floats, moments = (frame.setdefault(str(name), []) for frame in frames)
             for row, (kind, value) in enumerate(zip(sheet.col_types(at), sheet.col_values(at), strict=True)):
                 cell = _biff_text(book.datemode, kind, value, row, at, nulls=read.null_values)
-                held = cell is not None and cell.strip() != ""
-                text.append(cell if held else None)
+                held = cell is not None and cell.strip() != ""  # spaces alone keep their text, and no kind
+                text.append(cell)
                 kinds.append(kinds_of.get(kind, "text") if held else None)
                 floats.append(value if held and kind == xlrd.XL_CELL_NUMBER else None)
                 moments.append(
@@ -784,9 +806,8 @@ class Sheet:
         )
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(sheet.nrows), numbers=_numbered(sheet.nrows)), places, read)
-        raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
         cells = Cells(
-            text, raw.alias("raw"), _numbered(text.height), kinds, floats, moments, blank_rows=self.blank_rows
+            text, _raw(text, kinds), _numbered(text.height), kinds, floats, moments, blank_rows=self.blank_rows
         )
         return _stating(cells, places, read)
 
@@ -1190,12 +1211,14 @@ def _header_table(
         cells = rows.cells.select(rows.cells.columns[:width])
         return Table(cells.rename(dict(zip(cells.columns, _unique(header), strict=True))), rows.numbers)
     # A sheet's header runs to its last filled cell; a row holding a cell right of it, or none at all, is no row.
-    first = grid.text.row(0)
+    first = [
+        cell if held is not None else None for cell, held in zip(grid.text.row(0), _held(grid).row(0), strict=True)
+    ]
     width = max((at + 1 for at, cell in enumerate(first) if cell is not None), default=0)
     header = [(cell or "").strip() if strip else cell or "" for cell in first[:width]]
     rows = grid.slice(1)
     past = rows.text.columns[width:]
-    beyond = rows.text.select(pl.any_horizontal(pl.col(past).is_not_null())).to_series() if past else None
+    beyond = _held(rows).select(pl.any_horizontal(pl.col(past).is_not_null())).to_series() if past else None
     if beyond is not None and (wrong := beyond.arg_true()).len():
         row = int(rows.numbers[int(wrong[0])])
         msg = f"row {row} holds a cell right of the header's last, column {width}"
@@ -1261,7 +1284,7 @@ def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) 
     """Return a grid's *table* with its empty rows as *blank_rows* says: refused (naming the first), dropped or kept."""
     if blank_rows == "keep" or not table.cells.width:
         return table
-    empty = table.cells.select(pl.all_horizontal(pl.all().is_null())).to_series()
+    empty = _held(table).select(pl.all_horizontal(pl.all().is_null())).to_series()
     if not (at := empty.arg_true()).len():
         return table
     if blank_rows == "refuse":
@@ -1630,7 +1653,7 @@ class Headerless:
             )
             return Table(cells.rename(dict(zip(cells.columns, labels, strict=True))), grid.numbers)
         past = grid.text.columns[width:]
-        if past and (held := grid.text.select(pl.any_horizontal(pl.col(past).is_not_null())).to_series()).any():
+        if past and (held := _held(grid).select(pl.any_horizontal(pl.col(past).is_not_null())).to_series()).any():
             row = int(grid.numbers[int(held.arg_true()[0])])
             msg = f"row {row} holds a cell right of the table's last column, column {width}"
             raise RaggedRowError(msg, row=row)
@@ -1776,13 +1799,12 @@ class Beside:
         def cut(frame: pl.DataFrame | None) -> pl.DataFrame | None:
             return None if frame is None else frame.select(kept).rename(names)
 
-        text = typing.cast("pl.DataFrame", cut(grid.text))
-        raw = text.select(pl.concat_str(pl.all().fill_null(""), separator="\t").str.strip_chars_end("\t")).to_series()
+        text, kinds = typing.cast("pl.DataFrame", cut(grid.text)), typing.cast("pl.DataFrame", cut(grid.kinds))
         cells = dataclasses.replace(
             grid,
             text=text,
-            raw=raw.alias("raw"),
-            kinds=cut(grid.kinds),
+            raw=_raw(text, kinds),
+            kinds=kinds,
             floats=cut(grid.floats),
             moments=cut(grid.moments),
         )
@@ -1908,9 +1930,11 @@ class Titled:
 class Cut:
     """A table cut from an irregular grid, a CSV's or a sheet's: its header in a row, every filled row below it.
 
-    The grid is taken whole: a short row's missing cells are no value, and so is a cell of spaces or one of the file's
-    words for none. Its header is in row *header_row* of the file (from 1), to its last filled cell, and its rows are
-    every row below it but an empty one, each numbered by its row in the file; a cell past the header's last raises.
+    The grid is taken whole: a short row's missing cells are no value, and to the cut's rules (where its header and
+    rows are, what is empty) so is a cell of spaces or one of the file's words for none, which the engine then reads as
+    any finder's (an ``AsWritten()`` field as written). Its header is in row *header_row* of the file (from 1), to its
+    last filled cell, and its rows are every row below it but an empty one, each numbered by its row in the file; a
+    cell past the header's last raises.
 
     *above* rows right over the header head its columns too (a group over its labels): a cell heads its own column and
     those to its right with none of their own, each column's header its cells top to bottom joined by U+001F, as a
@@ -1968,11 +1992,18 @@ class Cut:
         _check_blank_rows(format, "a Cut drops a table's empty rows itself")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return the table cut from the grid."""
-        cells = self._cells(grid, read)
+        """Return the table cut from the grid, each cell as written.
+
+        The cut's rules (its header, its ends, its rows) read a cell of spaces, or of a word for no value, as empty;
+        the engine reads it by its field, which ``AsWritten()`` keeps as written.
+        """
+        cells = self._cells(grid)
         first, past = self.band
         cells = _columns(cells, cells.cells.columns[first:past])
-        text = cells.cells
+        nulls = list(read.null_values)
+        text = cells.cells.with_columns(
+            pl.when((pl.all().str.strip_chars() != "") & ~pl.all().is_in(nulls)).then(pl.all()).name.keep()
+        )
         empty = text.select(pl.all_horizontal(pl.all().is_null())).to_series() if text.width else None
         at = self._header_at(text, empty, read)
         if at is None:
@@ -1988,21 +2019,21 @@ class Cut:
         if header.count("") > 1:
             msg = f"the header {header} leaves two cells empty, which no format of the grid reads"
             raise UnknownLayoutError(msg, row=at)
-        below = _sliced(cells, at)
+        below, judged = _sliced(cells, at), text.slice(at)
         if self.ends == "blank" and empty is not None and (end := empty.slice(at).arg_true()).len():
-            below = _sliced(below, 0, int(end[0]))
-        past_cells = below.cells.columns[len(header) :]
+            below, judged = _sliced(below, 0, int(end[0])), judged.slice(0, int(end[0]))
+        past_cells = judged.columns[len(header) :]
         if (
             past_cells
-            and (held := below.cells.select(pl.any_horizontal(pl.col(past_cells).is_not_null())).to_series()).any()
+            and (held := judged.select(pl.any_horizontal(pl.col(past_cells).is_not_null())).to_series()).any()
         ):
             row = int(below.numbers[int(held.arg_true()[0])])
             msg = f"row {row} holds a cell past the header {header!r}, which no column of the table is"
             raise ReadError(msg, row=row)
-        kept = below.cells.columns[: len(header)]
+        kept = judged.columns[: len(header)]
         rows = _columns(below, kept)
         if kept:
-            filled = ~rows.cells.select(pl.all_horizontal(pl.all().is_null())).to_series()
+            filled = ~judged.select(pl.all_horizontal(pl.col(kept).is_null())).to_series()
             rows = rows.with_frames(
                 [None if f is None else f.filter(filled) for f in rows.frames()], rows.numbers.filter(filled)
             )
@@ -2011,8 +2042,8 @@ class Cut:
         frames = [None if f is None else f.rename(dict(zip(kept, named, strict=True))) for f in rows.frames()]
         return _matched(rows.with_frames(frames, rows.numbers), self.header, read)
 
-    def _cells(self, grid: Grid, read: ReadContext) -> Table:
-        """Return *grid* as a table of its columns ``0``, ``1``, ..., a cell of spaces or of a null word none."""
+    def _cells(self, grid: Grid) -> Table:
+        """Return *grid* as a table of its columns ``0``, ``1``, ..., each cell as written."""
         if isinstance(grid, Lines):
             if self.full_rows and grid.height:
                 widest = typing.cast("int", grid.widths.max())
@@ -2024,11 +2055,7 @@ class Cut:
             table = Table(grid.cells, grid.numbers)
         else:
             table = Table(grid.text, grid.numbers, grid.kinds, grid.floats, grid.moments)
-        nulls = list(read.null_values)
-        text = table.cells.with_columns(
-            pl.when((pl.all().str.strip_chars() != "") & ~pl.all().is_in(nulls)).then(pl.all()).name.keep()
-        )
-        return table.with_frames([text, *table.frames()[1:]], table.numbers)
+        return table
 
     def _header_at(self, text: pl.DataFrame, empty: pl.Series | None, read: ReadContext) -> int | None:
         """Return the grid row (from 1) of the header, or ``None`` for a grid of no table (by *filled*)."""

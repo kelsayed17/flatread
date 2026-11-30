@@ -1631,6 +1631,35 @@ def test_as_written_reads_a_number_field_s_cells_as_written_too() -> None:
         fr.Reader(Counted, fr.Csv(), cells=[fr.Padded()]).rows(b"Count\n 5 \n")
 
 
+class _Noted(msgspec.Struct, frozen=True, gc=False):
+    key: Annotated[str, Label("k")]
+    note: Annotated[str | None, Label("n"), AsWritten()]
+
+
+_NOTES = [["k", "n"], ["a", "   "], ["b", "NA"], ["c", "x"]]
+
+
+@pytest.mark.parametrize(
+    ("format", "table", "body"),
+    [
+        (fr.Csv(), fr.Header(), b"k,n\na,   \nb,NA\nc,x\n"),
+        (fr.Csv(), fr.Cut(), b"k,n\na,   \nb,NA\nc,x\n"),
+        (fr.Csv(), fr.Found(key="key"), b"k,n\na,   \nb,NA\nc,x\n"),
+        (fr.Sheet(), fr.Header(), workbook({"S": _NOTES})),
+        (fr.Sheet(), fr.Cut(), workbook({"S": _NOTES})),
+    ],
+    ids=["Csv, Header", "Csv, Cut", "Csv, Found", "Sheet, Header", "Sheet, Cut"],
+)
+def test_as_written_keeps_a_cell_of_spaces_and_a_word_for_none_under_every_finder(
+    format: fx.Parser,  # noqa: A002 (the stage's name)
+    table: fx.TableFinder,
+    body: bytes,
+) -> None:
+    """No cell of an ``AsWritten()`` field is blanked or trimmed: the engine blanks the others', not the grid or Cut."""
+    reader = fr.Reader(_Noted, format, table=table, null_values=["NA"])
+    assert reader.rows(body) == [_Noted("a", "   "), _Noted("b", "NA"), _Noted("c", "x")]
+
+
 @pytest.mark.parametrize(
     ("build", "given"),
     [

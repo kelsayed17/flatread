@@ -590,14 +590,14 @@ def _read(body: bytes, nulls: list[str] | None = None) -> tuple[list[pl.DataFram
 
 
 def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
-    """From row 1 and the first column holding a cell (``B``), a cell of spaces holding nothing, as an empty one."""
+    """From row 1 and the first column holding a cell (``B``), a cell of spaces keeping its text and no kind."""
     body = workbook(
         {"S": [[None, "Name", "N"], [None, "a", 1.5], [None, True, dt.datetime(2026, 1, 2, 3, 4, 5)], [None, "  ", 7]]}
     )
     assert _native.Workbook(body, 1 << 23, 1 << 30).sheet_names == ["S"]
     (text, kinds, floats, moments), first = _read(body)
     assert first == 1
-    assert text.rows() == [("Name", "N"), ("a", "1.5"), ("true", "2026-01-02 03:04:05"), (None, "7")]
+    assert text.rows() == [("Name", "N"), ("a", "1.5"), ("true", "2026-01-02 03:04:05"), ("  ", "7")]
     # Each cell's kind is its place among them: text 0, number 1, bool 2, moment 3.
     assert kinds.rows() == [(0, 0), (0, 1), (2, 3), (None, 1)]
     assert floats["1"].to_list() == [None, 1.5, None, 7.0]

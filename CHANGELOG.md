@@ -149,6 +149,11 @@ of these; a body read before to the right rows reads to the same rows:
   so a pattern of the key's group refuses it (`the header's columns ['a'] are not keys`), as 7.x's `GroupedSheet`
   refused it, where the record's heading was read as the key's group. A `Long` of one key reads its whole header as
   stacked, as before.
+- **An `AsWritten()` field reads each cell as written under every finder**: a cell of spaces is that text, and a
+  word for no value that word, under `Cut` and on a sheet too (under `Header` or `Cut`), where `Cut` and the sheet's
+  grid blanked them first and the field read `None`. The engine blanks every other field's, as before. A cell of
+  spaces alone is still empty to the rules of a row (a sheet's empty row, its header's extent, a title's text, a cut's
+  rows): a sheet's keeps its text and no kind (`Cells.kinds`), as a format of one's own may mark one.
 - **An HTML cell's text is the text its page renders**: its runs as written, a `<br>` a space, each run of
   whitespace one space and the ends stripped, so `Salt <b>Lake</b> City` reads `Salt Lake City` and `New<br>York`
   `New York`, where the runs were joined stripped of their spaces (`SaltLakeCity`), as bs4's `get_text(strip=True)`

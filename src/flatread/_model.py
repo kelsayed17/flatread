@@ -136,14 +136,14 @@ class Cells:
     """A sheet's or a document's rows: a rectangle of cells, each of a kind its format stored, beside its text.
 
     *text* is a String frame of every cell's text (a number with every digit it holds), its columns ``0``, ``1``, ...;
-    *kinds* the same shape, each cell's :data:`Kind` (null where empty; a sheet's an Enum of them, a byte a cell), or
-    ``None`` where every cell is text (a document's records); *floats* a number cell's value and *moments* a moment
-    cell's, null elsewhere. *raw* is each
-    row's text, its cells joined by tabs up to its last filled one (what a title matches), *numbers* each row's number
-    in the file. A format that knows its table's labels (a document's records, an SDMX message's attributes) names
-    them as *header*: then every row is a row. *blank_rows* is what an empty row inside a table is, which a finder
-    that reads a table's rows to its end holds it to: ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of
-    no values (``Sheet(blank_rows=...)``).
+    *kinds* the same shape, each cell's :data:`Kind` (a sheet's an Enum of them, a byte a cell), null where the cell
+    holds no value: an empty one, or a sheet's of spaces alone, which keeps its text for an ``AsWritten()`` field, a
+    row's rules reading it as empty; or ``None`` where every cell is text (a document's records). *floats* is a number
+    cell's value and *moments* a moment cell's, null elsewhere. *raw* is each row's text, its cells joined by tabs up to
+    its last filled one (what a title matches), *numbers* each row's number in the file. A format that knows its
+    table's labels (a document's records, an SDMX message's attributes) names them as *header*: then every row is a
+    row. *blank_rows* is what an empty row inside a table is, which a finder that reads a table's rows to its end holds
+    it to: ``"refuse"``, raised; ``"drop"``, no row; ``"keep"``, a row of no values (``Sheet(blank_rows=...)``).
     """
 
     text: pl.DataFrame
