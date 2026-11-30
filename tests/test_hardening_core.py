@@ -1330,7 +1330,7 @@ class _KeyedCount(msgspec.Struct, frozen=True, gc=False):
 
 _KEYED = fr.Reader(
     _KeyedCount,
-    fr.Text(splitlines=True),
+    fr.Text(universal_newlines=True),
     table=fr.Report(line=re.compile(r"(?P<name>[a-z]+) +(?P<count>.*)"), framing=[re.compile(r"YEARS *(?P<year>.*)")]),
     shape=fr.Keyed(key="year"),
 )

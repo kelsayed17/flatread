@@ -60,8 +60,8 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
 | `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
-| `zip_names`, `zipped_member` | gone: `zipfile` lists a zip's members, `source=Zip(name)` reads the one a `str` names, and `stream_zip(chunks, member=...)` yields a member's bytes, for one that is no table |
-| `StreamedZip`, `Transcoded` | `stream_zip(chunks, member=...)`, `source=Transcoded(encodings)` |
+| `zip_names`, `zipped_member` | gone: `zipfile` lists a zip's members, `source=Zip(name)` reads the one a `str` names, and `stream_zip(chunks, member)` yields a member's bytes, for one that is no table |
+| `StreamedZip`, `Transcoded` | `stream_zip(chunks, member)`, `source=Transcoded(encodings)` |
 | `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner=, transform=)` |
 | the `Shape` marker | msgspec's `Meta(pattern=...)`, which searches where `Shape` fullmatched |
 | the `_label` and `_format` hooks, `CsvFile._check`, `ZippedFiles._part`, `SheetFile._value` | dropped: a field states its label and a type alias its format; a check reads `frame()` or `rows()`; a `Cleaner` of one's own reads what `_value` did |
@@ -140,9 +140,9 @@ of these; a body read before to the right rows reads to the same rows:
   quoted cell is the cell's (`"x,\ny"` lost its comma under `"sometimes"`), and under `"always"` a quoted cell
   spanning lines raises `RaggedRowError`, as its docstring said. On a 4.4 MB body it reads in 8 ms, as a file of no
   closing separator does, where it took 111 ms (`"always"`) and 29 ms (`"sometimes"`).
-- **`Text(splitlines=True)`** reads UTF-8 alone, as `Text()` does (a legacy encoding is `Transcoded`'s), a byte order
-  mark off, and ends a line at `\n`, `\r\n` and a lone `\r` alone: a form feed, U+2028 or a cp1252 ellipsis is its
-  line's character, where `str.splitlines` broke the line there and a cp1252 body read as latin-1.
+- **`Text(universal_newlines=True)`** reads UTF-8 alone, as `Text()` does (a legacy encoding is `Transcoded`'s), a
+  byte order mark off, and ends a line at `\n`, `\r\n` and a lone `\r` alone: a form feed, U+2028 or a cp1252
+  ellipsis is its line's character, where `str.splitlines` broke the line there and a cp1252 body read as latin-1.
 - **`Text` and `Fixed`** read a line holding a NUL, as its character (a fixed-width extract's padding), where they
   raised `EncodingError` with polars' advice.
 - **`Format("...%f")`** reads `%f` as Python writes it, six digits (chrono's `%6f`), where polars' chrono read nine,
@@ -227,9 +227,11 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   lines is `check_lines(read)`, where it was `check(read)`: a report of one's own overrides `check_lines`.
 - **`Observations(number=...)` takes a compiled pattern**, `re.compile(r"-?[0-9]+(?:\.[0-9]+)?")` by default, as
   every other regex setting does, where it took a `str`. It is fullmatched as before.
-- **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`
-  takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where a `str` raised
-  `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by a pattern.
+- **`Zip(member)` and `stream_zip(chunks, member)` take a `str`**, the member's whole name exactly, as
+  `Sheet(sheet=...)` takes a sheet's, beside a compiled pattern its whole name fullmatches: `Zip("data/x.csv")`, where
+  a `str` raised `LayoutError` and a name needed `re.compile(re.escape(...))`. `Zip(every=True)` names its members by
+  a pattern. `stream_zip` takes its member first, as `Zip(member)` does, where it was keyword-only
+  (`stream_zip(chunks, member=...)` still reads).
 - **`Sectioned` fullmatches its pattern**, as every other stage that matches a line does: a row opens a table where its
   raw text fullmatches the pattern, where one opened where the pattern matched the text's start
   (`re.compile(r'"STUB_1",')` is `re.compile(r'"STUB_1",.*')`). polars' engine finds those rows in one pass, where
@@ -318,6 +320,10 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `Transcoded` source under it, at any depth, which decodes a zip's bytes as text (`Transcoded(encodings,
   source=Zip(...))` decodes the member), and a format that decodes its own bytes refuses a `Transcoded` anywhere in
   its source chain, not only as its source.
+- **`Found(section=..., section_field=...)` take `None` for no sections**, where they took `""`: a section's prefix is
+  text its rows open with, so `section=""`, which every row opens with, raises `LayoutError` when built.
+- **`Text(splitlines=...)` is `Text(universal_newlines=...)`**: it ends a line at a lone `\r` too, as Python's universal
+  newlines do, and at no other character `str.splitlines` breaks at (a form feed, U+2028).
 - **`Sheet(text_numbers=...)` is gone**: a number field whose sheet cells may be text is marked `NumberText()`, as
   `AsWritten()` replaced the reader's `as_written`, where the sheet-wide switch said for every number field what the
   marker says for one: `Sheet(text_numbers=True)` is `NumberText()` on each of its number fields.

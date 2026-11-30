@@ -54,9 +54,10 @@ __all__ = ["Keyed", "Report", "Text"]
 class Text:
     r"""A file of text lines, each line one cell (its raw text too), numbered from 1.
 
-    A line ends at ``\n`` or ``\r\n``, and with *splitlines* at a lone ``\r`` too; any other character is its line's
-    (a form feed, a NUL, U+2028), where ``str.splitlines`` would break at some. The body is UTF-8, a byte-order mark
-    off, or raises ``EncodingError``: a legacy encoding is :class:`Transcoded`'s to read. *final_line_ending* is
+    A line ends at ``\n`` or ``\r\n``, and with *universal_newlines* at a lone ``\r`` too, as Python's universal
+    newlines end one; any other character is its line's (a form feed, a NUL, U+2028), where ``str.splitlines`` would
+    break at some. The body is UTF-8, a byte-order mark off, or raises ``EncodingError``: a legacy encoding is
+    :class:`Transcoded`'s to read. *final_line_ending* is
     :class:`Csv`'s. An empty body, or one of whitespace alone, raises. *blank_rows* is what a blank line inside the
     table is, as :class:`Csv`'s is: ``"refuse"`` raises ``ReadError``, naming its line; ``"drop"`` reads no row;
     ``"keep"`` a row of no values, or under :class:`Report`, a line its patterns read. A blank line is an empty one, as
@@ -64,7 +65,7 @@ class Text:
     is one of whitespace alone, as a printed report's is.
     """
 
-    splitlines: bool = False
+    universal_newlines: bool = False
     final_line_ending: bool | None = None
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
@@ -78,7 +79,7 @@ class Text:
         if self.final_line_ending is not None:
             _check_ending(body, final_line_ending=self.final_line_ending)
         lines = _lines(body).alias("raw")
-        if self.splitlines:
+        if self.universal_newlines:
             lines = lines.str.split("\r").explode()
         return Lines(
             cells=pl.DataFrame({"0": lines}),

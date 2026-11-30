@@ -120,7 +120,7 @@ for no value, and `empty` says whether a table of no rows is an answer.
 | cleaner | `Padded`, `Thousands` |
 
 Each stage's docstring says what it reads and what it refuses. A zip too large to hold is read beside the reader, as
-its download arrives: `stream_zip(chunks, member=...)` yields the member's bytes as they inflate and checks its CRC-32
+its download arrives: `stream_zip(chunks, member)` yields the member's bytes as they inflate and checks its CRC-32
 at its end, for a reader of the member or of its blocks of whole lines.
 
 A format imports its parsers when it reads, so a CSV-only install needs no extra and loads no HTML, PDF, XML or workbook

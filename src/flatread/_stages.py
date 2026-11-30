@@ -344,7 +344,7 @@ def _inflating(archive: zipfile.ZipFile, name: str, path: str) -> Generator[Stre
 
 
 def stream_zip(
-    chunks: AsyncIterable[bytes], *, member: str | re.Pattern[str], alone: bool = False, nested: bool = False
+    chunks: AsyncIterable[bytes], member: str | re.Pattern[str], *, alone: bool = False, nested: bool = False
 ) -> AsyncIterator[bytes]:
     r"""Yield one member of a zip arriving as *chunks* (an async download), its bytes as they inflate, then check it.
 
@@ -2137,7 +2137,8 @@ class Found:
     naming the row. A row of nothing but spaces and ``-`` rules is skipped. *open* reads every header cell as a
     column of its own, as written, for a shape that reads it (an adviser roster's, read long): a blank one names none,
     and what is under it is not the file's. A row whose first cell opens with *section* and holds nothing past it
-    states *section_field* for the rows below, the text after the prefix; *numbered_rows* reads a first column with no
+    states *section_field* for the rows below, the text after the prefix (``None``, the default, for no sections, and
+    the two set together or neither); *numbered_rows* reads a first column with no
     header cell, its cells whole numbers, as the export's own row numbers, no data. A sheet's cells keep their kinds.
     A header and no rows is a table of none, which the reader refuses, as under every finder that reads a header,
     unless it takes one (``Reader(empty=True)``). With *strip*, each header cell is read stripped of its whitespace,
@@ -2147,8 +2148,8 @@ class Found:
     key: str = dataclasses.field(kw_only=False)
     heading: Callable[[str], str] | None = None
     open: bool = False
-    section: str = ""
-    section_field: str = ""
+    section: str | None = None
+    section_field: str | None = None
     numbered_rows: bool = False
     strip: bool = False
     stated: typing.ClassVar[frozenset[str]] = frozenset()
@@ -2157,10 +2158,13 @@ class Found:
     by_name: typing.ClassVar[bool] = True
 
     def __post_init__(self) -> None:
-        if bool(self.section) != bool(self.section_field):
+        if (self.section is None) != (self.section_field is None):
             msg = (
                 "a section's prefix and the field it states go together: set both section and section_field, or neither"
             )
+            raise LayoutError(msg)
+        if self.section == "":  # every row opens with it: a row holding its first cell alone would be a section's
+            msg = "a section's prefix is the text its rows open with, not '': section takes None for no sections"
             raise LayoutError(msg)
 
     def check(self, columns: Sequence[Column], stages: Stages) -> None:
@@ -2169,7 +2173,7 @@ class Found:
         if self.key not in fields:
             msg = f"the key {self.key!r} is no field read from a column"
             raise LayoutError(msg)
-        if self.section_field and self.section_field not in fields:
+        if self.section_field is not None and self.section_field not in fields:
             msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
             raise LayoutError(msg)
         _check_blank_rows(stages.format, "a Found drops a table's empty rows itself")
@@ -2192,7 +2196,7 @@ class Found:
         placed = {name: below.cells.columns[place] for place, name in enumerate(names) if name is not None}
         labels = list(placed) if self.open else [column.label for column in columns]
         laid = _laid_out(rows, {column: label for label, column in placed.items()}, labels)
-        if not self.section:
+        if self.section_field is None:
             return laid
         # The section's text is the stage's, not a cell's: typed as text, whatever a sheet's kinds.
         label = read.columns[self.section_field].label
@@ -2245,7 +2249,7 @@ class Found:
         """Return which rows are the table's (no blank or rule, no section's), and each row's section."""
         # A grid with a header has a column, so a row has cells to join.
         bare = cells.select(pl.concat_str(pl.all().fill_null(""), separator="").str.strip_chars(" -") == "").to_series()
-        if not self.section:
+        if self.section is None:
             return ~bare, pl.repeat(None, cells.height, dtype=pl.String, eager=True)
         lead, rest = pl.col(cells.columns[0]), cells.columns[1:]
         alone = (

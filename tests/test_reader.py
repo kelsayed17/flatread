@@ -2894,6 +2894,11 @@ class TestFound:
     def test_a_section_without_its_field_or_a_word_two_fields_share_is_refused(self) -> None:
         with pytest.raises(LayoutError, match="go together"):
             fr.Found(key="cik", section="Type: ")
+        with pytest.raises(LayoutError, match="go together"):
+            fr.Found(key="cik", section_field="kind")
+        with pytest.raises(LayoutError, match=r"^a section's prefix is the text its rows open with, not '': "):
+            fr.Found(key="cik", section="", section_field="kind")
+        assert (fr.Found(key="cik").section, fr.Found(key="cik").section_field) == (None, None)
 
         class Shared(msgspec.Struct, frozen=True):
             a: Annotated[str, Label("a", alternatives=("b",))]
@@ -3109,7 +3114,7 @@ class TestReport:
             n: int
 
         report = fr.Report(line=re.compile(r"(?P<name>\S+) +(?P<n>\d+)"))
-        for text in (fr.Text(), fr.Text(splitlines=True)):
+        for text in (fr.Text(), fr.Text(universal_newlines=True)):
             reader = fr.Reader(Coded, text, table=report)
             assert reader.rows(b"abc 1\nd\x00f 2\n") == [Coded("abc", 1), Coded("d\x00f", 2)]
             with pytest.raises(EncodingError, match=r"^the body is not UTF-8: 'utf-8' codec can't decode byte 0xe9"):
@@ -3154,7 +3159,7 @@ class TestReport:
             word: str
 
         report = fr.Report(line=re.compile(r"(?P<word>[^ ]+)"))
-        reader = fr.Reader(Word, fr.Text(splitlines=True), table=report)
+        reader = fr.Reader(Word, fr.Text(universal_newlines=True), table=report)
         assert reader.rows(b"\xef\xbb\xbfa\rb\r\nc\nd\r") == [Word("a"), Word("b"), Word("c"), Word("d")]
         # Each is a character of its line, where str.splitlines breaks at it (a cp1252 ellipsis, read as latin-1, too).
         text = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g\u2028h\u2029i"

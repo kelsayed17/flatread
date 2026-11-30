@@ -1664,7 +1664,7 @@ Its twins: [`Zip`](#zip) refuses a body with no matching member; [`Zip(every=Tru
 
 ### `stream_zip`
 
-[`streamed_zip.txt`](streamed_zip.txt), an excerpt of a file FINRA publishes. Read by `fr.stream_zip(chunks, member=re.compile(r"FNQCsh\d{6}\.txt"), alone=True)` ([`stream_zip`](../../src/flatread/_stages.py)), its bytes joined for `Reader(Row, fr.Csv(separator="|", closing="sometimes"), table=fr.Trailer(re.compile(r"(?P<count>\d+)")))`.
+[`streamed_zip.txt`](streamed_zip.txt), an excerpt of a file FINRA publishes. Read by `fr.stream_zip(chunks, re.compile(r"FNQCsh\d{6}\.txt"), alone=True)` ([`stream_zip`](../../src/flatread/_stages.py)), its bytes joined for `Reader(Row, fr.Csv(separator="|", closing="sometimes"), table=fr.Trailer(re.compile(r"(?P<count>\d+)")))`.
 
 One 2 MB member written with a data descriptor, read forward as the download arrives: its bytes yielded as they inflate, then its CRC-32 and size checked against the descriptor. `alone=True` makes a second member raise. `stream_zip` is a function beside the reader, which takes a whole body: a caller joins the bytes for a reader of the member, or cuts them into blocks of whole lines.
 
@@ -1821,4 +1821,4 @@ Only the synthetic bodies in the tests reach these, so they have no excerpt:
 - `Header(strip=True)` (EIA files): no recorded header cell is padded.
 - `AsWritten()` on a text file's field (SEC files): every recorded index, log and roster reads the same without it.
 - `Text(blank_rows="keep")` under `Report` (SEC files): no recorded index has a blank line below its rule.
-- `Text(splitlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
+- `Text(universal_newlines=True)` (SEC files): no recorded index ends a line with a lone CR, which it reads as a line's end.
