@@ -717,6 +717,28 @@ def _page(content: bytes, *forms: bytes, flate: bool = False) -> bytes:
     return document(objects)
 
 
+def _drawn(times: int, by: str) -> bytes:
+    """Return a PDF drawing one deflated 300 kB stream *times*: by as many pages, in a page's contents, or as a form."""
+    stream = zlib.compress(_TEXT + b" " * (300 << 10))
+    form = b" /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >>"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"",
+        _FONT,
+        b"<< /Length %d /Filter /FlateDecode%b >>\nstream\n%b\nendstream" % (len(stream), form, stream),
+        b"<< /Length %d >>\nstream\n%b\nendstream" % (6 * times, b"/X Do " * times),
+    ]
+    contents = {"pages": b"4 0 R", "contents": b"[%b]" % b" ".join([b"4 0 R"] * times), "form": b"5 0 R"}[by]
+    pages = range(6, 6 + (times if by == "pages" else 1))
+    objects.extend(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 3 0 R >> /XObject << /X 4 0 R >> >> /Contents %b >>" % contents
+        for _ in pages
+    )
+    objects[1] = b"<< /Type /Pages /Kids [%b] /Count %d >>" % (b" ".join(b"%d 0 R" % n for n in pages), len(pages))
+    return document(objects)
+
+
 def test_the_lines_are_each_page_s_in_drawn_order_with_their_positions() -> None:
     lines = text_layer(pdf(["one", "two  words"], ["three"]))
     assert [(line.page, line.text) for line in lines] == [(0, "one"), (0, "two  words"), (1, "three")]
@@ -761,6 +783,11 @@ def test_a_space_the_grouper_inserts_between_words_sits_at_the_character_before_
     assert line.chars[2][0] == line.chars[1][0]
 
 
+_DECODED_PAST = re.escape(
+    "the PDF's streams decode to more than 1048576 bytes, a page's or a form's each time it is drawn"
+)
+
+
 class TestAPdfsCaps:
     """Until 2026-11-14 a 4 KB chain of forms took 8 s and 353 MB, and a 102 KB Flate stream inflated to 100 MB."""
 
@@ -783,9 +810,17 @@ class TestAPdfsCaps:
         monkeypatch.setattr(flatread._pdf, "_DECODED_MAX", 1 << 20)
         body = _page(_TEXT + b" " * (2 << 20), flate=True)
         assert len(body) < 4 << 10
-        with pytest.raises(ReadError, match=r"^the PDF's streams decode to more than 1048576 bytes$"):
+        with pytest.raises(ReadError, match=rf"^{_DECODED_PAST}$"):
             text_layer(body)
         assert [line.text for line in text_layer(_page(_TEXT + b" " * 1000, flate=True))] == ["a"]
+
+    @pytest.mark.parametrize("by", ["pages", "contents", "form"], ids=["by pages", "in a page's contents", "a form"])
+    def test_a_stream_counts_each_time_it_is_drawn(self, by: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Until 2026-11-29 a stream counted once, however often drawn: ten pages drawing 1 MB took 13 s, 1.3 s a page
+        monkeypatch.setattr(flatread._pdf, "_DECODED_MAX", 1 << 20)
+        assert "".join(line.text for line in text_layer(_drawn(3, by))) == "aaa"
+        with pytest.raises(ReadError, match=rf"^{_DECODED_PAST}$"):
+            text_layer(_drawn(4, by))
 
     def test_a_stream_with_a_damaged_checksum_inflates_in_linear_time(self) -> None:
         stream = zlib.compress(_TEXT + b" " * (16 << 20), 9)

@@ -46,7 +46,8 @@ _UNREADABLE: Final = (
     struct.error,
 )
 
-#: The most bytes a body's streams may decode to, all told: a House filing's decode to 200 kB (measured).
+#: The most bytes a body's streams may decode to, all told, a content stream's counted again each time a page or a form
+#: draws it after the first: a House filing's decode to 200 kB (measured).
 _DECODED_MAX: Final = 1 << 27
 #: The most forms (XObjects) deep one may draw another.
 _NESTED_MAX: Final = 16
@@ -73,7 +74,7 @@ def _decoded(data: bytes, budget: _Budget) -> bytes:
     """Return *data*, bytes a stream decoded to, counted against the read's cap, which raises ``ReadError`` past it."""
     budget.decoded += len(data)
     if budget.decoded > _DECODED_MAX:
-        msg = f"the PDF's streams decode to more than {_DECODED_MAX} bytes"
+        msg = f"the PDF's streams decode to more than {_DECODED_MAX} bytes, a page's or a form's each time it is drawn"
         raise ReadError(msg)
     return data
 
@@ -226,7 +227,11 @@ class _Aggregator(PDFPageAggregator):
 
 
 class _Interpreter(PDFPageInterpreter):
-    """pdfminer's page interpreter, each form or image (XObject) it draws counted, and how deep forms nest."""
+    """pdfminer's page interpreter, what it draws counted against the read's caps.
+
+    Each form or image (XObject) it draws counts, as do how deep forms nest and a content stream's bytes each time it is
+    drawn.
+    """
 
     def __init__(self, resources: PDFResourceManager, device: _Aggregator, budget: _Budget) -> None:
         super().__init__(resources, device)
@@ -236,6 +241,17 @@ class _Interpreter(PDFPageInterpreter):
     @typing.override
     def dup(self) -> _Interpreter:
         return _Interpreter(self.rsrcmgr, self._device, self._budget)
+
+    @typing.override
+    def execute(self, streams: Sequence[object]) -> None:
+        # pdfminer decodes a stream once and keeps its bytes, which each page or form drawing it parses again, so each
+        # draw after the first counts them again, as a stream of its own would: ten pages drawing 1 MB took 13 s.
+        for stream in map(pdftypes.stream_value, streams):
+            if stream.data is None:
+                stream.get_data()  # its first draw: decoding it counts its bytes
+            else:
+                _decoded(stream.data, self._budget)
+        super().execute(streams)
 
     @typing.override
     def do_Do(self, xobjid_arg: PDFStackT) -> None:

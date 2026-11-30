@@ -162,6 +162,10 @@ of these; a body read before to the right rows reads to the same rows:
   rows): a sheet's keeps its text and no kind (`Cells.kinds`), as a format of one's own may mark one.
 - **A PDF body of whitespace alone** raises `EmptyBodyError`, as every format's empty body does, where pdfminer's
   refusal of it was a plain `ReadError` (`the body is not a readable PDF: No /Root object!`).
+- **A PDF's content stream counts against the 128 MiB its streams may decode to each time a page or a form draws
+  it**, where pdfminer decodes a stream once and keeps its bytes, which each page drawing it parses again: a 3 KB body
+  whose ten pages drew one deflated 1 MB stream took 13 s, 1.3 s a page more however many pages, within the cap. The
+  refusal says so: `the PDF's streams decode to more than 134217728 bytes, a page's or a form's each time it is drawn`.
 - **`Transcoded` reads UTF-16 only from a body opening with its byte-order mark, however it is spelled**
   (`"UTF-16"`, `"utf_16"`, `"U16"`: by its codec's name), where `"utf-16"` alone held to it and another spelling read
   a cp1252 body of an even count of bytes as UTF-16, its text mojibake.
