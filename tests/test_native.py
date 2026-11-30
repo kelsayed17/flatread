@@ -46,6 +46,7 @@ import polars as pl
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
+from lxml import etree
 
 import flatread as fr
 from flatread import _columns, _native
@@ -966,10 +967,19 @@ _XML = {
 }
 
 
-@pytest.mark.parametrize("body", _XML.values(), ids=_XML.keys())
-def test_read_sdmx_reads_and_refuses_xml_as_libxml2_does(body: bytes) -> None:
+#: The faults a libxml2 before 2.14 reads otherwise, as lxml's Windows wheels bundle one: it nests 255 elements, and
+#: calls text after the root a cut message. The native kernel holds 2.14's reading, so there it is held to that alone.
+_READ_OTHERWISE_BEFORE_2_14: typing.Final = frozenset({"255 deep", "text after it"})
+
+
+@pytest.mark.parametrize("name", _XML.keys())
+def test_read_sdmx_reads_and_refuses_xml_as_libxml2_does(name: str) -> None:
     for by_series in (False, True):
-        native, lxml = (_sdmx_outcome(reader, body) for reader in _SDMX_READERS[by_series, False])
+        native, lxml = (_sdmx_outcome(reader, _XML[name]) for reader in _SDMX_READERS[by_series, False])
+        if name in _READ_OTHERWISE_BEFORE_2_14 and etree.LIBXML_VERSION < (2, 14):
+            assert native[0] is ReadError, native
+            assert _MALFORMED in str(native[1]), native
+            continue
         _sdmx_alike(native, lxml, cut=False)
 
 
