@@ -107,17 +107,23 @@ def _declared_or_utf8(body: bytes) -> str | None:
     return None if declared is not None else "utf-8"
 
 
-def cell_text(el: Element) -> str:
-    """Descendant text with each run stripped, concatenated without a separator: bs4's ``get_text(strip=True)``.
+#: A run of the whitespace a page collapses as it renders its text: HTML's, ASCII's alone (a no-break space is none).
+_COLLAPSED: Final = re.compile(r"[ \t\n\f\r]+")
 
-    ``ignore_tags=()`` keeps ``<script>``/``<style>`` text, which Scrapling's default drops. An element's own tail (the
-    text after its closing tag) is never included, so inter-cell whitespace cannot leak into a value.
+
+def cell_text(el: Element) -> str:
+    """Return *el*'s text as the page renders it: its runs as written, a ``<br>`` a space, each run of whitespace one.
+
+    ``Salt <b>Lake</b> City`` is ``Salt Lake City`` and ``New<br>York`` is ``New York``; the ends are stripped (of a
+    no-break space too, so a cell of ``&nbsp;`` alone is empty), and one inside the text stays U+00A0. Script and style
+    text is the cell's, a comment's is not, and the element's own tail (the text after its closing tag) is never read.
     """
-    return str(el.get_all_text(separator="", strip=True, ignore_tags=()))
+    runs = (" " if part.tag == "br" else str(part) for part in el.xpath(".//text() | .//br"))
+    return _COLLAPSED.sub(" ", "".join(runs)).strip()
 
 
 def _runs(el: Element) -> list[str]:
-    """*el*'s text runs as :func:`cell_text` reads them: each descendant text node stripped, the blank ones left out."""
+    """*el*'s text runs, each descendant text node stripped, the blank ones left out: a cell of one value holds one."""
     return [run for node in el.xpath(".//text()") if (run := str(node).strip())]
 
 

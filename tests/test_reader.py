@@ -3326,7 +3326,7 @@ class TestHtml:
         [
             (
                 html.page(html.ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N")),
-                [_ACME, html.Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False)],
+                [_ACME, html.Holding(2, dt.date(2025, 4, 25), "A Muni Bond", None, held=False)],
             ),
             (html.page(html.ROW).replace(b"<tbody>", b"<tbody><tr></tr>"), [_ACME]),
             (
@@ -3435,7 +3435,7 @@ class TestHtml:
         page = html.linked
         empty = "the ['File'] columns have an empty cell, a short row or no column, and every cell holds a value: row 1"
         for cell, expected in [
-            ('<a href="/a.zip">A <b>file</b></a>', [html.File("Afile", "/a.zip", 7)]),
+            ('<a href="/a.zip">A <b>file</b></a>', [html.File("A file", "/a.zip", 7)]),
             ("A", (ReadError, empty)),
             (
                 '<a href="/a">A</a><a href="/b">B</a>',
@@ -3673,7 +3673,7 @@ class TestHtmlRecords:
             link: Annotated[str, Label(""), Link()]
 
         reader = fr.Reader(Anchor, fr.HtmlRecords(record="a"))
-        assert reader.rows(b'<a href="/x">X <b>y</b></a>') == [Anchor("Xy", "/x")]
+        assert reader.rows(b'<a href="/x">X <b>y</b></a>') == [Anchor("X y", "/x")]
 
     def test_a_reader_that_takes_no_rows_reads_no_record_as_none(self) -> None:
         stage = fr.HtmlRecords(

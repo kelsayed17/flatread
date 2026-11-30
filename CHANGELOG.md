@@ -50,7 +50,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `pages.parse_html`, `pages.table_frame` | gone: `Html` and `HtmlRecords` parse the page, hand `tables()` and `records()` its `Element`, and read each cell by its field |
 | `pages.Grid` | `HtmlRows` (in `flatread.extend`), what an `Html` subclass's `rows()` returns, as `HtmlFile._grid` returned a `Grid`: its `stated` by field, where `Grid`'s was by label |
 | `pages.cells`, `pages.rows` | gone: an `Element` is scrapling's `Selector`, so `row.css("td, th")` finds a row's cells and `table.css("tr")` a table's rows, as they did; `table_cells` reads the rows below a header, refusing a table that holds another, as `rows` refused it |
-| `pages.text` | gone: `cell_text` reads a cell's text, each run stripped; an element's text with its runs as written is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
+| `pages.text` | gone: `cell_text` reads a cell's text as its page renders it, its runs as written, each run of whitespace one space, where `text` kept the whitespace as written: an element's text so is its `get_all_text(separator="", strip=False, ignore_tags=(), valid_values=False)`, stripped, as `text` read it |
 | `XmlFile`, `NestedXml` | `Xml(root=, record=)`, `XmlRecords(root=, record=)` |
 | `markup.parse_xml` | gone: `Xml` and `XmlRecords` parse the document as it did (entities left unexpanded, no network, a cut body refused), and an `XmlRecords`' namespaces callable is handed its root (`Root`, in `flatread.extend`); a document that is no table is lxml's to parse, by the parser it built (`etree.XMLParser(resolve_entities=False, no_network=True, recover=False)`) |
 | `PdfFile`, `LaidOutPdf` | `Pdf(records)`, `Pdf(records, layout=Layout(...))` |
@@ -149,6 +149,12 @@ of these; a body read before to the right rows reads to the same rows:
   so a pattern of the key's group refuses it (`the header's columns ['a'] are not keys`), as 7.x's `GroupedSheet`
   refused it, where the record's heading was read as the key's group. A `Long` of one key reads its whole header as
   stacked, as before.
+- **An HTML cell's text is the text its page renders**: its runs as written, a `<br>` a space, each run of
+  whitespace one space and the ends stripped, so `Salt <b>Lake</b> City` reads `Salt Lake City` and `New<br>York`
+  `New York`, where the runs were joined stripped of their spaces (`SaltLakeCity`), as bs4's `get_text(strip=True)`
+  and 7.x's `pages.cell_text` joined them. A header's cells, a record's heading and `extend.cell_text` read so too. A
+  no-break space inside the text stays U+00A0, and a cell of a number, a date or a boolean that markup splits is
+  still refused.
 - **A message counts one in the singular**: `row 2 has 1 field`, `not 1 member`, `the body has 1 row`.
 - **An error names the right place.** A value a trailer's or a title's group states, of a type its field refuses, names
   the trailer's or the title's row, where it named row 1. One no row states, a part's name's, is named by what states

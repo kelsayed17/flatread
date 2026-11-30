@@ -1,9 +1,9 @@
 """The page reads, Pdf, Html and HtmlRecords, against bodies built to misread or exhaust them.
 
 The parses beneath them are tested directly: ``flatread._html`` (a page parsed leniently, its encoding read strictly,
-its cells' text as bs4 read it, its table's rows), ``flatread._xml``'s strict parse, and ``flatread._pdf``'s text layer
-and the caps a read spends. What a reader refuses, or reads, is tested through ``fr.Html``, ``fr.HtmlRecords`` and
-``fr.Pdf`` and its ``fr.Layout``.
+its cells' text as the page renders it, its table's rows), ``flatread._xml``'s strict parse, and ``flatread._pdf``'s
+text layer and the caps a read spends. What a reader refuses, or reads, is tested through ``fr.Html``,
+``fr.HtmlRecords`` and ``fr.Pdf`` and its ``fr.Layout``.
 """
 
 import codecs
@@ -42,7 +42,7 @@ _LIBXML_BEFORE_2_14 = pytest.mark.xfail(
 )
 
 
-# -- The HTML parse: a page parsed leniently, its cells' text read as bs4 read it --------------------------------------
+# -- The HTML parse: a page parsed leniently, its cells' text read as the page renders it ------------------------------
 
 
 class TestParseHtml:
@@ -108,10 +108,11 @@ class TestParseHtml:
 
 
 class TestCellText:
-    """``cell_text`` is bit-exact with bs4's ``get_text(strip=True)``.
+    """``cell_text`` reads a cell's text as the page renders it.
 
-    Every expected value here was captured from BeautifulSoup before the
-    port, so a regression shows up as a diff against real bs4 output.
+    Its runs as written, a ``<br>`` a space, each run of whitespace one space and the ends stripped: a cell of text
+    that markup splits (``Salt <b>Lake</b> City``) reads as one, where bs4's ``get_text(strip=True)`` joined its runs
+    stripped (``SaltLakeCity``).
     """
 
     @pytest.mark.parametrize(
@@ -119,29 +120,32 @@ class TestCellText:
         [
             ("<td>AAPL</td>", "AAPL"),
             ("<td>  AAPL  </td>", "AAPL"),
-            # Inline children: runs are concatenated with NO separator.
-            ("<td>A <b>B</b></td>", "AB"),
-            ("<td>A <b>B</b> C</td>", "ABC"),
+            # Inline children: the runs as written, their spaces kept.
+            ("<td>A <b>B</b></td>", "A B"),
+            ("<td>A <b>B</b> C</td>", "A B C"),
+            ("<td>Salt <b>Lake</b> City</td>", "Salt Lake City"),
             ("<td><span>1,234</span><span>.56</span></td>", "1,234.56"),
-            ("<td>line1<br/>line2</td>", "line1line2"),
+            ("<td>line1<br/>line2</td>", "line1 line2"),
+            ("<td>New<br>York</td>", "New York"),
             ("<td>x<!-- comment -->y</td>", "xy"),
             ("<td></td>", ""),
             ("<td>   </td>", ""),
-            ("<td>\n  Hon. Mark\n  Alford\n</td>", "Hon. Mark\n  Alford"),
+            ("<td>\n  Hon. Mark\n  Alford\n</td>", "Hon. Mark Alford"),
             ("<td><a href='#'> Doe , Jane </a></td>", "Doe , Jane"),
             ("<td>a<div>b</div>c</td>", "abc"),
-            # Adversarial extras: script text is cell text, &nbsp; stays U+00A0,
-            # a blank run between elements is dropped.
+            # Adversarial extras: script text is cell text, &nbsp; stays U+00A0 inside the text and is stripped at
+            # its ends, and a blank run between elements is one space.
             ("<td>x<script>var q=1</script>y</td>", "xvar q=1y"),
             ("<td>A&nbsp;B</td>", "A\xa0B"),
-            ("<td><b>A</b> <b>B</b></td>", "AB"),
-            # Comments and CDATA are dropped but split no run: Scrapling's default parse removes them first, which
-            # merges the text around them into one run ("12 34"); ``keep_comments=True`` keeps bs4's "1234".
-            ("<td>12<!-- c --> 34</td>", "1234"),
-            pytest.param("<td>12<![CDATA[ ]]> 34</td>", "1234", marks=_LIBXML_BEFORE_2_14),
+            ("<td>&nbsp;</td>", ""),
+            ("<td><b>A</b> <b>B</b></td>", "A B"),
+            # A comment's text is no cell's, and the runs around it read as written. libxml2 2.14 drops a CDATA
+            # section, where 2.11 (lxml's Windows wheels) keeps its text.
+            ("<td>12<!-- c --> 34</td>", "12 34"),
+            pytest.param("<td>12<![CDATA[x]]> 34</td>", "12 34", marks=_LIBXML_BEFORE_2_14),
         ],
     )
-    def test_matches_bs4_get_text_strip(self, markup: str, expected: str) -> None:
+    def test_reads_the_text_a_page_renders(self, markup: str, expected: str) -> None:
         el = parse_html(markup)
         assert el is not None
         assert cell_text(el) == expected
@@ -149,13 +153,13 @@ class TestCellText:
     def test_is_not_scraplings_default_get_all_text(self) -> None:
         r"""Guard the trap: Scrapling's default ``get_all_text`` skips ``<script>``/``<style>`` and joins with ``\\n``.
 
-        Using it would turn ``x<script>var q=1</script>y`` into ``"x\\ny"`` where bs4 (and therefore every stored
-        scrape) yields ``"xvar q=1y"``.
+        Using it would turn ``x<script>var q=1</script>y`` into ``"x\\ny"`` where the cell's text, its script's
+        included, is ``"xvar q=1y"``.
         """
         el = parse_html("<td>x<script>var q=1</script>y</td>")
         assert el is not None
         assert str(el.get_all_text(strip=True)) == "x\ny"  # the WRONG answer
-        assert cell_text(el) == "xvar q=1y"  # the bs4-equivalent one
+        assert cell_text(el) == "xvar q=1y"  # the cell's text
 
 
 class TestCells:
@@ -177,8 +181,8 @@ class TestCells:
 class TestCellTextTailHandling:
     """A cell's own tail text must never leak into its value.
 
-    ``<td>a</td>  TAILTEXT  <td>…`` — the text after a cell's closing tag belongs to its parent row, not to the cell.
-    bs4's ``get_text(strip=True)`` gave exactly ``["a", "bc"]`` for this markup.
+    ``<td>a</td>  TAILTEXT  <td>…`` — the text after a cell's closing tag belongs to its parent row, not to the
+    cell, so this markup reads exactly ``["a", "bc"]``.
     """
 
     _MARKUP = "<tr><td>a</td>  TAILTEXT  <td>b<i>c</i></td> MORE </tr>"
@@ -431,7 +435,7 @@ class TestATypedCellIsOneTextRun:
 
     def test_one_run_in_markup_and_a_text_cell_of_many_read(self) -> None:
         body = _table("<tr><td>A <b>Muni</b></td><td> <b>4.5</b> </td></tr>")
-        assert _QUOTES.rows(body) == [_Quote("AMuni", 4.5)]
+        assert _QUOTES.rows(body) == [_Quote("A Muni", 4.5)]
 
     def test_a_records_number_of_two_runs_raises(self) -> None:
         class Count(msgspec.Struct, frozen=True, gc=False):
@@ -581,7 +585,7 @@ class TestAnHtmlTable:
         body = _holdings(html.ROW, (" 2 ", "\n 04/25/2025 ", "A <b>Muni</b>\n<div>Bond</div>", "  ", "N"))
         assert _HOLDINGS.rows(body) == [
             _Holding(1, dt.date(2025, 4, 24), "Acme", 4.5, held=True),
-            _Holding(2, dt.date(2025, 4, 25), "AMuniBond", None, held=False),
+            _Holding(2, dt.date(2025, 4, 25), "A Muni Bond", None, held=False),
         ]
         assert _HOLDINGS.frame(body).schema == pl.Schema(
             {"number": pl.Int64, "day": pl.Date, "name": pl.String, "rate": pl.Float64, "held": pl.Boolean}
@@ -628,7 +632,7 @@ def test_a_cell_reads_its_text_and_its_link() -> None:
         b'<tr><td><a href="/a.zip">A <b>file</b></a></td><td>7</td></tr></table>'
     )
     files = fr.Reader(_File, fr.Html())
-    assert files.rows(body) == [_File("Afile", "/a.zip", 7)]
+    assert files.rows(body) == [_File("A file", "/a.zip", 7)]
     assert files.frame(body).columns == ["title", "path", "size"]
 
 
