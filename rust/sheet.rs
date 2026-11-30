@@ -20,7 +20,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicrosecondBuilder, UInt8Builder};
-use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use calamine::{Data, DataRef, Reader, Xls, Xlsx};
 
@@ -189,8 +189,8 @@ impl<'a> Cells<'a> {
             );
             return Err(Failure::Refused(message, Some(row + 1)));
         }
-        // A few cells far apart span a grid a read spends up to 35 KB a column on, and 70 bytes a row of a column: 400
-        // MiB for a workbook of 2 KB. A cell past Excel's sheet is refused first, as no workbook's.
+        // A few cells far apart span a grid a read spends some 11 KB a column on beside its cells: some 170 MiB for a
+        // workbook of 2 KB spanning 16,384 columns. A cell past Excel's sheet is refused first, as no workbook's.
         let wide = crate::csv::bound(bytes);
         if (rows + crate::csv::SHEET_COLUMN).saturating_mul(columns) > wide {
             let column = crate::csv::SHEET_COLUMN;
@@ -379,11 +379,15 @@ fn integer(number: i64) -> f64 {
     number as f64
 }
 
-/// The grid of a sheet read: its text, kinds (each cell's a byte, [`TEXT`] to [`MOMENT`]), floats and moments, each a
-/// batch of the columns `0`, `1`, ..., and the place of its first column on the sheet (`A` is 0).
+/// The grid of a sheet read: its cells, column after column from its first, each column's rows from row 1 to its last
+/// (`cells`: each cell's `text`, `kind`, a byte, [`TEXT`] to [`MOMENT`], `float` and `moment`, one batch `columns`
+/// times the rows long, so a column costs no arrays of its own), each row's text (`raw`: its cells holding a kind,
+/// joined by tabs to the last), and the place of its first column on the sheet (`A` is 0).
 pub struct Grid {
-    pub frames: [RecordBatch; 4],
+    pub cells: RecordBatch,
+    pub raw: RecordBatch,
     pub first: u32,
+    pub columns: usize,
 }
 
 /// Read the sheet *name* of *book* into its grid, within *bounds*, and add the cells it spans to *spanned*, the cells
@@ -448,12 +452,17 @@ pub fn read(
 }
 
 impl Cells<'_> {
-    /// The grid of the cells kept: each column from the first holding a cell, each of the rows to the last.
+    /// The grid of the cells kept: each column from the first holding a cell, each of the rows to the last, one after
+    /// another in the same four arrays. A column's own builders cost it up to 18 KB beside its cells: a string view
+    /// builder takes a block of 16 KiB for its first text past 12 bytes.
     fn grid(mut self) -> Grid {
         let rows = self.rows;
         let (first, count) = if self.held == 0 { (0, 0) } else { (self.first, self.last - self.first + 1) };
-        let mut builders: Vec<(StringViewBuilder, UInt8Builder, Float64Builder, TimestampMicrosecondBuilder)> =
-            Vec::with_capacity(count);
+        let cells = rows * count;
+        let mut texts = StringViewBuilder::with_capacity(cells);
+        let mut kinds = UInt8Builder::with_capacity(cells);
+        let mut floats = Float64Builder::with_capacity(cells);
+        let mut moments = TimestampMicrosecondBuilder::with_capacity(cells);
         let (mut digits, mut text) = (ryu::Buffer::new(), String::new());
         for at in first..first + count {
             let mut column = std::mem::take(self.columns.get_mut(at).unwrap_or(&mut Column::default()));
@@ -469,10 +478,6 @@ impl Cells<'_> {
                 }
                 column.cells = kept;
             }
-            let mut texts = StringViewBuilder::with_capacity(rows);
-            let mut kinds = UInt8Builder::with_capacity(rows);
-            let mut floats = Float64Builder::with_capacity(rows);
-            let mut moments = TimestampMicrosecondBuilder::with_capacity(rows);
             let mut filled = 0;
             for (row, value) in column.cells {
                 for _ in filled..row as usize {
@@ -518,32 +523,36 @@ impl Cells<'_> {
             kinds.append_nulls(rows - filled);
             floats.append_nulls(rows - filled);
             moments.append_nulls(rows - filled);
-            builders.push((texts, kinds, floats, moments));
         }
-        let frame = |dtype: DataType, arrays: Vec<ArrayRef>| {
-            let fields: Vec<_> = (0..count).map(|at| Field::new(at.to_string(), dtype.clone(), true)).collect();
-            let options = RecordBatchOptions::new().with_row_count(Some(rows));
-            RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), arrays, &options)
-                .expect("each column is of the frame's type and its rows")
-        };
-        let mut texts = Vec::with_capacity(count);
-        let mut kinds = Vec::with_capacity(count);
-        let mut floats = Vec::with_capacity(count);
-        let mut moments = Vec::with_capacity(count);
-        for (mut text, mut kind, mut float, mut moment) in builders {
-            texts.push(Arc::new(text.finish()) as ArrayRef);
-            kinds.push(Arc::new(kind.finish()) as ArrayRef);
-            floats.push(Arc::new(float.finish()) as ArrayRef);
-            moments.push(Arc::new(moment.finish()) as ArrayRef);
+        let (texts, kinds) = (texts.finish(), kinds.finish());
+        // A row's text, as its rules read it: a cell of no kind (spaces alone, or none) is empty.
+        let mut raw = StringViewBuilder::with_capacity(rows);
+        for row in 0..rows {
+            text.clear();
+            for cell in (row..cells).step_by(rows) {
+                if kinds.is_valid(cell) {
+                    text.push_str(texts.value(cell));
+                }
+                text.push('\t');
+            }
+            raw.append_value(text.trim_end_matches('\t'));
         }
+        let moment = DataType::Timestamp(TimeUnit::Microsecond, None);
+        let fields =
+            [("text", DataType::Utf8View), ("kind", DataType::UInt8), ("float", DataType::Float64), ("moment", moment)];
+        let fields: Vec<_> = fields.into_iter().map(|(name, dtype)| Field::new(name, dtype, true)).collect();
+        let arrays: Vec<ArrayRef> =
+            vec![Arc::new(texts), Arc::new(kinds), Arc::new(floats.finish()), Arc::new(moments.finish())];
+        let raw: ArrayRef = Arc::new(raw.finish());
         Grid {
-            frames: [
-                frame(DataType::Utf8View, texts),
-                frame(DataType::UInt8, kinds),
-                frame(DataType::Float64, floats),
-                frame(DataType::Timestamp(TimeUnit::Microsecond, None), moments),
-            ],
+            cells: RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).expect("each array of its field's type"),
+            raw: RecordBatch::try_new(
+                Arc::new(Schema::new(vec![Field::new("raw", DataType::Utf8View, false)])),
+                vec![raw],
+            )
+            .expect("an array of its field's type"),
             first: first as u32,
+            columns: count,
         }
     }
 }

@@ -59,6 +59,7 @@ from lxml import etree
 
 import flatread as fr
 from flatread import _columns, _excel, _native
+from flatread._stages import _raw
 from flatread.errors import ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import AsWritten, Format
 from tests.support import sdmx, xls_bound
@@ -743,8 +744,13 @@ def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
 
 
 def _read(body: bytes, nulls: list[str] | None = None) -> tuple[list[pl.DataFrame], int]:
-    *frames, first = _native.Workbook(body, 1 << 23, 1 << 30).read("S", nulls or [], 1 << 23, 16_384)
-    return [pl.DataFrame(frame) for frame in frames], first
+    """Return the sheet ``S`` of *body* as the native core reads it: its text, kinds, floats and moments, each a frame
+    of its columns (the core's one column of them, one after another, cut), and its first column's place.
+    """
+    cells, raw, first, width = _native.Workbook(body, 1 << 23, 1 << 30).read("S", nulls or [], 1 << 23, 16_384)
+    grid, rows = pl.DataFrame(cells), pl.DataFrame(raw).height
+    frames = [pl.DataFrame([column.slice(at * rows, rows).alias(str(at)) for at in range(width)]) for column in grid]
+    return frames, first
 
 
 def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
@@ -799,6 +805,18 @@ def test_a_workbooks_refusals_name_the_cell_and_carry_its_row() -> None:
     with pytest.raises(_native.SheetError) as caught:
         _read(day_60)
     assert caught.value.args == ("the cell A2 is Excel's day 60, 1900-02-29, which no calendar has", 2)
+
+
+def test_a_sheets_rows_raw_text_is_its_cells_holding_a_kind_joined_by_tabs() -> None:
+    """Each row's raw text, the native core's, is what ``_raw`` joins of the frames: a cell of spaces alone or an error
+    cell a word for none names is empty in it, and its tabs end at its last cell holding a kind, a cell's own too.
+    """
+    rows = [[None, "Name", "N", None], [None, "  ", 7, "x\t"], [None] * 4, [None, "a", None, None], [None, None, 2.5]]
+    erred = swapped(workbook({"S": rows}), FIRST_SHEET, b"<v>2.5</v>", b"<v>#N/A</v>")
+    erred = swapped(erred, FIRST_SHEET, b'<c r="C5">', b'<c r="C5" t="e">')
+    text, kinds, _, _, raw, first = _excel._sheet(_excel._workbook(erred), "S", ["#N/A"])
+    assert (first, raw.name, raw.to_list()) == (1, "raw", ["Name\tN", "\t7\tx", "", "a", ""])
+    assert raw.equals(_raw(text, kinds))
 
 
 class _SdmxObservation(msgspec.Struct, frozen=True, gc=False):

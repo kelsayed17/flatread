@@ -403,6 +403,14 @@ the body. A sheet reads as it did, but for these:
   6,000 filled columns over 3 rows 203 MiB; each is now refused as its cells are read, holding under 1 MiB. The 33
   sheets of the 17 publishers' workbooks measured take at most 7% of the bound. A sheet of 2,000 numeric columns reads
   from some 60 rows, and one of 16,384 columns over 100 rows (15 MB) takes 64% of the bound.
+- **A sheet's grid costs a column what its cells hold.** The native reader built each column's text, kinds, numbers
+  and moments in builders of its own, a string view builder taking a block of 16 KiB for a column's first text past
+  12 bytes, and polars took in each as an Arrow column of its own: a column of text cost some 18 KB, and 33 KB with
+  the four frames and the rows' text, before a finder read a cell. The sheet's cells are now read into one Arrow
+  column each, which the frames' columns are slices of, beside the rows' text, built in the native core: a filled
+  column's grid costs some 4 KB, and a read under `Header` some 11 KB where it took 36 (a 3-row sheet of 3,000 text
+  columns read in 68 ms where it took 179). A header's columns are named in place, and a table's empty rows sought
+  only where no column holds a value in every row.
 - **An `.xlsx` counting past 2^23 shared strings is refused** before calamine opens it. calamine reserves room for as
   many strings as its shared strings part's `uniqueCount` says, 24 bytes each, unchecked, before it reads one: a 2 KB
   workbook counting 4 billion had it reserve 96 GB. The part is the one calamine reads, found as calamine finds it, by

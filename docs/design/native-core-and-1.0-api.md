@@ -92,7 +92,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   is polars' to read.
 - `Workbook(body)`, an `.xlsx` or an `.xls` (BIFF5, BIFF8) open in calamine, and its `read(name, nulls, cells,
   columns)`: one parse of a sheet into its grid's text, kinds (a byte a cell, read as an Enum of the `Kind` values),
-  floats and moments, each an Arrow batch of its columns, from row 1 and the first column holding a cell. An `.xlsx`
+  floats and moments, from row 1 and the first column holding a cell, one Arrow batch of its columns one after another
+  (each frame's columns are slices of it: an Arrow column of its own cost a column a kilobyte and more), and each
+  row's raw text, its cells holding a kind joined by tabs to the last. An `.xlsx`
   sheet is streamed cell by cell (`worksheet_cells_reader`), so a span it declares allocates nothing and one its cells
   make past *cells* cells or *columns* columns (Python's caps, 2^23 and 16,384) is refused as it is found; an `.xls`
   is bounded before calamine builds it, by the records calamine reads: each sheet's cells from its BOUNDSHEET's place,

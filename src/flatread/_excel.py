@@ -128,30 +128,38 @@ def _workbook(body: bytes) -> _native.Workbook:
 
 def _sheet(
     workbook: _native.Workbook, name: str, null_values: Collection[str]
-) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame, int]:
-    """Return the sheet *name* of *workbook*, read: its text, kinds, floats and moments, and its first column's place.
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.Series, int]:
+    """Return the sheet *name* of *workbook*, read: its four frames, its rows' raw text, and its first column's place.
 
-    Each is a frame of the columns ``0``, ``1``, ..., the sheet's from its first column holding a cell (its place, ``A``
-    0) to its last, and of its rows from row 1 to the last holding one; the kinds an Enum, a byte a cell, which the
-    native core writes as each kind's place among them. An error cell a word of *null_values* names
-    holds nothing; any other, a date cell on Excel's day 60 or of no date, a span past :data:`_SPAN_MAX` cells or
-    :data:`_COLUMNS_MAX` columns, or whose rows, each column counted as what a read spends on it, pass the cells a CSV
-    body of the workbook's bytes splits into (``_native.SHEET_COLUMN_CELLS``, ``CELLS_A_BYTE``, ``FEWEST_CELLS``), a
-    cell past Excel's last row or column (``XFD1048576``), and the sheets read of *workbook* spanning past
-    :data:`_SPAN_MAX` cells in all (a workbook read sheet by sheet) raise ReadError, as does a sheet calamine will not
-    load.
+    The frames are its text, kinds, floats and moments, each of the columns ``0``, ``1``, ..., the sheet's from its
+    first column holding a cell (its place, ``A`` 0) to its last, and of its rows from row 1 to the last holding one;
+    the kinds an Enum, a byte a cell, which the native core writes as each kind's place among them. A row's raw text is
+    its cells holding a kind, joined by tabs to the last. The native core writes the grid's cells as one column of the
+    sheet's columns one after another, which each frame's columns are slices of: an Arrow column of its own costs a
+    column a kilobyte or more.
+
+    An error cell a word of *null_values* names holds nothing; any other, a date cell on Excel's day 60 or of no date,
+    a span past :data:`_SPAN_MAX` cells or :data:`_COLUMNS_MAX` columns, or whose rows, each column counted as what a
+    read spends on it, pass the cells a CSV body of the workbook's bytes splits into (``_native.SHEET_COLUMN_CELLS``,
+    ``CELLS_A_BYTE``, ``FEWEST_CELLS``), a cell past Excel's last row or column (``XFD1048576``), and the sheets read
+    of *workbook* spanning past :data:`_SPAN_MAX` cells in all (a workbook read sheet by sheet) raise ReadError, as
+    does a sheet calamine will not load.
     """
     try:
-        text, kinds, floats, moments, first = workbook.read(name, sorted(null_values), _SPAN_MAX, _COLUMNS_MAX)
+        cells, raw, first, width = workbook.read(name, sorted(null_values), _SPAN_MAX, _COLUMNS_MAX)
     except _native.SheetError as e:
         message, row = e.args
         raise ReadError(message, row=row) from e
     except ValueError as e:
         msg = f"the workbook's {name!r} sheet will not load: {e}"
         raise ReadError(msg) from e
-    places = pl.DataFrame(kinds)
-    kinds = places.select(pl.lit(_KINDS).gather(pl.col(c)).alias(c) for c in places.columns)
-    return pl.DataFrame(text), kinds, pl.DataFrame(floats), pl.DataFrame(moments), first
+    grid, raw = pl.DataFrame(cells), pl.DataFrame(raw).to_series()
+    rows = raw.len()
+    text, kinds, floats, moments = (
+        pl.DataFrame([column.slice(at * rows, rows).alias(str(at)) for at in range(width)])
+        for column in (grid["text"], _KINDS.gather(grid["kind"]), grid["float"], grid["moment"])
+    )
+    return text, kinds, floats, moments, raw, first
 
 
 #: The BOF record opening a BIFF3 and a BIFF4 worksheet (Excel 3 and 4), which calamine cannot open, and its version.

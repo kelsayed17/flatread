@@ -783,13 +783,13 @@ class Sheet:
         if _biff(body):
             return self._biff_grid(body, read)
         workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
-        text, kinds, floats, moments, first = _sheet(workbook, self._name(workbook.sheet_names), read.null_values)
+        text, kinds, floats, moments, raw, first = _sheet(workbook, self._name(workbook.sheet_names), read.null_values)
         places = list(range(first, first + text.width))
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
         cells = Cells(
             text=text,
-            raw=_raw(text, kinds),
+            raw=raw,
             numbers=_numbered(text.height),
             kinds=kinds,
             floats=floats,
@@ -1344,7 +1344,12 @@ def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) 
     """Return a grid's *table* with its empty rows as *blank_rows* says: refused (naming the first), dropped or kept."""
     if blank_rows == "keep" or not table.cells.width:
         return table
-    empty = _held(table).select(pl.all_horizontal(pl.all().is_null())).to_series()
+    held = _held(table)
+    # A column holding a value in every row leaves none empty, as most tables' first does: that spares a wide table's
+    # reduction across its columns, some 3.7 KB a column.
+    if any(not column.null_count() for column in held.iter_columns()):
+        return table
+    empty = held.select(pl.all_horizontal(pl.all().is_null())).to_series()
     if not (at := empty.arg_true()).len():
         return table
     if blank_rows == "refuse":
@@ -1386,10 +1391,15 @@ def _laid(rows: Lines, width: int, whose: str) -> Lines:
 
 def _named(grid: Cells, kept: Sequence[str], labels: Sequence[str]) -> Table:
     """Return *grid*'s columns *kept* as a table, each frame's columns named *labels*."""
-    names = dict(zip(kept, labels, strict=True))
 
     def named(frame: pl.DataFrame | None) -> pl.DataFrame | None:
-        return None if frame is None else frame.select(kept).rename(names)
+        if frame is None:
+            return None
+        # Renamed in place on a copy sharing its columns: a select and a rename cost a wide grid's column some 1.8 KB
+        # a frame, and ten times the time.
+        frame = frame.clone() if list(kept) == frame.columns else frame.select(kept)
+        frame.columns = list(labels)
+        return frame
 
     return Table(
         typing.cast("pl.DataFrame", named(grid.text)),

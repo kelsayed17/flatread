@@ -70,13 +70,14 @@ impl Workbook {
         Ok(book.0.sheet_names())
     }
 
-    /// Read the sheet *name*: its text, kinds (a byte a cell, its kind's place among text, number, bool and moment),
-    /// floats and moments, each an Arrow stream of the columns `0`, `1`, ..., and the place of its first column on the
-    /// sheet (`A` is 0). *nulls* are the reader's words for none, which an error cell may be; a sheet holds at most
-    /// *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as 2,176 cells more,
-    /// at most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`), and the sheets read of the
-    /// workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a span past those bounds, and
-    /// `ValueError`, calamine's message, for a sheet that will not load.
+    /// Read the sheet *name*: its cells, an Arrow stream of their `text`, `kind` (a byte, its kind's place among text,
+    /// number, bool and moment), `float` and `moment`, its columns' one after another, each its rows'; each row's text
+    /// (`raw`, its cells holding a kind joined by tabs to the last), a stream; the place of its first column on the sheet
+    /// (`A` is 0); and its columns. *nulls* are the reader's words for none, which an error cell may be; a sheet holds
+    /// at most *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as
+    /// `SHEET_COLUMN_CELLS` more, at most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`),
+    /// and the sheets read of the workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a
+    /// span past those bounds, and `ValueError`, calamine's message, for a sheet that will not load.
     fn read(
         &self,
         py: Python<'_>,
@@ -84,7 +85,7 @@ impl Workbook {
         nulls: Vec<String>,
         cells: usize,
         columns: usize,
-    ) -> PyResult<(Stream, Stream, Stream, Stream, u32)> {
+    ) -> PyResult<(Stream, Stream, u32, usize)> {
         let bounds = sheet::Bounds { cells, columns, bytes: self.1 };
         let read = py
             .detach(|| {
@@ -92,11 +93,11 @@ impl Workbook {
                 sheet::read(book, name, &nulls, bounds, spanned)
             })
             .map_err(raised)?;
-        let [text, kinds, floats, moments] = read.frames.map(|batch| {
+        let [cells, raw] = [read.cells, read.raw].map(|batch| {
             let schema = batch.schema();
             Stream::new(vec![batch], schema)
         });
-        Ok((text, kinds, floats, moments, read.first))
+        Ok((cells, raw, read.first, read.columns))
     }
 }
 

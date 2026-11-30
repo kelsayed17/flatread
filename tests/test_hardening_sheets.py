@@ -1159,6 +1159,17 @@ def test_a_cell_of_spaces_keeps_its_text_and_is_empty_to_a_row_s_rules() -> None
     assert fr.Reader(_Spaced, fr.Sheet(), table=fr.Titled([re.compile("Prices")])).rows(titled) == [_Spaced("a", "  ")]
 
 
+class _Pair(msgspec.Struct, frozen=True, gc=False):
+    left: Annotated[str | None, fr.Label("Left")]
+    right: Annotated[str | None, fr.Label("Right"), fr.AsWritten()]  # read by the finder, not Sheet.typed
+
+
+def test_a_table_whose_every_column_lacks_a_cell_holds_no_empty_row_for_it() -> None:
+    """No column holds a value in every row, and every row holds one in some column: the finder reads each row."""
+    body = workbook({"S": [["Left", "Right"], ["a", None], [None, "b"]]})
+    assert fr.Reader(_Pair, fr.Sheet()).rows(body) == [_Pair("a", None), _Pair(None, "b")]
+
+
 # --- An .xlsx's shared strings count, held to the cap before calamine reserves room for them ---
 
 _MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
