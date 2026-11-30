@@ -85,6 +85,9 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 - A setting of a `Label`, `Format`, `Flag`, `Joined`, `Span`, `Cell` or `Annotation` that its annotation does not
   admit (`Label(1)`, `Format(5)`, `Flag(True, False)`, `Span("0", 3)`), as a stage's is, and the reader's own `empty`
   (`empty="yes"`).
+- A marker of one kind given a field twice (`Annotated[str, Label("A"), Label("B")]`, two `Format`s, two `Flag`s, two
+  `AsWritten()`s), of which the first alone was read and the rest dropped: a second `Label` is no other word for the
+  label, as its `alternatives` are, nor a second `Format` another format. A second `Numbered` was refused so already.
 - A `Transcoded` source under a format that decodes its own bytes, in the encoding its file declares (`Xml`,
   `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`, or a `Derived` whose inner reader reads one), which
   read the UTF-8 it was handed as mojibake (`CafÃ©`), or a sheet as a corrupt archive.

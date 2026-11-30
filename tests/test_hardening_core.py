@@ -625,6 +625,26 @@ def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object
         _built(annotation)
 
 
+@pytest.mark.parametrize(
+    ("annotation", "kind"),
+    [
+        (Annotated[str, Label("x"), Label("y")], "Label"),
+        (Annotated[dt.date, Label("x"), Format("%Y-%m-%d"), Format("%m/%d/%Y")], "Format"),
+        (Annotated[bool, Label("x"), Flag("Y", "N"), Flag("T", "F")], "Flag"),
+        (Annotated[str, Label("x"), AsWritten(), AsWritten()], "AsWritten"),
+        (Annotated[str, Label("x"), fr.Span(0, 1), fr.Span(1, 2)], "Span"),
+    ],
+    ids=["Label", "Format", "Flag", "AsWritten", "Span"],
+)
+def test_a_marker_given_twice_is_refused_when_built(annotation: object, kind: str) -> None:
+    # The first alone was read: a second Label is no other word for the label (its alternatives are), nor a second
+    # Format another format.
+    with pytest.raises(
+        LayoutError, match=rf"^the field 'x' is marked {kind} 2 times, and a field takes each marker once$"
+    ):
+        _built(annotation)
+
+
 _NOT_WRITTEN = r"^the field 'x''s Format '{}' is no {} polars reads and writes: "
 _NOT_READ = r"^the field 'x''s Format '{}' does not read back the {} it writes, '{}'$"
 _PERIOD = r"writes no day, so it writes a period: %Y \(or %y\) and at most one of"
