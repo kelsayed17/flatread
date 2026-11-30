@@ -657,14 +657,15 @@ class _SdmxSeries(msgspec.Struct, frozen=True, gc=False):
 
 
 def _sdmx_format(stage: type[fr.Sdmx], **settings: typing.Any) -> fr.Sdmx:  # noqa: ANN401 (a stage's settings)
-    """Return *stage* reading the tests' messages' D data set, its elements of the prefix x, bound to urn:x."""
+    """Return *stage* reading the tests' messages' D data set: its elements of the prefix x, its series of k."""
     return stage(
         data_set="D",
         root="message:MessageGroup",
         data_set_element="x:DataSet",
+        series="k:Series",
         observation="x:Obs",
         annotations="x:Annotations",
-        namespaces={"x": "urn:x"},
+        namespaces={"x": "urn:x", "k": "urn:k"},
         **settings,
     )
 
@@ -770,7 +771,7 @@ def _sdmx_observation(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
 
 @st.composite
 def _sdmx_series(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
-    tag = _pick(draw, faulty, [b"k:Series", b"k:Series", b"Series", b"x:Series"], [b"q:Series"])
+    tag = _pick(draw, faulty, [b"k:Series"], [b"q:Series", b"Series", b"x:Series"])
     attributes = draw(_sdmx_attributes(faulty, b"SERIES_NAME", b"FREQ"))
     notes = draw(_sdmx_notes(faulty))
     observations = [draw(_sdmx_observation(faulty)) for _ in range(draw(st.integers(0, 3)))]
@@ -1040,9 +1041,9 @@ def test_read_sdmx_reads_two_fields_of_one_attribute_as_lxml_read(observation: b
 
 def test_read_sdmx_refuses_a_read_of_no_column() -> None:
     spec: dict[str, object] = dict.fromkeys(
-        ["root", "data_set", "observation", "annotations", "annotation", "annotation_type"], ("", "")
+        ["root", "data_set", "series", "observation", "annotations", "annotation", "annotation_type"], ("", "")
     )
-    spec |= {"annotation_text": ("", ""), "series": "", "id_attribute": "", "read": "", "columns": []}
+    spec |= {"annotation_text": ("", ""), "id_attribute": "", "read": "", "columns": []}
     with pytest.raises(ValueError, match=r"^one column at least: the series' key$"):
         _native.read_sdmx(io.BytesIO(b""), spec | {"by_series": False, "loose": 1})
 

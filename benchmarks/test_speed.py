@@ -186,7 +186,8 @@ OBSERVATIONS = fr.Reader(
         data_set_element=_SDMX_ELEMENTS["data_set"],
         observation=_SDMX_ELEMENTS["observation"],
         annotations=_SDMX_ELEMENTS["annotations"],
-        namespaces={"x": "urn:x"},
+        series="k:Series",
+        namespaces={"x": "urn:x", "k": "urn:k"},
     ),
     shape=fr.Observations(statuses=("A", "M"), absent=("",)),
 )

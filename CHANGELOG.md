@@ -57,7 +57,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `pdf.text_layer` | gone: `Pdf(records)` hands its `Records` stage the text layer's lines (`PdfLine`, in `flatread.extend`) |
 | `pdf.PdfLine` | `PdfLine` (in `flatread.extend`), one line of a page's text layer, which a `Records` stage reads |
 | `SdmxObservations`, `SdmxSeries`, `SdmxCsv` | `Sdmx(...)` with `shape=Observations(...)`, `Sdmx(rows="series")`, `Csv()` and `NonFinite(nan=, inf=, minus_inf=)` |
-| `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
+| `SdmxData`, its `_prefixes`, `_data_set_id`, `_zipped_member` | `Sdmx(data_set=, root=, data_set_element=, series=, observation=, annotations=)`, `Sdmx(namespaces=...)`, `Sdmx(id_attribute=...)`, `source=Zip(member)` |
 | `SdmxStructure` | `XmlRecords(...)` with SDMX-ML's namespaces |
 | `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
 | `zip_names`, `zipped_member` | gone: `zipfile` lists a zip's members, `source=Zip(name)` reads the one a `str` names, and `stream_zip(chunks, member)` yields a member's bytes, for one that is no table |
@@ -352,6 +352,13 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   title runs over lines 1 and 2. A header row no row starts at, a line inside such a row, raises
   `UnknownLayoutError`; under `Sectioned`, a section's rows count from its first. An error of a `Cut`'s header names
   its row in the file, where it named its place in the grid.
+- **`Sdmx(series=...)` is a prefixed element name**, as `root`, `data_set_element`, `observation` and `annotations`
+  are, its prefix bound by `namespaces` to the series' key family: the Federal Reserve's G.20 message binds `kf` on its
+  TERMS data set to `http://www.federalreserve.gov/structure/compact/G20_TERMS`, so its reader takes
+  `series="kf:Series"` and `namespaces={"kf": ...}`, where `series` was a local name matched in any namespace,
+  `"Series"` by default. `series` has no default: each data set binds its key family's own (`DSR_DSR` for the DSR
+  release's). A `Series` of another namespace, or of a prefix the message binds to none, is no series, and is refused
+  as any other element there is.
 
 **A sheet is read in one parse, by flatread's native core.** calamine, in Rust (`rust/sheet.rs`), reads each cell's
 kind, text and value at once, where fastexcel loaded a sheet three times for its grid (its text, floats and booleans),

@@ -112,9 +112,10 @@ _SDMX = fr.Sdmx(
     data_set="D",
     root="message:MessageGroup",
     data_set_element="x:DataSet",
+    series="k:Series",
     observation="x:Obs",
     annotations="x:Annotations",
-    namespaces={"x": "urn:x"},
+    namespaces={"x": "urn:x", "k": "urn:k"},
 )
 
 
@@ -1779,7 +1780,7 @@ def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
         (fr.Given, "values"),
         (lambda given: fr.Xml(root="x:r", record="e", namespaces=given), "namespaces"),
         (lambda given: fr.XmlRecords(root="x:r", record="e", namespaces=given), "namespaces"),
-        (lambda given: dataclasses.replace(_SDMX, namespaces=given), "namespaces"),
+        (lambda given: dataclasses.replace(_SDMX, series="x:Series", namespaces=given), "namespaces"),
     ],
     ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's namespaces"],
 )

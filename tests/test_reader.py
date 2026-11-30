@@ -802,9 +802,10 @@ _SDMX_FORMAT = fr.Sdmx(
     data_set="D",
     root="message:MessageGroup",
     data_set_element="x:DataSet",
+    series="k:Series",
     observation="x:Obs",
     annotations="x:Annotations",
-    namespaces={"x": "urn:x"},
+    namespaces={"x": "urn:x", "k": "urn:k"},
 )
 _OBSERVATIONS = fr.Observations(statuses=("A", "M"), absent=("",))
 _SDMX = fr.Reader(_Observation, _SDMX_FORMAT, shape=_OBSERVATIONS)
@@ -1336,6 +1337,7 @@ def test_an_sdmx_message_streams_from_a_zip_and_its_faults_are_named() -> None:
             data_set="D",
             root="message:MessageGroup",
             data_set_element="y:DataSet",
+            series="k:Series",
             observation="x:Obs",
             annotations="x:A",
         )
@@ -6713,9 +6715,21 @@ class TestAnSdmxDataSetsSeries:
             ),
             (sdmx.message(), ReadError, r"^the D data set of the body holds no series$"),
             (
-                sdmx.message().replace(b"<x:DataSet", sdmx.GOOD + b"<x:DataSet").replace(b'xmlns:k="urn:k"', b""),
+                sdmx.message()
+                .replace(b"<x:DataSet", sdmx.GOOD + b"<x:DataSet")
+                .replace(b"<message:MessageGroup ", b'<message:MessageGroup xmlns:k="urn:k" '),
                 UnknownLayoutError,
-                r"^a <k:Series> of the body sits outside any <\{urn:x\}DataSet>$",
+                r"^a <\{urn:k\}Series> of the body sits outside any <\{urn:x\}DataSet>$",
+            ),
+            (
+                sdmx.message(sdmx.GOOD.replace(b"k:Series", b"x:Series"), sdmx.GOOD),
+                UnknownLayoutError,
+                r"^in the D data set, the body holds <\{urn:x\}Series> where a series should be$",
+            ),
+            (
+                sdmx.message().replace(b"<x:DataSet", sdmx.GOOD + b"<x:DataSet").replace(b'xmlns:k="urn:k"', b""),
+                ReadError,
+                r"^the body is not well-formed XML: the prefix k of <k:Series> is bound to no namespace",
             ),
             (
                 sdmx.message(b"<x:note/>", sdmx.GOOD),
@@ -6779,6 +6793,8 @@ class TestAnSdmxDataSetsSeries:
             "another data set",
             "no series",
             "a series outside the data set",
+            "a series of another namespace",
+            "a series of a prefix bound to none",
             "an element before a series",
             "text between series",
             "text before a series",
@@ -6842,9 +6858,10 @@ class TestAnSdmxDataSetsSeries:
             data_set="H15",
             root="message:MessageGroup",
             data_set_element="frb:DataSet",
+            series="kf:Series",
             observation="frb:Obs",
             annotations="frb:Annotations",
-            namespaces={"frb": self._FRB},
+            namespaces={"frb": self._FRB, "kf": "urn:kf"},
             rows="series",
         )
         reader = fr.Reader(self.Release, format, source=fr.Zip(re.compile(r"[^/]*_data\.xml")))

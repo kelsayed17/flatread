@@ -620,7 +620,7 @@ p1 top 466.0: SP@64.95 Broadcom@103.95 Inc.@147.11 -@164.62 Common@170.15 Stock@
 
 [`sdmx_series.txt`](sdmx_series.txt), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Sdmx(data_set="DSR", ..., rows="series"), source=fr.Zip("DSR_data.xml"))` ([`Sdmx`](../../src/flatread/_stages.py)).
 
-The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
+The zip's `DSR_data.xml` cut to one series: attributes and Short/Long Description annotations, two observations, closing tags kept. Its series is a `kf:Series`, `kf` bound on its data set to the DSR key family's namespace, so the reader names it `series="kf:Series"` and binds `kf` to `http://www.federalreserve.gov/structure/compact/DSR_DSR` in `namespaces`, beside `frb`'s. `rows="series"` reads a row per series: its key (`SERIES_NAME`, the struct's first field), its attributes, and the text of the annotation each field marked `Annotation("Short Description")` names. The message is read a series at a time as the zip's member inflates.
 
 Its twin: [`Observations`](#observations) reads a row per observation.
 

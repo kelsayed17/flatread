@@ -2,7 +2,8 @@
 
 ``Iterparsed`` is an ``Sdmx`` whose ``grid`` is ``Sdmx.grid`` as it stood before the native core read SDMX (at
 ``78c1fd4``), its code and its helpers' (``flatread._sdmx``'s ``_Metered`` and the data set checks) unchanged but for
-where they are imported from, and the bound it holds a message to, ``_LOOSE`` where ``Sdmx`` reads it. Its tests,
+where they are imported from, the bound it holds a message to, ``_LOOSE`` where ``Sdmx`` reads it, and a series named
+by its namespace and local name, as every other element is, where it was a local name in any namespace. Its tests,
 ``tests/test_native.py``'s, read generated messages through both and hold them to one outcome: the same frame, or the
 same error.
 """
@@ -71,15 +72,6 @@ def _blank(text: str | None) -> bool:
     return text is None or not text.strip()
 
 
-def _named(node: etree._Element, local: str) -> bool:
-    """Whether *node* is an element of the local name *local*, in any namespace or none.
-
-    Not ``etree.QName``, which raises ``ValueError`` for a tag whose prefix no namespace binds (``k:Series``).
-    """
-    tag = node.tag
-    return isinstance(tag, str) and str(tag).rpartition("}")[2] == local
-
-
 def _between_sets(data_set: etree._Element, tag: str, name: str, *, first: bool) -> None:
     """Refuse a data set that is not the root's child, or one after another with anything between them."""
     parent = data_set.getparent()
@@ -93,13 +85,13 @@ def _between_sets(data_set: etree._Element, tag: str, name: str, *, first: bool)
         raise UnknownLayoutError(msg)
 
 
-def _drop_read(series: etree._Element, parent: etree._Element, local: str, data_set: str, name: str) -> None:
+def _drop_read(series: etree._Element, parent: etree._Element, tag: str, data_set: str, name: str) -> None:
     """Delete the series before *series* in its data set *parent*, each read and cleared: anything else raises."""
     if series.getprevious() is None and not _blank(parent.text):
         msg = f"in the {data_set} data set, {name} holds {parent.text[:200]!r} where a series should be"
         raise UnknownLayoutError(msg)
     while (before := series.getprevious()) is not None:
-        if not _named(before, local):
+        if before.tag != tag:
             stray = f"<{before.tag}>" if isinstance(before.tag, str) else repr((before.text or "")[:200])
             msg = f"in the {data_set} data set, {name} holds {stray} where a series should be"
             raise UnknownLayoutError(msg)
@@ -109,9 +101,9 @@ def _drop_read(series: etree._Element, parent: etree._Element, local: str, data_
         del parent[0]
 
 
-def _only_series(data_set: etree._Element, local: str, set_id: str, name: str) -> None:
-    """Refuse a closed data set holding anything after its series, the last of which is still in it, cleared."""
-    if not _blank(data_set.text) or any(not _named(child, local) or not _blank(child.tail) for child in data_set):
+def _only_series(data_set: etree._Element, tag: str, set_id: str, name: str) -> None:
+    """Refuse a closed data set holding anything after its series (*tag*), the last of which is still in it, cleared."""
+    if not _blank(data_set.text) or any(child.tag != tag or not _blank(child.tail) for child in data_set):
         msg = f"in the {set_id} data set, {name} holds other than series"
         raise UnknownLayoutError(msg)
 
@@ -190,7 +182,7 @@ class Iterparsed(fr.Sdmx):
     def _each(self, stream: Stream, name: str) -> Iterator[etree._Element]:  # noqa: PLR0912, PLR0915 (one pass checks every part)
         """Yield each series of the data set read, every part of the message checked; each is cleared after."""
         namespaces = self._namespaces()
-        data_set, root_tag = self._tag(self.data_set_element), self._tag(self.root)
+        data_set, root_tag, series_tag = self._tag(self.data_set_element), self._tag(self.root), self._tag(self.series)
         notes = self._tag(self.annotations)
         junk = etree.XPath(
             f"count({self.observation}/node()) + count(text()[normalize-space()])", namespaces=namespaces
@@ -204,7 +196,7 @@ class Iterparsed(fr.Sdmx):
         parsed = etree.iterparse(
             metered,
             events=("start", "end"),
-            tag=(data_set, f"{{*}}{self.series}"),
+            tag=(data_set, series_tag),
             resolve_entities=False,
             no_network=True,
             load_dtd=False,
@@ -220,7 +212,7 @@ class Iterparsed(fr.Sdmx):
                         _between_sets(element, data_set, name, first=not sets)
                         sets.append(element.get(self.id_attribute, ""))
                     else:
-                        _only_series(element, self.series, sets[-1], name)
+                        _only_series(element, series_tag, sets[-1], name)
                         if last is not None and (parent := last.getparent()) is not None:
                             parent.remove(last)
                         last = element
@@ -249,7 +241,7 @@ class Iterparsed(fr.Sdmx):
                 tail = element.tail
                 element.clear()
                 element.tail = tail
-                _drop_read(element, parent, self.series, sets[-1], name)
+                _drop_read(element, parent, series_tag, sets[-1], name)
         except etree.XMLSyntaxError as e:
             raise _malformed(name, e, metered.end) from e
         if last is not None and (last.getnext() is not None or not _blank(last.tail)):

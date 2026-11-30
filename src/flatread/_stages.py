@@ -1023,10 +1023,12 @@ class Sdmx:
     ``AnnotationType`` then its ``AnnotationText``). Each series carries exactly the struct's attributes, and exactly
     its annotations in the struct's order (a struct of none, no annotation), and its key is unique within its data set.
     A field's attribute is its label as *names* writes it (upper-cased by default: ``series_name`` is
-    ``SERIES_NAME``). *root*, *data_set_element*, *observation* and *annotations* are the message's prefixed element
-    names, and *namespaces* binds the format's own prefixes beside SDMX-ML 1.0's. The data set read is the
-    *data_set_element* whose *id_attribute* (``id``) is *data_set*, and a series is each element in it of the local
-    name *series* (``Series``), in whatever namespace. The native core reads the message as it streams, a series at a
+    ``SERIES_NAME``). *root*, *data_set_element*, *series*, *observation* and *annotations* are the message's prefixed
+    element names, and *namespaces* binds the format's own prefixes beside SDMX-ML 1.0's: a series is in its key
+    family's namespace, which the Federal Reserve's messages bind on each data set (``kf:Series``, ``kf`` bound to
+    ``http://www.federalreserve.gov/structure/compact/G20_TERMS``). The data set read is the *data_set_element* whose
+    *id_attribute* (``id``) is *data_set*, and a series is each *series* element in it; any other element there, a
+    ``Series`` of another namespace too, is refused. The native core reads the message as it streams, a series at a
     time, so a zip's member streams through (``source=Zip(...)``), and needs no extra installed. The message is XML as
     strictly well-formed as libxml2 holds it, in UTF-8, and declares no document type. Every part of it is checked: its
     root, each data set after the last, a series holding only its annotations and observations, nothing else between
@@ -1040,17 +1042,17 @@ class Sdmx:
     data_set: str
     root: str
     data_set_element: str
+    series: str
     observation: str
     annotations: str
     namespaces: Mapping[str, str] = _NO_ITEMS
     names: Callable[[str], str] = str.upper
-    series: str = "Series"
     id_attribute: str = "id"
     rows: typing.Literal["observations", "series"] = "observations"
 
     def __post_init__(self) -> None:
         _freeze(self)
-        for name in (self.root, self.data_set_element, self.observation, self.annotations):
+        for name in (self.root, self.data_set_element, self.series, self.observation, self.annotations):
             self._tag(name)
         if self.rows not in ("observations", "series"):
             msg = f"an Sdmx reads a row per observation or per series, not {self.rows!r}"
@@ -1088,10 +1090,9 @@ class Sdmx:
         """
         columns = list(read.columns.values())
         names = [self.names(column.label) if column.annotation is None else column.annotation for column in columns]
-        tags = (self.root, self.data_set_element, self.observation, self.annotations, *_ANNOTATION)
+        tags = (self.root, self.data_set_element, self.series, self.observation, self.annotations, *_ANNOTATION)
         spec: dict[str, object] = dict(zip(_TAGS, map(self._qualified, tags), strict=True))
         spec |= {
-            "series": self.series,
             "id_attribute": self.id_attribute,
             "read": self.data_set,
             "columns": [(c.label, name, c.annotation is not None) for c, name in zip(columns, names, strict=True)],
@@ -1130,6 +1131,7 @@ _ANNOTATION: typing.Final = ("common:Annotation", "common:AnnotationType", "comm
 _TAGS: typing.Final = (
     "root",
     "data_set",
+    "series",
     "observation",
     "annotations",
     "annotation",
