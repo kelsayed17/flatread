@@ -206,6 +206,44 @@ def test_split_csv_refuses_a_body_not_utf8() -> None:
         _native.split_csv(b"\xff", ",", '"', True)  # noqa: FBT003
 
 
+def _padded(rows: int, width: int) -> bytes:
+    """Return a header, a row of *width* empty cells and short rows, *rows* in all: a grid its rows pad to *width*."""
+    return b"a\n" + b"," * (width - 1) + b"\n" + b"x\n" * (rows - 2)
+
+
+@pytest.mark.parametrize(
+    ("body", "past", "row"),
+    [
+        # Under 64 KiB, 2^20 cells: 984 rows and 40 for the columns, by 1024; a row more, or a column.
+        (_padded(984, 1024), [_padded(985, 1024), _padded(984, 1025)], 2),
+        # 16 a byte past it: (40,000 + 40) x 31 cells, under 16 x 80,029 bytes; a column more passes 16 x 80,030.
+        (_padded(40_000, 31), [_padded(40_000, 32)], 2),
+        # A row of commas alone, a cell a byte: (1 + 40) x 25,575 cells, under 2^20; a column more passes it.
+        (b"," * 25_574 + b"\n", [b"," * 25_575 + b"\n"], 1),
+    ],
+    ids=["ragged", "16 a byte", "one wide row"],
+)
+def test_split_csv_splits_a_grid_to_its_bound_and_refuses_the_row_widening_it_past(
+    body: bytes, past: list[bytes], row: int
+) -> None:
+    """The grid, its rows padded to the widest and each column 40 cells more, holds at most 16 cells a byte of the
+    body, and 2^20 for one under 64 KiB. The widest row is refused once the grid would pass them, before it pads.
+    """
+    rows, width = body.count(b"\n"), body.split(b"\n")[row - 1].count(b",") + 1
+    frame = pl.DataFrame(_native.split_csv(body, ",", '"', True))  # noqa: FBT003
+    assert (frame.height, frame.width - 3) == (rows, width)
+    assert (rows + 40) * width <= max(1 << 20, 16 * len(body))
+    for wider in past:
+        with pytest.raises(_native.SplitError) as raised:
+            _native.split_csv(wider, ",", '"', True)  # noqa: FBT003
+        cells = max(1 << 20, 16 * len(wider))
+        assert raised.value.args == (
+            f"widens the grid past the {cells} cells a body of {len(wider)} bytes is split into",
+            row,
+            "wide",
+        )
+
+
 def _by_lines(text: str) -> list[str]:
     """Split *text* as flatread 0.5.0's ``_lines`` did, by polars' CSV reader on a NUL, for text holding none.
 

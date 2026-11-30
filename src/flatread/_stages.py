@@ -132,7 +132,9 @@ def _split(
     A quoted cell open at the body's end was cut (``TruncatedFileError``, where *strict*); any other quote out of place
     is a malformed row, and a body not UTF-8 raises ``EncodingError``. Each names the refused row by its first line. A
     separator closing a line (*closing*, :class:`Csv`'s) is dropped with its empty cell, and a line it does not close
-    under ``"always"`` raises ``RaggedRowError``, naming it. A body past 4 GiB raises ``ReadError``, unread.
+    under ``"always"`` raises ``RaggedRowError``, naming it. A row so wide that the grid, its rows padded to it and each
+    column counted as 40 cells more, would hold more than 16 cells a byte of the body (2^20 for a body under 64 KiB)
+    raises ``ReadError``, naming it, before the rows are padded; a body past 4 GiB raises it unread.
     """
     try:
         table = pl.DataFrame(_native.split_csv(body, separator, quote, strict, closing))
@@ -140,6 +142,9 @@ def _split(
         message, row, why = e.args
         if why == "long":
             raise ReadError(message) from e
+        if why == "wide":
+            msg = f"row {row} {message}"
+            raise ReadError(msg, row=row) from e
         if why == "unclosed":
             msg = f"line {row} {message} {separator!r}"
             raise RaggedRowError(msg, row=row) from e

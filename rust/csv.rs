@@ -22,7 +22,21 @@ pub enum Refusal {
     Cut { row: i64 },
     /// A row that does not end with its closing separator, or a quoted cell spanning its lines ([`Closing::Always`]).
     Unclosed { row: i64 },
+    /// A row so wide that the grid, its rows padded to it, would pass the body's [`bound`].
+    Wide { row: i64 },
 }
+
+/// The most cells a body of *bytes* bytes is split into, its rows padded to the widest and each column counted as
+/// [`COLUMN`] more: 16 a byte, and 2^20 for a smaller body. Rows as wide as each other hold at most a cell a byte (and
+/// one), each cell the separator's or the line break's; ragged ones pad past it, as a header, a row of *n* commas and
+/// *n* short rows hold n² cells in 3n bytes.
+pub fn bound(bytes: usize) -> usize {
+    bytes.saturating_mul(16).max(1 << 20)
+}
+
+/// What a column costs beside its cells, in cells: its builders, array and field take some 640 bytes, a view 16. A
+/// body of commas alone, one cell a byte, would otherwise take 40 times the bytes its cells do.
+const COLUMN: usize = 40;
 
 /// A separator closing a file's lines, past their last cell.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,9 +96,18 @@ struct Grid<'a> {
     widths: Vec<i64>,
     raw: Column,
     numbers: Vec<i64>,
+    /// The most cells the rows may hold, padded to the widest, each column [`COLUMN`] more ([`bound`]).
+    bound: usize,
+    /// The first line of the first row as wide as the widest.
+    widest: i64,
 }
 
 impl Grid<'_> {
+    /// Whether the rows up to the current one, padded to *width* columns, would pass the bound.
+    fn past(&self, width: usize) -> bool {
+        (self.widths.len() + 1 + COLUMN).saturating_mul(width) > self.bound
+    }
+
     /// The view of *text*.
     fn view(&mut self, text: &Text<'_>) -> u128 {
         match *text {
@@ -99,10 +122,17 @@ impl Grid<'_> {
         }
     }
 
-    /// Set the current row's *at*th cell (from 0), null where empty, opening its column (null above) if it is new.
-    fn cell(&mut self, at: usize, text: &Text<'_>) {
+    /// Set the current row's *at*th cell (from 0), null where empty, opening its column (null above) if it is new; the
+    /// row's first line is *number*. A column the rows padded to would pass the bound is refused before it is opened.
+    fn cell(&mut self, at: usize, text: &Text<'_>, number: i64) -> Result<(), Refusal> {
         if at == self.columns.len() {
-            let mut column = Column::new(self.widths.capacity());
+            if self.past(at + 1) {
+                return Err(Refusal::Wide { row: number });
+            }
+            self.widest = number;
+            // Room for a cell a line, while the columns' room stays within the bound: a wide row's others grow.
+            let lines = self.widths.capacity();
+            let mut column = Column::new(if lines.saturating_mul(at + 1) <= self.bound { lines } else { 0 });
             for _ in 0..self.widths.len() {
                 column.null();
             }
@@ -116,13 +146,18 @@ impl Grid<'_> {
             column.views.push(view);
             column.nulls.append_non_null();
         }
+        Ok(())
     }
 
-    /// End the current row of *cells* cells, its text *raw*: a blank line is one empty cell, a column it lacks null.
-    fn end(&mut self, cells: usize, raw: &Text<'_>, number: i64) {
+    /// End the current row of *cells* cells, its text *raw*: a blank line is one empty cell, a column it lacks null. A
+    /// row the grid padded to its widest would pass the bound for is refused, naming the widest.
+    fn end(&mut self, cells: usize, raw: &Text<'_>, number: i64) -> Result<(), Refusal> {
         let width = cells.max(1);
         if cells == 0 {
-            self.cell(0, &Text::Own(""));
+            self.cell(0, &Text::Own(""), number)?;
+        }
+        if self.past(self.columns.len()) {
+            return Err(Refusal::Wide { row: self.widest });
         }
         for column in &mut self.columns[width..] {
             column.null();
@@ -132,6 +167,7 @@ impl Grid<'_> {
         self.raw.views.push(view);
         self.raw.nulls.append_non_null();
         self.numbers.push(number);
+        Ok(())
     }
 
     /// The rows as one batch: the cell columns `0`, `1`, ..., then `width`, `raw` and `number`.
@@ -301,8 +337,8 @@ impl<'a> Splitter<'a> {
                 if let Some(quote) = self.quote.filter(|q| self.is(self.at, q)) {
                     self.at += quote.len();
                     match self.quoted(quote, number)? {
-                        Quoted::Slice(from, to) => grid.cell(cells, &Text::Body(from, to)),
-                        Quoted::Held => grid.cell(cells, &Text::Own(&self.held)),
+                        Quoted::Slice(from, to) => grid.cell(cells, &Text::Body(from, to), number)?,
+                        Quoted::Held => grid.cell(cells, &Text::Own(&self.held), number)?,
                     }
                 } else {
                     let end = self.unquoted_end(self.at);
@@ -312,7 +348,7 @@ impl<'a> Splitter<'a> {
                         self.row_ends();
                         break;
                     }
-                    grid.cell(cells, &Text::Body(self.at, end));
+                    grid.cell(cells, &Text::Body(self.at, end), number)?;
                     self.at = end;
                 }
                 cells += 1;
@@ -324,8 +360,7 @@ impl<'a> Splitter<'a> {
         if self.closing == Closing::Always && (!closed || self.spans(number)) {
             return Err(Refusal::Unclosed { row: number });
         }
-        grid.end(cells, &self.raw(start, self.at), number);
-        Ok(())
+        grid.end(cells, &self.raw(start, self.at), number)
     }
 
     /// Whether the row just read, from the line *number*, spans lines (a quoted cell holding a line break).
@@ -389,6 +424,8 @@ pub fn split(
         columns: Vec::new(),
         widths: Vec::with_capacity(rows),
         numbers: Vec::with_capacity(rows),
+        bound: bound(text.len()),
+        widest: 1,
     };
     while splitter.at < text.len() {
         splitter.row(&mut grid)?;

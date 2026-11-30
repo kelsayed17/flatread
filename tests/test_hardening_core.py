@@ -367,6 +367,38 @@ def test_the_refusal_of_a_body_past_4_gib_is_a_read_error(monkeypatch: pytest.Mo
     assert type(raised.value) is ReadError
 
 
+class _A(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[str | None, Label("a")]
+
+
+def test_a_ragged_csv_is_padded_to_its_bound_and_refused_past_it() -> None:
+    """A header, a row of 1023 commas and short rows: its 2^20 cells read, and a row more is refused before it pads.
+
+    Its rows padded to the widest, each column counted as 40 cells more, a CSV holds at most 16 cells a byte of it
+    (2^20 under 64 KiB). A row of 10,000 commas over 10,000 short rows, 29 KiB, held 1.7 GB before the finder refused
+    the wide row.
+    """
+    at = b"a\n" + b"," * 1023 + b"\n" + b"x\n" * 982
+    with pytest.raises(RaggedRowError, match=r"^row 2 has 1024 fields, not the header's 1$"):
+        fr.Reader(_A, fr.Csv()).rows(at)
+    assert fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(at) == [_A("x")] * 982
+    for table in (fr.Header(), fr.Cut()):
+        with pytest.raises(
+            ReadError, match=r"^row 2 widens the grid past the 1048576 cells a body of 2992 bytes"
+        ) as raised:
+            fr.Reader(_A, fr.Csv(), table=table).rows(at + b"x\n")
+        assert type(raised.value) is ReadError
+        assert raised.value.row == 2
+
+
+def test_a_csv_of_one_row_of_commas_is_refused_before_its_columns_are_built() -> None:
+    """100,000 commas: 100,000 columns, each costing its builders some 640 bytes, built a 330 MB frame (2 GB under
+    ``Cut``). Each column counts as 40 cells, so the row is refused, its columns unbuilt.
+    """
+    with pytest.raises(ReadError, match=r"^row 1 widens the grid past the 1600000 cells a body of 100000 bytes"):
+        fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(b"," * 99_999 + b"\n")
+
+
 class _Panicking:
     """A format whose grid panics in polars' Rust code: polars' CSV reader on an unclosed quote, read directly."""
 

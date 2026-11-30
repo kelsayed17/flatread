@@ -33,7 +33,8 @@ create_exception!(
     SplitError,
     PyValueError,
     "A body `csv` refuses: args are the message, the first line of the row refused (from 1), and why: `cut` inside a \
-     quoted cell, `misquoted`, or `unclosed` by its closing separator; or `long`, a body past 4 GiB, its row `None`."
+     quoted cell, `misquoted`, `unclosed` by its closing separator, or `wide`, a row widening the grid past the body's \
+     bound; or `long`, a body past 4 GiB, its row `None`."
 );
 
 create_exception!(
@@ -120,8 +121,9 @@ fn raised(failure: Failure) -> PyErr {
 /// and `number` (its first line, from 1). *closing* is a separator closing the lines, past their last cell, whose
 /// empty cell is no cell: `always` (every line's, refusing a row without it or a quoted cell spanning lines),
 /// `sometimes` (a row's where its line ends with it), or `None`. Raises `SplitError` for a body `csv` refuses under
-/// *strict*, or *closing* refuses, or a body past 4 GiB, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode`
-/// raises it), and `ValueError` for a separator or quote that is not one character, or another *closing*.
+/// *strict*, or *closing* refuses, a body whose grid, its rows padded to the widest, would pass its bound
+/// (`csv::bound`), or one past 4 GiB, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and `ValueError` for a
+/// separator or quote that is not one character, or another *closing*.
 #[pyfunction]
 #[pyo3(signature = (body, separator, quote, strict, closing = None))]
 fn split_csv(
@@ -166,6 +168,11 @@ fn split_csv(
         Err(Refusal::Cut { row }) => Err(SplitError::new_err(("unexpected end of data", row, "cut"))),
         Err(Refusal::Unclosed { row }) => {
             Err(SplitError::new_err(("does not end with its closing separator", row, "unclosed")))
+        }
+        Err(Refusal::Wide { row }) => {
+            let (bytes, cells) = (text.len(), csv::bound(text.len()));
+            let message = format!("widens the grid past the {cells} cells a body of {bytes} bytes is split into");
+            Err(SplitError::new_err((message, row, "wide")))
         }
     }
 }
