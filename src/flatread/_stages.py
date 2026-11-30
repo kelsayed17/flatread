@@ -110,6 +110,10 @@ __all__ = [
 #: A UTF-8 byte order mark, which polars and the field count skip.
 _BOM: typing.Final = codecs.BOM_UTF8
 
+#: What a ``Cut`` spends on a column beside its cells, in the 16-byte cells ``rust/csv.rs``'s bound counts: some 22 KB,
+#: where the splitter charges a read's 8 KiB.
+_CUT_COLUMN: typing.Final = 1408
+
 
 def _numbered(height: int) -> pl.Series:
     return pl.int_range(1, height + 1, dtype=pl.Int64, eager=True).alias("number")
@@ -133,8 +137,9 @@ def _split(
     is a malformed row, and a body not UTF-8 raises ``EncodingError``. Each names the refused row by its first line. A
     separator closing a line (*closing*, :class:`Csv`'s) is dropped with its empty cell, and a line it does not close
     under ``"always"`` raises ``RaggedRowError``, naming it. A row so wide that the grid, its rows padded to it and each
-    column counted as 40 cells more, would hold more than 16 cells a byte of the body (2^20 for a body under 64 KiB)
-    raises ``ReadError``, naming it, before the rows are padded; a body past 4 GiB raises it unread.
+    column counted as 512 cells more (what a read spends on a column), would hold more than 4 cells a byte of the body
+    (2^20 for a body under 256 KiB) raises ``ReadError``, naming it, before the rows are padded; a body past 4 GiB
+    raises it unread.
     """
     try:
         table = pl.DataFrame(_native.split_csv(body, separator, quote, strict, closing))
@@ -2008,7 +2013,9 @@ class Cut:
     cuts the grid's columns to those, ``past`` ``None`` the grid's end (a second table beside it); *full_rows* refuses
     a text file's row narrower than its widest but a blank line. One finder for a CSV's grid and a sheet's, which keeps
     its cells' kinds; a *header* rule reads the header, as under every finder. With *strip*, each header cell is read
-    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped).
+    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped). A text
+    grid is held to the splitter's bound with each column counted as what a cut spends on it, 1,408 cells where a
+    split counts 512: a wider one raises ``ReadError``, naming its widest row.
     """
 
     header_row: int = 1
@@ -2058,6 +2065,15 @@ class Cut:
         The cut's rules (its header, its ends, its rows) read a cell of spaces, or of a word for no value, as empty;
         the engine reads it by its field, which ``AsWritten()`` keeps as written.
         """
+        if isinstance(grid, Lines):
+            # A text grid, held to the splitter's bound with each column counted as what a cut spends on it.
+            text = typing.cast("int", grid.raw.str.len_bytes().sum()) + grid.height  # a line break a row
+            size = max(text, len(read.body))  # a zip's member's text may be more; a grid of one's own may write none
+            most = max(1 << 20, 4 * size)  # as rust/csv.rs's bound
+            if (grid.height + _CUT_COLUMN) * grid.cells.width > most:
+                row = int(grid.numbers[typing.cast("int", grid.widths.arg_max())])
+                msg = f"row {row} widens the grid past the {most} cells a body of {size} bytes is cut from"
+                raise ReadError(msg, row=row)
         cells = self._cells(grid)
         first, past = self.band
         cells = cells.selected(cells.cells.columns[first:past])

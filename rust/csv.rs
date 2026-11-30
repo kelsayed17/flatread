@@ -47,16 +47,17 @@ impl Refusal {
 }
 
 /// The most cells a body of *bytes* bytes is split into, its rows padded to the widest and each column counted as
-/// [`COLUMN`] more: 16 a byte, and 2^20 for a smaller body. Rows as wide as each other hold at most a cell a byte (and
-/// one), each cell the separator's or the line break's; ragged ones pad past it, as a header, a row of *n* commas and
-/// *n* short rows hold n² cells in 3n bytes.
+/// [`COLUMN`] more: 4 a byte, and 2^20 for a body under 256 KiB. Rows as wide as each other hold at most a cell a byte
+/// (and one), each cell the separator's or the line break's; ragged ones pad past it, as a header, a row of *n* commas
+/// and *n* short rows hold n² cells in 3n bytes.
 pub fn bound(bytes: usize) -> usize {
-    bytes.saturating_mul(16).max(1 << 20)
+    bytes.saturating_mul(4).max(1 << 20)
 }
 
-/// What a column costs beside its cells, in cells: its builders, array and field take some 640 bytes, a view 16. A
-/// body of commas alone, one cell a byte, would otherwise take 40 times the bytes its cells do.
-const COLUMN: usize = 40;
+/// What a read spends on a column beside its cells, in cells of 16 bytes, a view's: the splitter's builders some 500
+/// bytes, polars' frame some 2,200 more, and a header's finding and typing the rest of the 6 to 9 KB measured. `Cut`
+/// spends some 22 KB, which it holds its grid to itself.
+const COLUMN: usize = 512;
 
 /// A separator closing a file's lines, past their last cell.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -627,7 +628,7 @@ fn in_pieces(text: &str, cuts: &[usize], dialect: &Dialect<'_>) -> Result<Option
     }
     let width = usize::try_from(widest).expect("a row of no fewer cells than none");
     let rows = kept.iter().map(|(_, rows, _)| rows.len()).sum::<usize>();
-    // Each piece builds its own columns: the bound holds the pieces' columns, as it holds the body's.
+    // Each piece builds its own columns, so each is charged a column's cost: a body too wide for that is split whole.
     if (rows + kept.len() * COLUMN).saturating_mul(width) > bound(text.len()) {
         return Ok(None);
     }

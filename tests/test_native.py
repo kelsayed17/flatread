@@ -315,29 +315,30 @@ def _padded(rows: int, width: int) -> bytes:
 @pytest.mark.parametrize(
     ("body", "past", "row"),
     [
-        # Under 64 KiB, 2^20 cells: 984 rows and 40 for the columns, by 1024; a row more, or a column.
-        (_padded(984, 1024), [_padded(985, 1024), _padded(984, 1025)], 2),
-        # 16 a byte past it: (40,000 + 40) x 31 cells, under 16 x 80,029 bytes; a column more passes 16 x 80,030.
-        (_padded(40_000, 31), [_padded(40_000, 32)], 2),
-        # A row of commas alone, a cell a byte: (1 + 40) x 25,575 cells, under 2^20; a column more passes it.
-        (b"," * 25_574 + b"\n", [b"," * 25_575 + b"\n"], 1),
+        # Under 256 KiB, 2^20 cells: 512 rows and 512 for the columns, by 1024; a row more, or a column.
+        (_padded(512, 1024), [_padded(513, 1024), _padded(512, 1025)], 2),
+        # 4 a byte past it: (200,000 + 512) x 7 cells, under 4 x 400,005 bytes; a column more passes 4 x 400,006.
+        (_padded(200_000, 7), [_padded(200_000, 8)], 2),
+        # A row of commas alone, a cell a byte: (1 + 512) x 2,044 cells, under 2^20; a column more passes it.
+        (b"," * 2_043 + b"\n", [b"," * 2_044 + b"\n"], 1),
     ],
-    ids=["ragged", "16 a byte", "one wide row"],
+    ids=["ragged", "4 a byte", "one wide row"],
 )
 def test_split_csv_splits_a_grid_to_its_bound_and_refuses_the_row_widening_it_past(
     body: bytes, past: list[bytes], row: int
 ) -> None:
-    """The grid, its rows padded to the widest and each column 40 cells more, holds at most 16 cells a byte of the
-    body, and 2^20 for one under 64 KiB. The widest row is refused once the grid would pass them, before it pads.
+    """The grid, its rows padded to the widest and each column 512 cells more (what a read spends on a column), holds
+    at most 4 cells a byte of the body, and 2^20 for one under 256 KiB. The widest row is refused once the grid would
+    pass them, before it pads.
     """
     rows, width = body.count(b"\n"), body.split(b"\n")[row - 1].count(b",") + 1
     frame = pl.DataFrame(_native.split_csv(body, ",", '"', True))  # noqa: FBT003
     assert (frame.height, frame.width - 3) == (rows, width)
-    assert (rows + 40) * width <= max(1 << 20, 16 * len(body))
+    assert (rows + 512) * width <= max(1 << 20, 4 * len(body))
     for wider in past:
         with pytest.raises(_native.SplitError) as raised:
             _native.split_csv(wider, ",", '"', True)  # noqa: FBT003
-        cells = max(1 << 20, 16 * len(wider))
+        cells = max(1 << 20, 4 * len(wider))
         assert raised.value.args == (
             f"widens the grid past the {cells} cells a body of {len(wider)} bytes is split into",
             row,

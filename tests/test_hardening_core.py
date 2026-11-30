@@ -372,31 +372,61 @@ class _A(msgspec.Struct, frozen=True, gc=False):
 
 
 def test_a_ragged_csv_is_padded_to_its_bound_and_refused_past_it() -> None:
-    """A header, a row of 1023 commas and short rows: its 2^20 cells read, and a row more is refused before it pads.
+    """A header, a row of 1023 commas and short rows: its 2^20 cells split, and a row more is refused before it pads.
 
-    Its rows padded to the widest, each column counted as 40 cells more, a CSV holds at most 16 cells a byte of it
-    (2^20 under 64 KiB). A row of 10,000 commas over 10,000 short rows, 29 KiB, held 1.7 GB before the finder refused
+    Its rows padded to the widest, each column counted as 512 cells more, a CSV holds at most 4 cells a byte of it
+    (2^20 under 256 KiB). A row of 10,000 commas over 10,000 short rows, 29 KiB, held 1.7 GB before the finder refused
     the wide row.
     """
-    at = b"a\n" + b"," * 1023 + b"\n" + b"x\n" * 982
+    at = b"a\n" + b"," * 1023 + b"\n" + b"x\n" * 510
     with pytest.raises(RaggedRowError, match=r"^row 2 has 1024 fields, not the header's 1$"):
         fr.Reader(_A, fr.Csv()).rows(at)
-    assert fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(at) == [_A("x")] * 982
     for table in (fr.Header(), fr.Cut()):
         with pytest.raises(
-            ReadError, match=r"^row 2 widens the grid past the 1048576 cells a body of 2992 bytes"
+            ReadError, match=r"^row 2 widens the grid past the 1048576 cells a body of 2048 bytes is split into$"
         ) as raised:
             fr.Reader(_A, fr.Csv(), table=table).rows(at + b"x\n")
         assert type(raised.value) is ReadError
         assert raised.value.row == 2
 
 
-def test_a_csv_of_one_row_of_commas_is_refused_before_its_columns_are_built() -> None:
-    """100,000 commas: 100,000 columns, each costing its builders some 640 bytes, built a 330 MB frame (2 GB under
-    ``Cut``). Each column counts as 40 cells, so the row is refused, its columns unbuilt.
+def test_a_cut_holds_a_text_grid_to_what_it_spends_on_a_column() -> None:
+    """A cut spends some 22 KB on a column, three times what a header's read does: it counts 1,408 cells a column.
+
+    A grid of 743 columns over 3 rows reads; one of 744, which the splitter takes (``Header`` refuses its ragged row),
+    is past 2^20 cells for a cut and refused, naming its widest row.
     """
-    with pytest.raises(ReadError, match=r"^row 1 widens the grid past the 1600000 cells a body of 100000 bytes"):
-        fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(b"," * 99_999 + b"\n")
+    assert fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(b"a\n" + b"," * 742 + b"\nx\n") == [_A("x")]
+    wider = b"a\n" + b"," * 743 + b"\nx\n"
+    with pytest.raises(RaggedRowError, match=r"^row 2 has 744 fields, not the header's 1$"):
+        fr.Reader(_A, fr.Csv()).rows(wider)
+    with pytest.raises(
+        ReadError, match=r"^row 2 widens the grid past the 1048576 cells a body of 748 bytes is cut from$"
+    ) as raised:
+        fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(wider)
+    assert type(raised.value) is ReadError
+    assert raised.value.row == 2
+
+
+@pytest.mark.parametrize(
+    ("body", "cells"),
+    [
+        (b"," * 24_999 + b"\n", 1 << 20),  # 24 KiB: read to its frame at a peak of 127 MiB, 580 MiB under Cut
+        (b"," * 99_999 + b"\n", 1 << 20),  # 98 KiB: 331 MiB, 2 GB under Cut
+        (b"," * 379_999 + b"\n" + b"x" * 619_999 + b"\n", 4_000_000),  # 1 MB: 957 MiB
+    ],
+    ids=["25,000", "100,000", "380,000"],
+)
+def test_a_csv_of_a_row_of_commas_is_refused_before_its_columns_are_built(body: bytes, cells: int) -> None:
+    """A row of commas, a column a byte, each column some 8 KB of a read: refused before its columns are built.
+
+    Each column counts as 512 cells, so the row widens the grid past the body's bound as its 2,045th column opens
+    (its 7,798th in the 1 MB body), the frame unbuilt.
+    """
+    message = rf"^row 1 widens the grid past the {cells} cells a body of {len(body)} bytes is split into$"
+    for table in (fr.Header(), fr.Cut()):
+        with pytest.raises(ReadError, match=message):
+            fr.Reader(_A, fr.Csv(), table=table).rows(body)
 
 
 class _Panicking:
