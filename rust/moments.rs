@@ -1,4 +1,4 @@
-//! Dates and times read from text by their strftime formats, as `flatread.core._moment` read them in polars before
+//! Dates and times read from text by their strftime formats, as `flatread._columns._moment` read them in polars before
 //! the native core, cell for cell.
 //!
 //! A cell must be exactly what its format writes for its value: polars parsed it, then refused it unless `strftime`
@@ -6,8 +6,8 @@
 //! `%m`, `%d`, `%H`, `%M`, `%S` and `%y` two; `%-m`, `%-d`, `%-H`, `%-M` and `%-S` one or two, with no leading zero),
 //! a month by its English name or abbreviation as written (`%B`, `%b`), and the format's literal text as it stands; a
 //! day the month lacks, or a date's year 0, is no date. `%y` is 1969 to 2068, as `strptime` reads it. A date's format
-//! with no day writes a period (a year, a quarter `%q`, a month), read as `flatread.core._read_period` read it by its
-//! pattern: its first day, or at its end its last. A cell takes the first format it is written in.
+//! with no day writes a period (a year, a quarter `%q`, a month), read as `flatread._columns._read_period` read it by
+//! its pattern: its first day, or at its end its last. A cell takes the first format it is written in.
 //! `tests/test_native.py` holds every format to polars.
 
 use std::sync::Arc;

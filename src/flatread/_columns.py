@@ -249,7 +249,7 @@ def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as
 
 
 def _check_formats(name: str, scalar: object, written: Format) -> None:
-    """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in (see :class:`File`)."""
+    """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in, as ``Format`` says."""
     for written_as in (written.strptime, *written.alternatives):
         if scalar is dt.date and not _DAY.search(written_as):
             _period(written_as)  # refuses a directive a period is not written with
