@@ -208,6 +208,17 @@ impl Source {
         if let Err(e) = read {
             return Err(self.fail(Stop::Python(e)));
         }
+        // quick-xml, built with the encoding feature calamine asks of it, drops a UTF-16 byte order mark as it drops
+        // UTF-8's, where it read none as UTF-8: one is refused as the bytes that are not UTF-8 it is.
+        if self.offset == 0
+            && self
+                .chunk
+                .as_deref()
+                .is_some_and(|chunk| chunk.starts_with(b"\xFF\xFE") || chunk.starts_with(b"\xFE\xFF"))
+        {
+            let at = self.place(0);
+            return Err(self.fail(Stop::Malformed(Kind::Undecoded, format!("bytes that are not UTF-8, {at}"))));
+        }
         self.at = 0;
         self.ended = self.chunk.as_ref().is_some_and(|chunk| chunk.is_empty());
         self.flagged_chunk = self.chunk.as_deref().is_some_and(flagged);

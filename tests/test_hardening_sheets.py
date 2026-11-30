@@ -1133,16 +1133,19 @@ def test_an_xlsx_counting_past_the_cap_is_refused_and_a_count_calamine_fails_on_
 
 # --- An .xlsx's parts held to the bytes they inflate to, and its shared strings to the strings they hold ---
 
-#: The parts calamine reads of the one-cell workbook as it opens it and reads its sheet, in turn.
+#: The parts calamine reads of the one-cell workbook as it opens it and reads its sheet, in turn: its theme, whose
+#: colors its styles read, among them.
 _READ_PARTS = [
     "_rels/.rels",
     "xl/sharedStrings.xml",
+    "xl/theme/theme1.xml",
     "xl/styles.xml",
     "xl/_rels/workbook.xml.rels",
     "xl/workbook.xml",
     "xl/worksheets/sheet1.xml",
 ]
 _NO_STRINGS = f"<sst {_MAIN}></sst>"
+_THEME = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements/></a:theme>'
 
 
 def _rebuilt(parts: dict[str, str | bytes]) -> bytes:
@@ -1176,28 +1179,24 @@ def _declared(body: bytes, name: str, size: int) -> bytes:
 def test_each_part_calamine_reads_of_an_xlsx_is_held_to_the_bytes_it_inflates_to(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Here 10,000 bytes: a part inflating to them reads, one a byte past them is refused, naming it."""
+    """Here 10,000 bytes, as its zip declares them: a part inflating to them reads, one a byte past is refused."""
     monkeypatch.setattr(_excel, "_INFLATED_MAX", 10_000)
-    parts: dict[str, str | bytes] = {"xl/sharedStrings.xml": _NO_STRINGS}
+    parts: dict[str, str | bytes] = {"xl/sharedStrings.xml": _NO_STRINGS, "xl/theme/theme1.xml": _THEME}
     with zipfile.ZipFile(io.BytesIO(_rebuilt(parts))) as archive:
         own = archive.read(name)
     assert _grid(_rebuilt({**parts, name: own.ljust(10_000)})).rows() == [("x",)]
-    with pytest.raises(
-        ReadError, match=f"^the workbook's part '{name}' inflates past the 10000 bytes a part is read to$"
-    ):
+    refused = f"^the workbook's part '{name}' inflates to 10001 bytes, past the 10000 a part is read to$"
+    with pytest.raises(ReadError, match=refused):
         _grid(_rebuilt({**parts, name: own.ljust(10_001)}))
 
 
-def test_a_part_inflating_past_the_size_its_zip_declares_is_held_to_what_it_inflates_to(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Inflated to its end by calamine's zip reader, its declared size unread: 100 bytes declared here, of 200,000."""
-    monkeypatch.setattr(_excel, "_INFLATED_MAX", 100_000)
+def test_a_part_inflating_past_the_size_its_zip_declares_is_refused_by_calamines_zip_reader() -> None:
+    """Zip 9 holds a part to the size its zip declares, failing a read past it: 100 bytes declared here, of 200,000."""
     sheet = "xl/worksheets/sheet1.xml"
     with zipfile.ZipFile(io.BytesIO(_rebuilt({}))) as archive:
         own = archive.read(sheet)
     body = _declared(_rebuilt({sheet: own.ljust(200_000)}), sheet, 100)
-    with pytest.raises(ReadError, match=f"^the workbook's part '{sheet}' inflates past the 100000 bytes"):
+    with pytest.raises(ReadError, match=r"sheet will not load: .*File is larger than its declared uncompressed size$"):
         _grid(body)
 
 
