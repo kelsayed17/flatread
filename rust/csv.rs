@@ -68,6 +68,10 @@ pub const COLUMN: usize = 512;
 /// under `Header`. The splitter knows no finder, so `Cut` holds its grid to [`bound`] with each column counted so.
 pub const CUT_COLUMN: usize = 1408;
 
+/// What a read under `Noted` spends on a column beside its cells, in the same cells: some 20 KB, its two passes over
+/// every column for the table's end and its notes on top of a header's read. `Noted` holds its grid as `Cut` does.
+pub const NOTED_COLUMN: usize = 1280;
+
 /// A separator closing a file's lines, past their last cell.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Closing {

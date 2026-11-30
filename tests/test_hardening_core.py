@@ -401,10 +401,28 @@ def test_a_cut_holds_a_text_grid_to_what_it_spends_on_a_column() -> None:
     with pytest.raises(RaggedRowError, match=r"^row 2 has 744 fields, not the header's 1$"):
         fr.Reader(_A, fr.Csv()).rows(wider)
     with pytest.raises(
-        ReadError, match=r"^row 2 widens the grid past the 1048576 cells a body of 748 bytes is cut from$"
+        ReadError, match=r"^row 2 widens the grid past the 1048576 cells a cut reads of a body of 748 bytes$"
     ) as raised:
         fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(wider)
     assert type(raised.value) is ReadError
+    assert raised.value.row == 2
+
+
+def _noted(width: int) -> bytes:
+    return b"a\n" + b"," * (width - 1) + b"\nx\nSource: none\n"
+
+
+def test_a_noted_table_holds_a_text_grid_to_what_it_spends_on_a_column() -> None:
+    """A noted table passes over every column for its end and its notes, some 20 KB a column: 1,280 cells a column.
+
+    A grid of 816 columns over 4 rows is read (a header and no rows, here); one of 817 is refused, naming its widest
+    row.
+    """
+    with pytest.raises(EmptyBodyError, match=r"^the body is a header and no rows$"):
+        fr.Reader(_A, fr.Csv(), table=fr.Noted()).rows(_noted(816))
+    message = r"^row 2 widens the grid past the 1048576 cells a noted table reads of a body of 834 bytes$"
+    with pytest.raises(ReadError, match=message) as raised:
+        fr.Reader(_A, fr.Csv(), table=fr.Noted()).rows(_noted(817))
     assert raised.value.row == 2
 
 

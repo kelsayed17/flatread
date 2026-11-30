@@ -1605,7 +1605,8 @@ class Noted:
     of empty values is still a row). Below it only the first column holds anything, the
     notes; a cell past it there is a row the table lost, and raises, naming its row. The table is read as
     :class:`Header` reads one, a *header* rule reading its header, and with *strip* each header cell stripped of its
-    whitespace.
+    whitespace. The grid is held to the splitter's bound with each column counted as what a noted table spends on it,
+    1,280 cells where a split counts 512: a wider one raises ``ReadError``, naming the row that widens it.
     """
 
     header_row: int = 1
@@ -1634,7 +1635,12 @@ class Noted:
         _check_blank_rows(stages.format, "a Noted table ends at its first empty row")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return the table above the notes, refusing a cell past the first column among them."""
+        """Return the table above the notes, refusing a cell past the first column among them.
+
+        The grid is held to the splitter's bound with each column counted as what a noted table spends on it,
+        ``NOTED_COLUMN_CELLS`` cells (:func:`_bounded`): it passes over every column for the table's end and its notes.
+        """
+        _bounded(grid, read, _native.NOTED_COLUMN_CELLS, "a noted table")
         if not grid.height:
             msg = f"the body has 0 rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
@@ -2061,7 +2067,7 @@ class Cut:
         The cut's rules (its header, its ends, its rows) read a cell of spaces, or of a word for no value, as empty;
         the engine reads it by its field, which ``AsWritten()`` keeps as written.
         """
-        _bounded(grid, read, _native.CUT_COLUMN_CELLS, "cut from")
+        _bounded(grid, read, _native.CUT_COLUMN_CELLS, "a cut")
         cells = self._cells(grid)
         first, past = self.band
         cells = cells.selected(cells.cells.columns[first:past])
@@ -2341,14 +2347,14 @@ def _sliced(table: Table, at: int, length: int | None = None) -> Table:
     return table.with_frames(frames, table.numbers.slice(at, length))
 
 
-def _bounded(grid: Grid, read: ReadContext, column: int, whose: str) -> None:
+def _bounded(grid: Grid, read: ReadContext, column: int, finder: str) -> None:
     """Raise ``ReadError`` for a grid wider than the splitter's bound holds a finder spending *column* cells a column.
 
     The bound is ``rust/csv.rs``'s: the grid's rows, each column counted as *column* cells more, at most
     ``CELLS_A_BYTE`` cells a byte of the body, or of a text grid's text where that is more (a zip's member inflates
     past its zip; a grid of one's own may write no raw text), and ``FEWEST_CELLS`` for less. The error names the row
     the grid is widened by, a text grid's first row as wide as its widest, a sheet's first holding a cell of its last
-    column; *whose* says what the body is to the finder (``"cut from"``).
+    column, and the *finder* (``"a cut"``).
     """
     frame = grid.cells if isinstance(grid, Lines) else grid.text
     text = typing.cast("int", grid.raw.str.len_bytes().sum()) + grid.height if isinstance(grid, Lines) else 0
@@ -2362,7 +2368,7 @@ def _bounded(grid: Grid, read: ReadContext, column: int, whose: str) -> None:
         held = frame[frame.columns[-1]].is_not_null().arg_true()
         at = int(held[0]) if held.len() else 0
     row = int(grid.numbers[at])
-    msg = f"row {row} widens the grid past the {cells} cells a body of {size} bytes is {whose}"
+    msg = f"row {row} widens the grid past the {cells} cells {finder} reads of a body of {size} bytes"
     raise ReadError(msg, row=row)
 
 

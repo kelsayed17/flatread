@@ -822,7 +822,7 @@ def test_a_sheet_s_grid_is_held_to_what_a_cut_spends_on_a_column() -> None:
     with pytest.raises(ReadError, match=r"^row 2 holds a cell past the header \['Note'\]"):
         fr.Reader(_Note, fr.Sheet(), table=fr.Cut()).rows(_wide(743))
     body = _wide(744)
-    message = rf"^row 2 widens the grid past the 1048576 cells a body of {len(body)} bytes is cut from$"
+    message = rf"^row 2 widens the grid past the 1048576 cells a cut reads of a body of {len(body)} bytes$"
     with pytest.raises(ReadError, match=message) as raised:
         fr.Reader(_Note, fr.Sheet(), table=fr.Cut()).rows(body)
     assert raised.value.row == 2

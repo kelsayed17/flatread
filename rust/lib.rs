@@ -459,6 +459,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FEWEST_CELLS", csv::FEWEST_CELLS)?;
     m.add("COLUMN_CELLS", csv::COLUMN)?;
     m.add("CUT_COLUMN_CELLS", csv::CUT_COLUMN)?;
+    m.add("NOTED_COLUMN_CELLS", csv::NOTED_COLUMN)?;
     sdmx::register(m)?;
     Ok(())
 }

@@ -486,15 +486,16 @@ sheet's span and an SDMX message's header are bounded:
   A `Text` or `Fixed` body holding a NUL, which the native splitter splits into its lines, is refused alike.
 - **A grid holds at most 4 cells a byte of its body** (2^20 for a body under 256 KiB), its rows padded to the widest and
   each column counted as 512 cells, the 8 KiB a read spends on a column beside its cells (the splitter's builders,
-  polars' frame, a header's finding and typing), and as 1,408 under `Cut`, which spends some 22 KB on one. The row
-  that widens it past is refused (`ReadError`, naming it) before the rows are padded to it, where every row was padded
-  to the widest row's width: a header, a row of 10,000 commas and 10,000 short rows (29 KiB) held 1.7 GB before the
-  finder refused the wide row, and 100 KiB of them would have held 20 GB; a row of 100,000 commas alone built a 330 MB
-  frame, and 2 GB under `Cut`; and a 1 MB body of 380,000 columns built a 1 GB frame. Each is now refused in under 0.1
-  s, holding under 10 MB. A file of rows as wide as each other holds at most a cell a byte; of 6,793 text files read
-  as CSV, none takes more than 6% of the bound, or 13% under `Cut`'s count, and a wide panel of daily prices (5,661
-  columns over 102 rows) takes 9%. A short, wide file reads to the bound: under 256 KiB, 2,044 columns in one row (744
-  under `Cut`), and past it a table of 3-byte cells of 47 rows or more, however wide (128 under `Cut`).
+  polars' frame, a header's finding and typing), and as 1,408 under `Cut` and 1,280 under `Noted`, which spend some 24
+  and 20 KB on one; under `Titled`, `Preamble`, `Sectioned` and `Headerless` a read spends 9 to 10 KB, and under `Found`
+  13. The row that widens it past is refused (`ReadError`, naming it) before the rows are padded to it, where every row
+  was padded to the widest row's width: a header, a row of 10,000 commas and 10,000 short rows (29 KiB) held 1.7 GB
+  before the finder refused the wide row, and 100 KiB of them would have held 20 GB; a row of 100,000 commas alone built
+  a 330 MB frame, and 2 GB under `Cut`; and a 1 MB body of 380,000 columns built a 1 GB frame. Each is now refused in
+  under 0.1 s, holding under 10 MB. A file of rows as wide as each other holds at most a cell a byte; of 6,793 text
+  files read as CSV, none takes more than 6% of the bound, or 13% under `Cut`'s count, and a wide panel of daily prices
+  (5,661 columns over 102 rows) takes 9%. A short, wide file reads to the bound: under 256 KiB, 2,044 columns in one row
+  (744 under `Cut`), and past it a table of 3-byte cells of 47 rows or more, however wide (128 under `Cut`).
 
 **A CSV is split a thread a core.** A body of 1 MiB or more is cut in a piece a core, each after a LF, and split on
 its own thread as though a row starts there. Each cut is checked once the pieces are split: a row a cut fell inside (a

@@ -308,9 +308,11 @@ def test_split_csv_refuses_a_body_not_utf8() -> None:
 
 
 def test_the_bound_s_figures_are_the_native_core_s() -> None:
-    """The bound a body is split to, which ``Cut`` holds its grid to beside the splitter, reads its figures here."""
-    figures = (_native.CELLS_A_BYTE, _native.FEWEST_CELLS, _native.COLUMN_CELLS, _native.CUT_COLUMN_CELLS)
-    assert figures == (4, 1 << 20, 512, 1408)
+    """The bound a body is split to, which ``Cut`` and ``Noted`` hold their grids to beside the splitter, reads its
+    figures here.
+    """
+    figures = (_native.CELLS_A_BYTE, _native.FEWEST_CELLS, _native.COLUMN_CELLS)
+    assert (*figures, _native.CUT_COLUMN_CELLS, _native.NOTED_COLUMN_CELLS) == (4, 1 << 20, 512, 1408, 1280)
 
 
 def _padded(rows: int, width: int) -> bytes:
