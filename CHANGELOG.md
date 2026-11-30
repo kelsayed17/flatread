@@ -254,6 +254,19 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `table_header`, `table_cells` and `cell_text`, the helpers an `Html` subclass lays a table out by, each loading the
   HTML parser on its first use, and `Root`, the root an `XmlRecords`' namespaces callable is handed, where each was
   private to `flatread._html` or `flatread._markup`.
+- **A `Table`'s frames agree**, its kinds', floats' and moments' columns its text's, in order, and its rows as many
+  as its numbers: a table built otherwise raises `LayoutError`, naming the frame, where a finder or a header rule of
+  one's own that renamed a sheet's table's text alone (`dataclasses.replace(table, cells=...)`) made the engine raise
+  polars' `ColumnNotFoundError`. `Table.renamed` and `Table.selected` rename and pick a table's columns in every frame.
+- **A source's or a format's `each` may return its parts as any iterable**, a list or a tuple, where the reader
+  called `close` on it and raised `AttributeError`; one that has `close` (a generator) is closed as before. A body of
+  no parts raises `EmptyBodyError` (`the source found no part in the body`), or reads as no rows under `empty=True`,
+  where it raised `the body is a header and no rows`, and polars' `ValueError` under `empty=True`.
+- **`Lines.slice` and `Cells.slice` are Python's slice**, a negative start counted from the end, as their docstrings
+  say: `slice(-2, -1)` is the last row but one, where it read the last two.
+- **`flatread.extend` exports `records_of`**, the grid a format that knows its labels returns (a document's records),
+  where it was private to `flatread._stages`. `Pdf`'s docstring says that its first read replaces three of pdfminer's
+  stream decoders for every caller in the process, each pdfminer's own outside a flatread read.
 - **`Text` and `Fixed` take `blank_rows`**, as `Csv` and `Sheet` do, carried on the grid and held by every finder that
   reads a table's rows to its end: `"refuse"` (the default) raises `ReadError` naming its line, `"drop"` reads no row,
   and `"keep"` a row of no values. A fixed-width blank line refused raises that `ReadError`, a CSV's, where it raised

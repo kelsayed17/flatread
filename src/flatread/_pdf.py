@@ -1,6 +1,7 @@
 """A PDF's text layer read safely, each page's characters grouped into lines.
 
-Importing it replaces pdfminer's Flate and LZW decoders with ones that stop at the read's cap.
+Importing it replaces pdfminer's Flate and LZW decoders, for every caller of pdfminer in the process, with ones that
+stop at the read's cap during a read of this module's (:func:`text_layer`) and are pdfminer's own outside one.
 """
 
 import contextvars

@@ -176,7 +176,8 @@ class Reader[RowT: msgspec.Struct]:
     def _parts(self, body: bytes) -> tuple[pl.DataFrame, ReadContext]:
         """Read each of the body's parts as a file of its own, its name stating fields, and concatenate them.
 
-        A part of no rows is an answer: the reader's *empty* judges the parts' found tables as one.
+        A part of no rows is an answer: the reader's *empty* judges the parts' found tables as one. A body of no parts
+        raises ``EmptyBodyError``, unless the reader takes a table of none, which reads it as no rows.
         """
         parts, found, read = [], 0, self._context(body)
         # A panic opening the parts (a workbook its every sheet's read from, a zip's next member) is no part's.
@@ -189,8 +190,11 @@ class Reader[RowT: msgspec.Struct]:
                 frame, rows = self._part(opened, read, format, empty=True)
                 parts.append(frame)
                 found += rows
+        if not parts and not self._empty:
+            msg = f"the {'source' if self._parted is self._source else 'format'} found no part in the body"
+            raise EmptyBodyError(msg)
         _check_empty(found, empty=self._empty)
-        return pl.concat(parts), read
+        return pl.concat(parts) if parts else pl.DataFrame(schema=self._engine.dtypes), read
 
     def _each(
         self, body: bytes, read: ReadContext
@@ -198,14 +202,14 @@ class Reader[RowT: msgspec.Struct]:
         """Yield each part's match, its stream's opener and its format: a source's members, or the file's own parts."""
         if self._parted is self._source:
             members = typing.cast("_Parts[contextlib.AbstractContextManager[Stream]]", self._source.each(body))  # ty: ignore[unresolved-attribute]
-            with contextlib.closing(members) as each:
+            with _closing(members) as each:
                 for match, opened in each:
                     yield match, opened, self._format
             return
         with self._opened(body, read) as stream:  # the one file, its parts read from it in turn (a workbook's sheets)
             data = stream.read()
         formats = typing.cast("_Parts[Parser]", self._format.each(data))  # ty: ignore[unresolved-attribute] (every's)
-        with contextlib.closing(formats) as each:
+        with _closing(formats) as each:
             for match, format in each:  # noqa: A001 (the part's format)
                 yield match, contextlib.nullcontext(io.BytesIO(data)), format
 
@@ -515,8 +519,18 @@ def _check_spilled(format: Parser, table: TableFinder, engine: Engine[typing.Any
         raise LayoutError(msg)
 
 
-#: What a stage read part by part yields: each part's match (its name the matched string) and what reads it.
-type _Parts[T] = Generator[tuple[re.Match[str], T]]
+#: What a stage read part by part returns: each part's match (its name the matched string) and what reads it.
+type _Parts[T] = Iterable[tuple[re.Match[str], T]]
+
+
+@contextlib.contextmanager
+def _closing[T](parts: _Parts[T]) -> Generator[_Parts[T]]:
+    """Yield *parts*, a stage's ``each``, and close it after if it has ``close`` (a generator's), as it ended or not."""
+    try:
+        yield parts
+    finally:
+        if (close := getattr(parts, "close", None)) is not None:
+            close()
 
 
 def _check_empty(found: int, *, empty: bool) -> None:

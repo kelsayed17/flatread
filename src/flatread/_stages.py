@@ -176,7 +176,11 @@ def _raw(text: pl.DataFrame, kinds: pl.DataFrame) -> pl.Series:
 
 
 def records_of(text: pl.DataFrame) -> Cells:
-    """Return the cells grid of a format that knows its labels: *text*'s columns, every row a row, all of it text."""
+    """Return the cells grid of a format that knows its labels: *text*'s columns, every row a row, all of it text.
+
+    *text* is a String frame under the labels the format read (a document's records', a column a record lacks null):
+    the grid's header is its columns, each row numbered from 1, with no raw text.
+    """
     return Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height), header=text.columns)
 
 
@@ -952,6 +956,11 @@ class Pdf:
 
     No header names a PDF's columns: each record holds its cells by field name, and the grid's header is the row
     struct's labels. A record naming a field the struct lacks is a fault of the reader, raised as ``LayoutError``.
+
+    The first PDF read loads pdfminer.six (the pdf extra) and replaces three of its stream decoders, in
+    ``pdfminer.pdftypes``, for every caller in the process (``zlib.decompress``, ``decompress_corrupted`` and
+    ``lzwdecode``): during a flatread read each stops at the read's caps, and outside one each is pdfminer's own, so
+    another caller of pdfminer reads as it did.
     """
 
     #: A PDF's text is in the encodings its fonts declare: its reader takes no ``Transcoded`` source.
@@ -2000,7 +2009,7 @@ class Cut:
         """
         cells = self._cells(grid)
         first, past = self.band
-        cells = _columns(cells, cells.cells.columns[first:past])
+        cells = cells.selected(cells.cells.columns[first:past])
         nulls = list(read.null_values)
         text = cells.cells.with_columns(
             pl.when((pl.all().str.strip_chars() != "") & ~pl.all().is_in(nulls)).then(pl.all()).name.keep()
@@ -2032,7 +2041,7 @@ class Cut:
             msg = f"row {row} holds a cell past the header {header!r}, which no column of the table is"
             raise ReadError(msg, row=row)
         kept = judged.columns[: len(header)]
-        rows = _columns(below, kept)
+        rows = below.selected(kept)
         if kept:
             filled = ~judged.select(pl.all_horizontal(pl.col(kept).is_null())).to_series()
             rows = rows.with_frames(
@@ -2040,8 +2049,7 @@ class Cut:
             )
         _check_header(header)
         named = _unique(header)
-        frames = [None if f is None else f.rename(dict(zip(kept, named, strict=True))) for f in rows.frames()]
-        return _matched(rows.with_frames(frames, rows.numbers), self.header, read)
+        return _matched(rows.renamed(dict(zip(kept, named, strict=True))), self.header, read)
 
     def _cells(self, grid: Grid) -> Table:
         """Return *grid* as a table of its columns ``0``, ``1``, ..., each cell as written."""
@@ -2262,11 +2270,6 @@ class Found:
 def _written(cells: pl.DataFrame, widths: pl.Series, place: int) -> list[str]:
     """Return row *place*'s cells as written, to its width, an empty one ``""``."""
     return [cell or "" for cell in cells.row(place)[: int(widths[place])]]
-
-
-def _columns(table: Table, names: Sequence[str]) -> Table:
-    """Return *table*'s columns *names*, in every frame."""
-    return table.with_frames([None if f is None else f.select(names) for f in table.frames()], table.numbers)
 
 
 def _sliced(table: Table, at: int, length: int | None = None) -> Table:
