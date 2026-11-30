@@ -20,17 +20,16 @@ const DIFAT_SECTOR: u32 = 0xFFFF_FFFC;
 const RESERVED: u32 = 0xFFFF_FFFA;
 const MINI_SECTOR: u64 = 64;
 const MINI_CUTOFF: u64 = 4096;
-/// The most DIFAT ids calamine may reserve room for as it opens a document, 4 bytes each: it reads their count from
-/// the header's 32 bits at offset 62, half the mini FAT's first sector and half its count, unchecked. 2^23 is a mini
-/// FAT of under 128 sectors, a mini stream under 1 MiB.
-const DIFAT_IDS_MAX: u32 = 1 << 23;
-/// The streams calamine reads a workbook from, the first of them the document holds, in turn: an Excel 97's, a 95's.
-const WORKBOOK_STREAMS: [&str; 4] = ["Workbook", "Book", "WORKBOOK", "BOOK"];
+/// The streams calamine reads a workbook from, the first of them the document holds, in turn, in any case: an Excel
+/// 97's, a 95's.
+const WORKBOOK_STREAMS: [&str; 2] = ["Workbook", "Book"];
 
 /// The BIFF records calamine reads as it opens a workbook: the globals' BOUNDSHEETs, each placing a sheet in the
 /// stream, to their EOF; each sheet's DIMENSIONS, by which calamine reserves room for its cells, and its cells (a BLANK
 /// or MULBLANK it does not read), each record opening with its row and column, a MULRK a run of them; a STRING, a
-/// formula's text, is a cell at the place of the FORMULA before it, A1 before any.
+/// formula's text, is a cell at the place of the FORMULA before it, A1 before any. A sheet's BOF past its first opens
+/// a substream nested in it (an embedded chart's), whose records, to its own EOF, are none of the sheet's.
+const BOF: u16 = 0x0809;
 const BOUNDSHEET: u16 = 0x0085;
 const EOF: u16 = 0x000A;
 const DIMENSIONS: u16 = 0x0200;
@@ -111,6 +110,7 @@ fn span(stream: &[u8], place: u64, stop: u64, bounds: Bounds) -> Result<(i64, i6
     let end = stream.len() as u64;
     let (mut at, mut formula) = (place, (0_i64, 0_i64));
     let (mut low_row, mut low_column, mut high_row, mut high_column) = (1_i64 << 32, 1_i64 << 32, -1_i64, -1_i64);
+    let (mut opened, mut nested) = (false, 0_usize); // the sheet's own BOF read, and the substreams it is inside
     while at + 4 <= end {
         if at >= stop {
             return Err(overlap());
@@ -122,8 +122,20 @@ fn span(stream: &[u8], place: u64, stop: u64, bounds: Bounds) -> Result<(i64, i6
         }
         let data = here + 4;
         at += 4 + size as u64;
+        if nested > 0 {
+            nested = match kind {
+                BOF => nested + 1,
+                EOF => nested - 1,
+                _ => nested,
+            };
+            continue;
+        }
         let (row, first, last);
-        if is_cell(kind) && size >= 4 {
+        if kind == BOF {
+            nested += usize::from(opened);
+            opened = true;
+            continue;
+        } else if is_cell(kind) && size >= 4 {
             (row, first) = (i64::from(word(stream, data)), i64::from(word(stream, data + 2)));
             last = if kind == MULRK { first + run(stream, data, size) - 1 } else { first };
             if kind == FORMULA {
@@ -161,13 +173,14 @@ fn run(stream: &[u8], at: usize, size: usize) -> i64 {
 }
 
 /// The rows and columns a DIMENSIONS record's *data* has calamine reserve room for, as it reads them. A BIFF8 record's
-/// rows are 32 bits, a BIFF5 one's 16; its last row and column are one past the sheet's, and a first column past
-/// [`COLUMN_U`], or past the last, is read as 0. A last row before the first wraps the rows at 2^32, as calamine's
-/// subtraction does. `None` for a record of another size, which calamine refuses with its workbook.
+/// rows are 32 bits, a BIFF5 one's 16 (one of 16 bytes is a BIFF8 one, its last two ignored); its last row and column
+/// are one past the sheet's, and a first column past [`COLUMN_U`], or past the last, is read as 0. A last row before
+/// the first wraps the rows at 2^32, as calamine's subtraction does. `None` for a record of another size, which
+/// calamine refuses with its workbook.
 fn declared(data: &[u8]) -> Option<(i64, i64)> {
     let (first, last, mut low, high) = match data.len() {
         10 => (word(data, 0).into(), word(data, 2).into(), word(data, 4).into(), u32::from(word(data, 6))),
-        14 => (double(data, 0), double(data, 4), word(data, 8).into(), u32::from(word(data, 10))),
+        14 | 16 => (double(data, 0), double(data, 4), word(data, 8).into(), u32::from(word(data, 10))),
         _ => return None,
     };
     if low > COLUMN_U || high < low {
@@ -253,19 +266,6 @@ impl<'a> Compound<'a> {
             mini: Vec::new(),
             mini_fat: None,
         };
-        // calamine reserves room for as many FAT ids as the header counts FAT sectors, and for DIFAT ids by the count
-        // it reads at offset 62, each unchecked: on a host that does not overcommit, a failed reservation aborts.
-        let (fats, difat_ids) = (double(body, 44), double(body, 62));
-        if u64::from(fats) > last {
-            return Err(not_compound(&format!(
-                "its header counts {fats} FAT sectors, more than the {last} sectors it holds"
-            )));
-        }
-        if difat_ids > DIFAT_IDS_MAX {
-            return Err(not_compound(&format!(
-                "its header has calamine reserve {difat_ids} DIFAT ids, past {DIFAT_IDS_MAX}"
-            )));
-        }
         let (mut difat, mut sid, mut seen) =
             (words(&body[76..HEADER]).collect::<Vec<_>>(), double(body, 68), HashSet::new());
         while sid < RESERVED {
@@ -281,10 +281,8 @@ impl<'a> Compound<'a> {
             fat.extend(words(compound.sector(id, Sectors::Own)?));
         }
         compound.fat = fat;
+        // A last entry cut short calamine drops: the directory is its whole entries.
         let directory = compound.chain(double(body, 48), Table::Fat, None, Sectors::Own)?;
-        if directory.is_empty() || directory.len() % 128 != 0 {
-            return Err(not_compound("its directory is no whole entries"));
-        }
         for entry in directory.as_chunks::<128>().0 {
             let units = entry[..64].as_chunks::<2>().0.iter().map(|&unit| u16::from_le_bytes(unit));
             let name: String = char::decode_utf16(units).map(|unit| unit.unwrap_or('\u{FFFD}')).collect();
@@ -293,7 +291,7 @@ impl<'a> Compound<'a> {
             // A stream's length: 32 bits beside sectors of 512 bytes, 64 beside sectors of 4,096.
             compound.lengths.push(if size == HEADER as u64 { u64::from(double(entry, 120)) } else { quad(entry, 120) });
         }
-        if word(body, 26) != 3 && compound.starts[0] == END_OF_CHAIN {
+        if compound.starts.is_empty() || (word(body, 26) != 3 && compound.starts[0] == END_OF_CHAIN) {
             return Err(not_compound("its root directory is empty"));
         }
         // The mini stream, the root's, and the mini FAT, which calamine reads as it opens a document listing a mini FAT.
@@ -347,9 +345,11 @@ impl<'a> Compound<'a> {
         Ok(out)
     }
 
-    /// The workbook stream calamine reads, the first of [`WORKBOOK_STREAMS`] held, or `None`.
+    /// The workbook stream calamine reads, the first of [`WORKBOOK_STREAMS`] held, in any case, or `None`.
     fn workbook(&self) -> Result<Option<Vec<u8>>, String> {
-        let Some(found) = WORKBOOK_STREAMS.iter().find_map(|stream| self.names.iter().position(|name| name == stream))
+        let named = |name: &String, stream: &str| name.as_bytes().eq_ignore_ascii_case(stream.as_bytes());
+        let Some(found) =
+            WORKBOOK_STREAMS.iter().find_map(|stream| self.names.iter().position(|name| named(name, stream)))
         else {
             return Ok(None);
         };

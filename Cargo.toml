@@ -18,8 +18,8 @@ arrow-array = { version = "60.2", features = ["ffi"] }
 arrow-buffer = "60.2"
 arrow-schema = "60.2"
 # A workbook's sheets, each read in one parse (rust/sheet.rs). Held exactly: rust/xls.rs and rust/xlsx.rs bound what it
-# reads by reading it as it does, so a new release is measured and its reading audited before it lands (the design's
-# note beside its pin).
+# reads by reading it as it does, so a release is timed and its reading audited before it lands, as 0.38.0's was
+# (docs/design/native-core-and-1.0-api.md, "calamine's pin").
 calamine = "=0.38.0"
 memchr = "2"
 pyo3 = { version = "0.30.1", features = ["extension-module"] }

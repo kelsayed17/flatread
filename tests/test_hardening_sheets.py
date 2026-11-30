@@ -693,15 +693,19 @@ def test_a_compound_document_calamine_cannot_read_or_would_loop_in_is_refused(bo
         _grid(body)
 
 
-def test_a_compound_documents_looping_difat_or_cut_directory_is_refused() -> None:
-    """A DIFAT sector naming itself the next, and a directory chained to a last sector cut short of its 512 bytes."""
+def test_a_compound_documents_looping_difat_or_cut_directory_is_read_as_calamine_reads_it() -> None:
+    """A DIFAT sector naming itself the next, refused; a directory's last entry cut short, which calamine drops, read.
+
+    A directory of no whole entry is refused, as calamine finds no root in it.
+    """
     difat = compound({"Workbook": _STREAM}, difat=True)
     last = len(difat) // 512 - 2  # the DIFAT sector, the last; its last word names the next
     with pytest.raises(ReadError, match=rf"its DIFAT loops at sector {last}$"):
         _grid(with_word(difat, 512 + 512 * last + 508, last))
     final = len(_OWN) // 512 - 2  # the last sector, the workbook stream's
-    with pytest.raises(ReadError, match=r"its directory is no whole entries$"):
-        _grid(with_word(_OWN, 512 + 4 * 1, final)[:-10])
+    assert _grid(with_word(_OWN, 512 + 4 * 1, final)[:-10], "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
+    with pytest.raises(ReadError, match=r"its root directory is empty$"):
+        _grid(with_word(_OWN, 48, final)[: -(512 - 100)])
 
 
 # --- A BIFF3 or BIFF4 error cell, refused as an .xlsx one is ---
@@ -953,30 +957,48 @@ def test_a_mulrk_run_is_read_as_calamine_reads_it_and_one_it_refuses_places_no_m
 
 
 @pytest.mark.parametrize(
-    ("body", "why"),
+    "body",
     [
-        pytest.param(with_word(_OWN, 44, 11), None, id="as many FAT sectors as sectors"),
-        pytest.param(
-            with_word(_OWN, 44, 12),
-            "its header counts 12 FAT sectors, more than the 11 sectors it holds",
-            id="one more",
-        ),
-        pytest.param(with_word(_TINY, 64, 128), None, id="2^23 DIFAT ids"),
-        pytest.param(
-            with_word(_TINY, 64, 129), "its header has calamine reserve 8454144 DIFAT ids, past 8388608", id="past them"
-        ),
+        pytest.param(with_word(_OWN, 44, 12), id="more FAT sectors than it holds"),
+        pytest.param(with_word(_TINY, 64, 129), id="a mini FAT the DIFAT's count was misread by"),
     ],
 )
-def test_a_compound_documents_header_is_held_to_what_calamine_reserves_room_for(body: bytes, why: str | None) -> None:
-    """Room calamine reserves for FAT ids, by its count of FAT sectors, and for DIFAT ids, by offset 62's 32 bits.
+def test_a_compound_documents_header_counts_calamine_reserves_no_room_by_read(body: bytes) -> None:
+    """Room calamine 0.36.1 reserved by its count of FAT sectors and by offset 62's 32 bits, which 0.38 does not."""
+    assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
 
-    The 32 bits are half the mini FAT's first sector and half its count, which calamine reads as the DIFAT's count.
-    """
-    if why is None:
-        assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
-        return
-    with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}$"):
-        _grid(body, "S")
+
+def _bound(body: bytes) -> str | None:
+    """Return why the .xls *body* is refused before calamine opens it, or ``None``: the bound's own refusal alone."""
+    return _excel._native.check_xls(body, _excel._SPAN_MAX, _excel._COLUMNS_MAX)
+
+
+def _named(name: str) -> bytes:
+    """Return a compound document of a workbook stream named *name*: a sheet of a cell at A1, another far from it."""
+    sheet = _bof(0x0010) + _number(0, 0) + _number(65_535, 255) + _END
+    return compound({name: _globals(len(_globals(0))) + sheet})
+
+
+@pytest.mark.parametrize("name", ["Workbook", "WORKBOOK", "wOrKbOoK", "book", "BOOK"])
+def test_an_xls_workbook_stream_is_found_in_any_case_and_bounded(name: str) -> None:
+    """The Workbook stream, else the Book stream, which calamine 0.38 finds in any case: each bounded as it is read."""
+    assert (_bound(_named(name)) or "").startswith("a sheet of the workbook spans 65536 rows by 256 columns")
+
+
+def test_a_sheets_nested_substream_is_none_of_its_cells_and_its_cells_past_it_are() -> None:
+    """An embedded chart's records, between a BOF and its EOF in the sheet, which calamine 0.38 skips, reading on."""
+    far, near = _bof(0x0020) + _number(65_535, 255) + _END, _bof(0x0020) + _number(1, 1) + _END
+    inside = _book(_number(0, 0) + far + _number(3, 3))  # 0.36.1 read the chart's cell far from them, and its EOF last
+    assert _grid(inside, "S").shape == (4, 4)
+    past = _book(_number(0, 0) + near + _number(65_535, 255))  # 0.36.1 read none past the chart's EOF
+    assert (_bound(past) or "").startswith("a sheet of the workbook spans 65536 rows by 256 columns")
+
+
+def test_a_dimensions_record_of_16_bytes_is_read_as_biff8s() -> None:
+    """Read as BIFF8's 14 bytes, its last two ignored, as calamine 0.38 reads it, where 0.36.1 refused it."""
+    sixteen = _record(0x0200, struct.pack("<IIHHHH", 0, 2**23 + 1, 0, 1, 0, 0))
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 8388609 rows"):
+        _grid(_book(sixteen + _number(0, 0)), "S")
 
 
 # --- A text cell written as a number, and a word for none the strict load reads as none ---

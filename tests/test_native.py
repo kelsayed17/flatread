@@ -1085,6 +1085,8 @@ _CELLS = st.one_of(
         st.sampled_from([0x0203, 0x00BD, 0x0006, 0x0001]),
         st.integers(0, 5),
     ),
+    st.just(_biff(0x0809, bytes(16))),  # a substream nested in the sheet opens, an embedded chart's
+    st.just(_biff(0x000A, b"")),  # and closes, or the sheet ends
 )
 #: Words a tampered document holds: a sector near the first, each of the ids that end or mark a chain, and past them.
 _WORDS = st.one_of(st.integers(0, 12), st.sampled_from([0xFFFF_FFFE, 0xFFFF_FFFF, 0xFFFF_FFFD, 0xFFFF_FFFC, 129 << 16]))
@@ -1108,8 +1110,8 @@ def _xls_bodies(draw: st.DrawFn) -> bytes:
     stream = _biff(0x0809, bytes(16)) + bounds + _biff(0x000A, b"") * (draw(st.integers(0, 4)) > 0) + b"".join(parts)
     if draw(st.integers(0, 4)) == 0:  # cut short
         stream = stream[: draw(st.integers(0, len(stream)))]
-    shift = draw(st.sampled_from([9, 9, 12]))
-    streams = {"Workbook": stream} if shift == 9 else {"Workbook": stream, "x": b"tiny"}
+    shift, name = draw(st.sampled_from([9, 9, 12])), draw(st.sampled_from(["Workbook", "wOrKbOoK", "BOOK", "Bookx"]))
+    streams = {name: stream} if shift == 9 else {name: stream, "x": b"tiny"}
     body = compound(streams, shift=shift, difat=draw(st.booleans()) and shift == 9)
     size, fats = 1 << shift, struct.unpack_from("<I", body, 44)[0]
     directory = size + size * fats  # where the builder writes the directory, past the FAT's sectors

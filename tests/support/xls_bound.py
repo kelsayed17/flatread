@@ -18,7 +18,9 @@ from flatread.errors import ReadError
 #: globals' BOUNDSHEETs, each placing a sheet in the stream, to their EOF; then each sheet from its place to its EOF,
 #: its DIMENSIONS, by which calamine reserves room for its cells, and its cells (a BLANK or MULBLANK it does not read),
 #: each record opening with its row and column, a MULRK a run of them; a STRING, a formula's text, is a cell at the
-#: place of the FORMULA before it, A1 before any.
+#: place of the FORMULA before it, A1 before any. A sheet's BOF past its first opens a substream nested in it (an
+#: embedded chart's), whose records, to its own EOF, are none of the sheet's.
+_BOF: Final = 0x0809
 _BOUNDSHEET: Final = 0x0085
 _EOF: Final = 0x000A
 _DIMENSIONS: Final = 0x0200
@@ -52,12 +54,9 @@ _DIFAT_SECTOR: Final = 0xFFFF_FFFC
 _RESERVED: Final = 0xFFFF_FFFA
 _MINI_SECTOR: Final = 64
 _MINI_CUTOFF: Final = 4096
-#: The most DIFAT ids calamine may reserve room for as it opens a document, 4 bytes each: it reads their count from the
-#: header's 32 bits at offset 62, half the mini FAT's first sector and half its count, unchecked. 2^23 is a mini FAT
-#: of under 128 sectors, a mini stream under 1 MiB.
-_DIFAT_IDS_MAX: Final = 2**23
-#: The streams calamine reads a workbook from, the first of them the document holds, in turn: an Excel 97's, a 95's.
-_WORKBOOK_STREAMS: Final = ("Workbook", "Book", "WORKBOOK", "BOOK")
+#: The streams calamine reads a workbook from, the first the document holds, in turn, in any case: an Excel 97's, a
+#: 95's.
+_WORKBOOK_STREAMS: Final = (b"workbook", b"book")
 
 
 def _words(chunk: bytes | memoryview) -> list[int]:
@@ -82,13 +81,6 @@ class _Compound:
         if len(body) < self.size:
             _not_compound("its header is cut")
         self.data, self.last = memoryview(body)[self.size :], len(body) // self.size
-        # calamine reserves room for as many FAT ids as the header counts FAT sectors, and for DIFAT ids by the count it
-        # reads at offset 62, each unchecked: on a host that does not overcommit, a failed reservation aborts.
-        fats, difat_ids = struct.unpack_from("<I", body, 44)[0], struct.unpack_from("<I", body, 62)[0]
-        if fats > self.last:
-            _not_compound(f"its header counts {fats} FAT sectors, more than the {self.last} sectors it holds")
-        if difat_ids > _DIFAT_IDS_MAX:
-            _not_compound(f"its header has calamine reserve {difat_ids} DIFAT ids, past {_DIFAT_IDS_MAX}")
         difat, sid, seen = _words(body[76:_HEADER]), struct.unpack_from("<I", body, 68)[0], set()
         while sid < _RESERVED:  # each DIFAT sector's last word is the next one's
             if sid in seen:
@@ -97,16 +89,15 @@ class _Compound:
             difat += _words(self.sector(sid))
             sid = difat.pop()
         self.fat = [word for sid in difat if sid < _DIFAT_SECTOR for word in _words(self.sector(sid))]
+        # A last entry cut short calamine drops: the directory is its whole entries.
         directory = self.chain(struct.unpack_from("<I", body, 48)[0], self.fat)
-        if not directory or len(directory) % 128:
-            _not_compound("its directory is no whole entries")
-        entries = [directory[at : at + 128] for at in range(0, len(directory), 128)]
+        entries = [directory[at : at + 128] for at in range(0, len(directory) - 127, 128)]
         self.names = [entry[:64].decode("utf-16-le", "replace").partition("\x00")[0] for entry in entries]
         self.starts = [struct.unpack_from("<I", entry, 116)[0] for entry in entries]
         # A stream's length: 32 bits beside sectors of 512 bytes, 64 beside sectors of 4,096.
         wide = "<I" if self.size == _HEADER else "<Q"
         self.lengths = [struct.unpack_from(wide, entry, 120)[0] for entry in entries]
-        if struct.unpack_from("<H", body, 26)[0] != 3 and self.starts[0] == _END_OF_CHAIN:
+        if not self.starts or (struct.unpack_from("<H", body, 26)[0] != 3 and self.starts[0] == _END_OF_CHAIN):
             _not_compound("its root directory is empty")
         # The mini stream, the root's, and the mini FAT, which calamine reads as it opens a document listing a mini FAT.
         first, count = struct.unpack_from("<II", body, 60)
@@ -137,7 +128,8 @@ class _Compound:
 
     def workbook(self) -> bytes | None:
         """Return the workbook stream calamine reads, the first of :data:`_WORKBOOK_STREAMS` held, or ``None``."""
-        found = next((self.names.index(name) for name in _WORKBOOK_STREAMS if name in self.names), None)
+        named = [name.encode().lower() for name in self.names]  # bytes.lower(): ASCII's letters alone, as calamine's
+        found = next((named.index(stream) for stream in _WORKBOOK_STREAMS if stream in named), None)
         if found is None:
             return None
         if self.lengths[found] >= _MINI_CUTOFF:
@@ -207,6 +199,7 @@ def _span(stream: bytes, end: int, place: int, stop: int) -> tuple[int, int]:
     unpack, at, formula = _HEAD.unpack_from, place, (0, 0)  # formula: a STRING's place, the FORMULA's before it
     low_row = low_column = 1 << 32
     high_row = high_column = -1
+    opened, nested = False, 0  # the sheet's own BOF read, and the substreams it is inside
     while at + 4 <= end:
         if at >= stop:
             _overlap()
@@ -214,6 +207,12 @@ def _span(stream: bytes, end: int, place: int, stop: int) -> tuple[int, int]:
         if at + 4 + size > end:
             break
         data, at = at + 4, at + 4 + size
+        if nested:
+            nested += (kind == _BOF) - (kind == _EOF)
+            continue
+        if kind == _BOF:
+            nested, opened = nested + opened, True
+            continue
         if kind in _BIFF_CELLS and size >= 4:
             last = first + _run(stream, data, size) - 1 if kind == _MULRK else first
             if kind == _FORMULA:
@@ -254,14 +253,15 @@ def _run(stream: bytes, at: int, size: int) -> int:
 def _declared(data: bytes) -> tuple[int, int] | None:
     """Return the rows and columns a DIMENSIONS record's *data* has calamine reserve room for, as it reads them.
 
-    A BIFF8 record's rows are 32 bits, a BIFF5 one's 16; its last row and column are one past the sheet's, and a first
-    column past :data:`_COLUMN_U`, or past the last, is read as 0. A last row before the first wraps the rows at 2^32,
-    as calamine's subtraction does. ``None`` for a record of another size, which calamine refuses with its workbook.
+    A BIFF8 record's rows are 32 bits, a BIFF5 one's 16 (one of 16 bytes is a BIFF8 one, its last two ignored); its last
+    row and column are one past the sheet's, and a first column past :data:`_COLUMN_U`, or past the last, is read as 0.
+    A last row before the first wraps the rows at 2^32, as calamine's subtraction does. ``None`` for a record of another
+    size, which calamine refuses with its workbook.
     """
     match len(data):
         case 10:
             first, last, low, high = _word(data, 0), _word(data, 2), _word(data, 4), _word(data, 6)
-        case 14:
+        case 14 | 16:
             first, last, low, high = _word(data, 0, 4), _word(data, 4, 4), _word(data, 8), _word(data, 10)
         case _:
             return None
