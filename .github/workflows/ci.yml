@@ -157,6 +157,12 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - run: uv audit --frozen --preview-features audit-command
+      # The native core's crates (Cargo.lock), against RustSec's advisories, which carry GitHub's on crates and more: the
+      # lock of calamine 0.36.1 and zip 8.6.0 fails on nine, the five Dependabot raised among them.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit@0.23.0
+      - run: cargo audit
 
   zizmor:
     name: Workflow security audit
