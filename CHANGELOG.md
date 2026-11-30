@@ -396,13 +396,13 @@ the body. A sheet reads as it did, but for these:
   for word the Python it ports, which a hypothesis test holds it to: a million-cell sheet's in 5 ms, where Python's
   took 220, and a sheet's read end to end in 64 ms where it took 283.
 - **A sheet's span is held to what a read spends on a column**, as a CSV's grid is, as each cell is read: its rows, each
-  column counted as 2,176 cells more, the 34 KiB a read spends on a filled sheet column (the native reader's builders
-  some 18 KB of it, the four frames 3.5 and the rows' text 7 to 12), at most 4 cells a byte of the workbook (2^20 for
-  one under 256 KiB). A few cells far apart span a grid a read spends that on before any finder reads it: a 2 KB
-  workbook of two cells 16,384 columns apart took 212 MiB under `Header` and 426 MiB under `Cut`, and a 1.6 MB one of
-  6,000 filled columns over 3 rows 203 MiB; each is now refused as its cells are read, holding under 1 MiB. The 33
-  sheets of the 17 publishers' workbooks measured take at most 7% of the bound. A sheet of 2,000 numeric columns reads
-  from some 60 rows, and one of 16,384 columns over 100 rows (15 MB) takes 64% of the bound.
+  column counted as 704 cells more, the 11 KiB a read spends on a filled sheet column (its grid some 4 KB of it, the
+  header's finding and a long table's stacking the rest), at most 4 cells a byte of the workbook (2^20 for one under
+  256 KiB). A few cells far apart span a grid a read spends that on before any finder reads it: a 2 KB workbook of two
+  cells 16,384 columns apart took 212 MiB under `Header` and 426 MiB under `Cut`, and is now refused as its cells are
+  read, holding under 1 MiB. The 33 sheets of the 17 publishers' workbooks measured take at most 2.5% of the bound. A
+  sheet of 2,000 numeric columns reads from 21 rows (50 rows of them, 0.9 MB, take 43% of the bound and read in 51
+  MiB), and one of 16,384 columns over 100 rows (15 MB) takes 23%.
 - **A sheet's grid costs a column what its cells hold.** The native reader built each column's text, kinds, numbers
   and moments in builders of its own, a string view builder taking a block of 16 KiB for a column's first text past
   12 bytes, and polars took in each as an Arrow column of its own: a column of text cost some 18 KB, and 33 KB with

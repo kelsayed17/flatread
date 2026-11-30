@@ -796,18 +796,18 @@ def _wide(width: int) -> bytes:
 
 
 def test_a_sheet_is_held_to_what_a_read_spends_on_a_column() -> None:
-    """A few cells far apart span a grid a read spends up to 35 KB a filled column on, before any finder reads it.
+    """A few cells far apart span a grid a read spends some 11 KB a filled column on, before any finder reads it.
 
     A 2 KB workbook spanning 16,384 columns over 2 rows took 212 MiB under ``Header``, 426 MiB under ``Cut``. Its rows,
-    each column counted as 2,176 cells more, are held to 4 cells a byte of the workbook (2^20 for less), as a CSV's
-    are, as its cells are read: 481 columns over 2 rows read, 482 do not, no grid of them built.
+    each column counted as 704 cells more, are held to 4 cells a byte of the workbook (2^20 for less), as a CSV's
+    are, as its cells are read: 1,485 columns over 2 rows read, 1,486 do not, no grid of them built.
     """
     with pytest.raises(RaggedRowError, match=r"^row 2 holds a cell right of the header's last"):
-        fr.Reader(_Note, fr.Sheet()).rows(_wide(481))
-    body = _wide(482)
+        fr.Reader(_Note, fr.Sheet()).rows(_wide(1485))
+    body = _wide(1486)
     message = (
-        rf"^a sheet of the workbook spans 2 rows by 482 columns, past the 1048576 cells a workbook of {len(body)}"
-        r" bytes is read to, each column counted as 2176 more$"
+        rf"^a sheet of the workbook spans 2 rows by 1486 columns, past the 1048576 cells a workbook of {len(body)}"
+        r" bytes is read to, each column counted as 704 more$"
     )
     for table in (fr.Header(), fr.Cut()):
         with pytest.raises(ReadError, match=message):
@@ -1408,7 +1408,7 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
             id="past Z and far down",
         ),
         pytest.param(_data(_A1, '<row r="2"><c s=">" r="J1000000"><v>1</v></c></row>'), "1000000", id="> in a value"),
-        # Held first to what a read spends on a column: 512 cells each, at 4 cells a byte of the workbook (2^20 here).
+        # Held first to what a read spends on a column: 704 cells each, at 4 cells a byte of the workbook (2^20 here).
         pytest.param(
             _data(_A1, f'<row r="900000">{_TEN}</row>'),
             "900000 rows by 2 columns, past the 1048576 cells a workbook",
@@ -1421,7 +1421,7 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
         ),
         pytest.param(
             _data(f"<row>{'<c><v>1</v></c>' * 16_385}</row>"),
-            "1 rows by 482 columns, past the 1048576 cells a workbook",
+            "1 rows by 1488 columns, past the 1048576 cells a workbook",
             id="a long row",
         ),
         pytest.param(
