@@ -81,11 +81,11 @@ class NonFinite:
 class NumberText:
     """A number field whose cells a sheet may store as text: ``' 1.03'`` beside ``0.60``.
 
-    Each text cell is read as its text's number, strictly, as ``Sheet(text_numbers=True)`` reads every number field's:
-    an int's is digits after an optional ``-``, of 64 bits; a float's a decimal (``-1.03``, ``.5``; no exponent,
-    ``nan`` or ``inf``). Every other number field still refuses a text cell. A
-    field that is no int or float, or one read by a format other than ``Sheet`` (only a sheet stores a cell's kind),
-    raises ``LayoutError`` when the reader is built.
+    Each text cell is read as its text's number, strictly: an int's is digits after an optional ``-``, of 64 bits; a
+    float's a decimal (``-1.03``, ``.5``; no exponent, ``nan`` or ``inf``). A sheet that writes every figure so marks
+    each of its number fields; with ``cells=[Padded()]``, a number padded with spaces reads too. Every other number
+    field still refuses a text cell. A field that is no int or float, or one read by a format other than ``Sheet``
+    (only a sheet stores a cell's kind), raises ``LayoutError`` when the reader is built.
     """
 
 

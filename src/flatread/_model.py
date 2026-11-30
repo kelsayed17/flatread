@@ -304,7 +304,6 @@ class Parser(typing.Protocol):
     * ``exact``: the format writes each cell exactly as its value (a CSV's), so the engine trims no number cell and
       takes no text of spaces for no value;
     * ``moments``: it stores date and time cells (a sheet's), so a date-and-time or time field may name no ``Format``;
-    * ``text_numbers``: a number field's text cell is read as its text's number, strictly;
     * ``decodes``: it decodes its own bytes, in the encoding its file declares (an XML document's), so its reader takes
       no ``Transcoded`` source;
     * ``links``: it reads a cell's link, so a field may be a ``Link``;

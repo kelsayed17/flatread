@@ -668,9 +668,6 @@ class Sheet:
     #: A workbook is a zip of parts, each in the encoding it declares: its reader takes no ``Transcoded`` source.
     decodes: typing.ClassVar[bool] = True
     sheet: str | int | re.Pattern[str] | None = None
-    #: Whether the sheet writes numbers as text too (``' 1.03'`` beside ``0.60``): a number field's text cell is then
-    #: read as its text's number, strictly (with ``cells=[Padded()]``, a number padded with spaces too).
-    text_numbers: bool = False
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
     every: bool = False
     #: The workbook a read sheet by sheet opened once (:meth:`each`), which each of its sheets' parts reads from, and

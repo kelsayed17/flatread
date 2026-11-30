@@ -188,7 +188,21 @@ def test_number_cells_of_every_shape_read() -> None:
     ]
 
 
-_TEXT_NUMBERS = fr.Sheet(sheet="S", text_numbers=True)
+class _CountText(msgspec.Struct, frozen=True, gc=False):
+    """A count whose cells a sheet may store as text (``NumberText``)."""
+
+    name: Annotated[str, fr.Label("Name")]
+    count: Annotated[int | None, fr.Label("Count"), fr.NumberText()]
+
+
+class _ShareText(msgspec.Struct, frozen=True, gc=False):
+    """A share whose cells a sheet may store as text (``NumberText``)."""
+
+    name: Annotated[str, fr.Label("Name")]
+    share: Annotated[float | None, fr.Label("Share"), fr.NumberText()]
+
+
+_TEXT_NUMBERS = fr.Sheet(sheet="S")
 
 
 @pytest.mark.parametrize(
@@ -203,30 +217,30 @@ _TEXT_NUMBERS = fr.Sheet(sheet="S", text_numbers=True)
 )
 def test_a_number_text_sheet_reads_an_int_fields_text_strictly(text: str, message: str) -> None:
     with pytest.raises(ReadError, match=f"the 'Count' cell '{re.escape(text)}' {message}: row 3"):
-        fr.Reader(_Count, _TEXT_NUMBERS).rows(_sheet(1, text))
+        fr.Reader(_CountText, _TEXT_NUMBERS).rows(_sheet(1, text))
 
 
 def test_a_number_text_sheet_reads_whole_numbers_and_decimals_written_as_text() -> None:
-    assert fr.Reader(_Count, _TEXT_NUMBERS).rows(_sheet(1, "-12", "007", "9007199254740993")) == [
-        _Count("a", 1),
-        _Count("a", -12),
-        _Count("a", 7),
-        _Count("a", 9007199254740993),
+    assert fr.Reader(_CountText, _TEXT_NUMBERS).rows(_sheet(1, "-12", "007", "9007199254740993")) == [
+        _CountText("a", 1),
+        _CountText("a", -12),
+        _CountText("a", 7),
+        _CountText("a", 9007199254740993),
     ]
-    shares = fr.Reader(_Share, _TEXT_NUMBERS).rows(_sheet(0.6, "1.03", ".5", "-2", label="Share"))
+    shares = fr.Reader(_ShareText, _TEXT_NUMBERS).rows(_sheet(0.6, "1.03", ".5", "-2", label="Share"))
     assert [row.share for row in shares] == [0.6, 1.03, 0.5, -2.0]
 
 
 @pytest.mark.parametrize("text", ["1e3", "nan", "inf", "1,5"])
 def test_a_number_text_sheet_reads_a_float_fields_text_as_a_decimal_only(text: str) -> None:
     with pytest.raises(ReadError, match=f"the 'Share' cell '{re.escape(text)}' is not a number: row 3"):
-        fr.Reader(_Share, _TEXT_NUMBERS).rows(_sheet(1.5, text, label="Share"))
+        fr.Reader(_ShareText, _TEXT_NUMBERS).rows(_sheet(1.5, text, label="Share"))
 
 
 def test_a_number_text_sheet_refuses_a_number_cell_that_is_no_whole_number() -> None:
     """A number cell of ``3.0000000004``, named by every digit it holds, not its rounded text ``3``."""
     with pytest.raises(ReadError, match=r"^the 'Count' cell '3\.0000000004' is not a whole number: row 2$"):
-        fr.Reader(_Count, _TEXT_NUMBERS).rows(_sheet(3.0000000004))
+        fr.Reader(_CountText, _TEXT_NUMBERS).rows(_sheet(3.0000000004))
 
 
 # --- A whole number past 64 bits ---
@@ -1040,7 +1054,7 @@ def test_a_text_cell_written_as_a_number_is_no_number_cell(
 
 
 def test_a_number_text_sheet_reads_a_text_cell_written_as_a_number() -> None:
-    assert [row.count for row in fr.Reader(_Count, _TEXT_NUMBERS).rows(_sheet(1, "2", "-3"))] == [1, 2, -3]
+    assert [row.count for row in fr.Reader(_CountText, _TEXT_NUMBERS).rows(_sheet(1, "2", "-3"))] == [1, 2, -3]
 
 
 def test_number_cells_beside_words_for_none_and_empty_cells_read() -> None:
@@ -1619,6 +1633,13 @@ class _Item(msgspec.Struct, frozen=True, gc=False):
     count: Annotated[int, fr.Label("Count")]
 
 
+class _ItemText(msgspec.Struct, frozen=True, gc=False):
+    """An item whose count a sheet may store as text (``NumberText``)."""
+
+    name: Annotated[str, fr.Label("Name")]
+    count: Annotated[int, fr.Label("Count"), fr.NumberText()]
+
+
 class _WrittenItem(msgspec.Struct, frozen=True, gc=False):
     """An item whose name may be a number cell, which a text field reads only as written."""
 
@@ -1744,7 +1765,7 @@ _READS: list[tuple[str, fr.Reader[typing.Any], bytes, int, int]] = [
     ),
     (
         "text numbers",
-        fr.Reader(_Item, fr.Sheet(sheet="S", text_numbers=True)),
+        fr.Reader(_ItemText, fr.Sheet(sheet="S")),
         workbook({"S": [["Name", "Count"], ["a", "1"]]}),
         1,
         1,

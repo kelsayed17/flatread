@@ -115,7 +115,6 @@ class Reader[RowT: msgspec.Struct]:
             null_values=null_values,
             exact=getattr(format, "exact", False),
             moments=getattr(format, "moments", False),
-            text_numbers=getattr(format, "text_numbers", False),
         )
         self._parted, by_name = _parted(source, format, self._engine, self._table)
         #: The fields a stage states for every row, known when the reader is built (a finder's, a part's name's): no

@@ -223,11 +223,11 @@ Rows 10, 16 and 19 between the product groups are empty and stay rows of no valu
 21: 'Estimated gross notional amount outstanding, August 2 weekly snapshot, by product type and tenor (millions of USD), all participant types and currencies. Data are adjusted for double-counting of cleared trades to show a single exposure for each trade.' |  |  |  |
 ```
 
-### `Sheet(text_numbers=True)`
+### `NumberText`
 
-[`text_numbers_sheet.txt`](text_numbers_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart2_headlineCPI_contr_YoY`). Read by `Reader(Row, fr.Sheet(sheet="chart2_headlineCPI_contr_YoY", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["notes"])), cells=[fr.Padded()], null_values=["NA"])` ([`Sheet`](../../src/flatread/_stages.py)).
+[`text_numbers_sheet.txt`](text_numbers_sheet.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart2_headlineCPI_contr_YoY`). Read by `Reader(Row, fr.Sheet(sheet="chart2_headlineCPI_contr_YoY"), table=fr.Header(header=fr.Headers(unread=["notes"])), cells=[fr.Padded()], null_values=["NA"])` ([`NumberText`](../../src/flatread/fields.py) on each figure's field).
 
-Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). `text_numbers=True` reads a number field's text cell as its text's number, strictly, where a number field otherwise refuses a text cell; `Padded()` strips the spaces first, and `NA` is a word for no value. A field marked `NumberText()` reads so alone. The notes column I is not read.
+Every figure is a text cell, padded (`' 1.67'`, `'   NA'`) or not (`'0.60'`). A number field marked `NumberText()` reads its text cell as its text's number, strictly, where a number field otherwise refuses a text cell; `Padded()` strips the spaces first, and `NA` is a word for no value. The notes column I is not read.
 
 ```
 # sheet: chart2_headlineCPI_contr_YoY
@@ -1301,9 +1301,9 @@ ABSSF|AIRBOSS OF AMERICA CP NEW(F)|u|Y||
 
 ### `Headers(unread=...)`
 
-[`sheet_file-unread.txt`](sheet_file-unread.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart5_coreCPI_granularCont_MoM`). Read by `Reader(Row, fr.Sheet(sheet="chart5_coreCPI_granularCont_MoM", text_numbers=True), table=fr.Header(header=fr.Headers(unread=["", "notes"])), cells=[fr.Padded()])` ([`Headers`](../../src/flatread/_headers.py)).
+[`sheet_file-unread.txt`](sheet_file-unread.txt), an excerpt of a file the Federal Reserve Bank of San Francisco publishes (sheet `chart5_coreCPI_granularCont_MoM`). Read by `Reader(Row, fr.Sheet(sheet="chart5_coreCPI_granularCont_MoM"), table=fr.Header(header=fr.Headers(unread=["", "notes"])), cells=[fr.Padded()])` ([`Headers`](../../src/flatread/_headers.py)).
 
-Column A holds the sheet's own row numbers under an empty header cell, and BS the prose notes; neither is read, each dropped by its label wherever it stands (`""`, `notes`). The figures are padded text cells (`' 0.217499'`), which [`Sheet(text_numbers=True)`](#sheettext_numberstrue) reads.
+Column A holds the sheet's own row numbers under an empty header cell, and BS the prose notes; neither is read, each dropped by its label wherever it stands (`""`, `notes`). The figures are padded text cells (`' 0.217499'`), which their fields read, each marked [`NumberText()`](#numbertext).
 
 ```
 # sheet: chart5_coreCPI_granularCont_MoM

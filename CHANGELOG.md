@@ -34,7 +34,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `FoundTable` (`FoundCsv`), its `_open`, `_numbered_rows`, `_section_prefix` | `Found(key=...)`, `open=True`, `numbered_rows=True`, `section=` |
 | `SheetFile`, its `_blank_rows`, `_strip`, `_above` | `Sheet()`, `Sheet(blank_rows=...)`, `Header(strip=True)`, `Cut(above=n)` |
 | `OneSheet`, `FoundSheet`, `EverySheet` | `Sheet(sheet=None)`, `Sheet(sheet=0)` with `table=Found(key=...)` (`AsWritten` for a cell as its text), `Sheet(sheet=re.compile(...), every=True)` |
-| `BiffSheet`, `TextNumbersSheet` | `Sheet()` under `Cut()` (BIFF3 and BIFF4 through xlrd), `Sheet(text_numbers=True)` or `NumberText` |
+| `BiffSheet`, `TextNumbersSheet` | `Sheet()` under `Cut()` (BIFF3 and BIFF4 through xlrd), `NumberText` on each number field |
 | `SheetText`, `GroupedSheet` | `Sheet()` under `Cut()` (`AsWritten` for a cell as its text), `Cut(header_row=n, above=1)` with `shape=Long(keys=..., key_count=2, spacers=True)` |
 | `TypedHeaderSheet` | `Sheet()`, which reads every header cell as its text (a date cell as `2026-10-29 00:00:00`) |
 | `sheet_grid` | gone: `Sheet()` under `Cut()` reads the grid it returned, and a finder of one's own is handed it (`Cells`, in `flatread.extend`) |
@@ -263,7 +263,7 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `Trailer`'s header is its finder's to strip: `Trailer(pattern, table=Header(strip=True))`.
 - **The extension surface is declared.** Each protocol's docstring names the members beside its methods that the
   reader reads off a stage: a `TableFinder`'s `header`, `by_name`, `spills` and `check`; a `Parser`'s `exact`,
-  `moments`, `text_numbers`, `decodes`, `links` and `check`, and `every`, `stated` and `each`, as a `Source`'s; a
+  `moments`, `decodes`, `links` and `check`, and `every`, `stated` and `each`, as a `Source`'s; a
   `HeaderRule`'s `by_name` and `heading`; a `Shaper`'s `check`. A finder of one's own over `Header(header=Named())`
   that declares its `header` reads a `Label`'s alternatives, as the docstring says. `flatread.extend` exports
   `table_header`, `table_cells` and `cell_text`, the helpers an `Html` subclass lays a table out by, each loading the
@@ -318,6 +318,9 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `Transcoded` source under it, at any depth, which decodes a zip's bytes as text (`Transcoded(encodings,
   source=Zip(...))` decodes the member), and a format that decodes its own bytes refuses a `Transcoded` anywhere in
   its source chain, not only as its source.
+- **`Sheet(text_numbers=...)` is gone**: a number field whose sheet cells may be text is marked `NumberText()`, as
+  `AsWritten()` replaced the reader's `as_written`, where the sheet-wide switch said for every number field what the
+  marker says for one: `Sheet(text_numbers=True)` is `NumberText()` on each of its number fields.
 - **A field marker is a frozen dataclass**, as a stage is: `Label`, `Format`, `Joined`, `Flag`, `Span`, `Link`,
   `Annotation` and `Cell` were NamedTuples, which took every setting by place, iterated as tuples and equaled them
   (`Link() == ()`). Each equals a marker of its kind and settings alone and hashes, and takes its one required
@@ -548,11 +551,10 @@ heading its text and a repeated one twice.
 unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
 
 `flatread.next` reads the `NumberText` marker (`flatread.fields`), 7.x's `_number_text` set as a field's own: a number
-field marked `NumberText()` reads a sheet's text cell as its text's number, strictly, as `Sheet(text_numbers=True)`
-reads every number field's, where each other number field still refuses one. `Sheet(text_numbers=True)` stays the
-sheet-wide switch. On a field that is no int or float, or under a format other than `Sheet` (only a sheet stores a
+field marked `NumberText()` reads a sheet's text cell as its text's number, strictly, where each other number field
+still refuses one. On a field that is no int or float, or under a format other than `Sheet` (only a sheet stores a
 cell's kind), it raises `LayoutError` when the reader is built. 7.x read such a field's text by the format's own
-`_value`, or as fastexcel coerced it; `flatread.next` reads it strictly, as `text_numbers` does.
+`_value`, or as fastexcel coerced it; `flatread.next` reads it strictly.
 
 `flatread.next`'s `Long` reads a value cell that is one of the reader's words for no value as empty, as 7.x's
 `LongFile` does (it typed the wide table first): under `empty_cells="drop"` it is no row (EIA's dashes), where it was a
@@ -709,10 +711,11 @@ A sheet's number cell is read as 7.x reads it in two more places: under a date f
 digits are text in that format (`198803` for `%Y%m`), and one that is a word for none (a stored `NaN` under
 `null_values=["NaN"]`) holds none, where both were refused.
 
-`Sheet(text_numbers=True)` reads a sheet that writes its numbers as text as well as in number cells, as 7.x's
-`TextNumbersSheet` does: a number field's text cell is its text's number, strictly (an int's digits after an optional
-`-`, of 64 bits, digit for digit; a float's a plain decimal, no exponent, `nan` or `inf`), and any other text refused,
-naming it. With `cells=[Padded()]` it reads what 7.x's `PaddedSheet` and `TextNumbersSheet` read together.
+A sheet that writes its numbers as text as well as in number cells reads with each number field marked
+`NumberText()`, as 7.x's `TextNumbersSheet` read it: a number field's text cell is its text's number, strictly (an
+int's digits after an optional `-`, of 64 bits, digit for digit; a float's a plain decimal, no exponent, `nan` or
+`inf`), and any other text refused, naming it. With `cells=[Padded()]` it reads what 7.x's `PaddedSheet` and
+`TextNumbersSheet` read together.
 
 `Noted(header_row=..., ends="bare" | "undated")` finds a table with notes under it, as 7.x's `NotedSheet` and
 `DatedSheet` do: its rows end at the first holding nothing past its first column, or at the first whose first cell is

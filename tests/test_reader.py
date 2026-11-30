@@ -1033,6 +1033,12 @@ def test_a_sheet_s_number_cell_that_is_a_word_for_none_holds_none() -> None:
 
 class _Charted(msgspec.Struct, frozen=True):
     month: str
+    rate: Annotated[float | None, NumberText()]
+    count: Annotated[int | None, NumberText()]
+
+
+class _Unmarked(msgspec.Struct, frozen=True):
+    month: str
     rate: float | None
     count: int | None
 
@@ -1046,8 +1052,8 @@ class _Charted(msgspec.Struct, frozen=True):
         (True, "'rate' cell 'true' is not a number cell"),
     ],
 )
-def test_a_sheet_of_text_numbers_reads_a_text_cell_as_its_number_strictly(cell: Cell, words: str) -> None:
-    reader = fr.Reader(_Charted, fr.Sheet(text_numbers=True), cells=[fr.Padded()], null_values=["NA"])
+def test_a_number_text_field_reads_a_sheet_s_text_cell_as_its_number_strictly(cell: Cell, words: str) -> None:
+    reader = fr.Reader(_Charted, fr.Sheet(), cells=[fr.Padded()], null_values=["NA"])
     body = workbook(
         {
             "S": [
@@ -1067,8 +1073,8 @@ def test_a_sheet_of_text_numbers_reads_a_text_cell_as_its_number_strictly(cell: 
         reader.frame(workbook({"S": [["month", "rate", "count"], ["1988m1", cell, 1]]}))
     with pytest.raises(ReadError, match=r"'count' cell '1\.5' is not a whole number: row 2"):
         reader.frame(workbook({"S": [["month", "rate", "count"], ["1988m1", 1.0, "1.5"]]}))
-    with pytest.raises(ReadError, match=r"'rate' cell '1\.03' is not a number cell: row 2"):  # not without text_numbers
-        fr.Reader(_Charted, fr.Sheet()).frame(workbook({"S": [["month", "rate", "count"], ["1988m1", "1.03", 1]]}))
+    with pytest.raises(ReadError, match=r"'rate' cell '1\.03' is not a number cell: row 2"):  # not without NumberText
+        fr.Reader(_Unmarked, fr.Sheet()).frame(workbook({"S": [["month", "rate", "count"], ["1988m1", "1.03", 1]]}))
 
 
 class _Erratum(msgspec.Struct, frozen=True):
@@ -4518,6 +4524,10 @@ class TestANonFiniteField:
         name: Annotated[str, Label("name")]
         value: Annotated[float | None, Label("value"), NonFinite()]
 
+    class Texted(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("name")]
+        value: Annotated[float | None, Label("value"), NonFinite(), NumberText()]
+
     class Plain(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("name")]
         value: Annotated[float | None, Label("value")]
@@ -4566,12 +4576,12 @@ class TestANonFiniteField:
             fr.Reader(self.Plain, fr.Csv()).rows(f"name,value\na,{text}\n".encode())
 
     @pytest.mark.parametrize(
-        ("rows", "outcome", "text_numbers"),
+        ("rows", "outcome", "number_text"),
         [
             (
                 [["a", float("inf")], ["b", 2.0]],
                 [Ratio("a", math.inf), Ratio("b", 2.0)],
-                [Ratio("a", math.inf), Ratio("b", 2.0)],
+                [Texted("a", math.inf), Texted("b", 2.0)],
             ),
             (
                 [["a", float("-inf")], ["b", "x"]],
@@ -4601,11 +4611,11 @@ class TestANonFiniteField:
         ],
     )
     def test_a_sheet_reads_an_infinite_number_cell_and_refuses_text(
-        self, rows: list[list[Cell]], outcome: object, text_numbers: object
+        self, rows: list[list[Cell]], outcome: object, number_text: object
     ) -> None:
         body = workbook({"S": [["name", "value"], *rows]})
         _hold(body, outcome, fr.Reader(self.Ratio, fr.Sheet()).rows)
-        _hold(body, text_numbers, fr.Reader(self.Ratio, fr.Sheet(text_numbers=True)).rows)
+        _hold(body, number_text, fr.Reader(self.Texted, fr.Sheet()).rows)
 
     def test_a_sheet_s_number_cell_of_nan_is_nan(self) -> None:
         body = workbook({"S": [["name", "value"], ["a", float("nan")]]})
