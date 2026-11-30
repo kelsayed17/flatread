@@ -3,6 +3,8 @@
 import dataclasses
 import importlib
 import inspect
+import pickle
+import pydoc
 import re
 import struct
 import subprocess
@@ -136,6 +138,26 @@ def test_every_exported_name_is_its_defining_module_s() -> None:
     for name in fr.__all__:
         module = fields if name in markers else importlib.import_module(fr._WHERE[name])
         assert getattr(fr, name) is getattr(module, name), name
+
+
+def test_every_exported_name_is_shown_and_pickled_as_the_public_module_s_that_exports_it() -> None:
+    from flatread import errors, extend  # noqa: PLC0415 (the public modules beside flatread and its fields)
+
+    for module in (fields, errors, extend):
+        for name in module.__all__:
+            if not isinstance(value := getattr(module, name), typing.TypeAliasType):  # an alias keeps its own
+                assert value.__module__ == module.__name__, name
+    for name in fr._WHERE:
+        assert getattr(fr, name).__module__ == "flatread", name
+    shown = pydoc.plain(pydoc.render_doc(fr.Csv))
+    assert shown.startswith("Python Library Documentation: class Csv in module flatread\n"), shown
+    for public in (fr, extend):
+        assert "flatread._" not in pydoc.plain(pydoc.render_doc(public)), public.__name__
+    with pytest.raises(OSError, match=r"^source code not available$"):
+        inspect.getsource(extend.Stream)  # its first line is a line of the module defining it: no wrong source
+    assert pickle.dumps(fr.Csv()).count(b"flatread") == 1  # the stage pickled by its public path alone
+    trailer = fr.Trailer(re.compile("^END"))
+    assert pickle.loads(pickle.dumps(trailer)) == trailer  # noqa: S301 (a stage of its own)
 
 
 def test_a_stage_takes_its_settings_by_keyword_but_a_lone_required_one() -> None:

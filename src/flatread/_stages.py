@@ -4,7 +4,6 @@ import codecs
 import contextlib
 import dataclasses
 import io
-import operator
 import re
 import typing
 import zipfile
@@ -23,6 +22,7 @@ from flatread._columns import (
     _check_ending,
     _count,
     _decoded,
+    _exported,
     _fullmatch_all,
     _lines,
     _stacked,
@@ -31,6 +31,7 @@ from flatread._columns import (
 from flatread._headers import _LACKED, _laid_out
 from flatread._model import (
     _KIND,
+    _NO_ITEMS,
     Cells,
     Grid,
     HeaderRule,
@@ -763,7 +764,7 @@ class Sheet:
         return Table(pl.DataFrame(typed), below.numbers)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the sheet's cells and their kinds, its every cell read in one parse (``flatread._excel._sheet``).
+        """Return the sheet's cells and their kinds, its every cell read in one parse.
 
         Each ``Cell`` field's cell is noted on *read*, from the whole sheet, before any finder cuts it: a cell outside
         the sheet is an empty one.
@@ -916,7 +917,7 @@ class Layout:
     baseline: float = 1.0
 
     def lines(self, lines: Sequence[PdfLine]) -> list[PdfLine]:
-        """Return *lines* (:func:`~flatread._pdf.text_layer`'s) as the pages lay them out."""
+        """Return *lines*, a PDF's text layer, as its pages lay them out."""
         from flatread._pdf import _joined  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
 
         drawn = sorted(
@@ -1041,7 +1042,7 @@ class Sdmx:
     data_set_element: str
     observation: str
     annotations: str
-    namespaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    namespaces: Mapping[str, str] = _NO_ITEMS
     names: Callable[[str], str] = str.upper
     series: str = "Series"
     id_attribute: str = "id"
@@ -1486,7 +1487,7 @@ class Trailer:
     """
 
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
-    table: TableFinder = dataclasses.field(default_factory=Header)
+    table: TableFinder = Header()
     vouches: typing.ClassVar[bool] = True
 
     def __post_init__(self) -> None:
@@ -1708,7 +1709,7 @@ class Given:
     """
 
     values: Mapping[str, str | None] = dataclasses.field(kw_only=False)
-    table: TableFinder = dataclasses.field(default_factory=Header)
+    table: TableFinder = Header()
 
     def __post_init__(self) -> None:
         _check_stage(self.table, "find", "table finder", TableFinder, ("stated", "vouches"))
@@ -1772,7 +1773,7 @@ class Beside:
     """
 
     at: Sequence[int] | None = None
-    table: TableFinder = dataclasses.field(default_factory=Header)
+    table: TableFinder = Header()
 
     def __post_init__(self) -> None:
         _freeze(self)
@@ -1851,7 +1852,7 @@ class Sectioned:
     pattern: re.Pattern[str] = dataclasses.field(kw_only=False)
     at: int = 0
     count: int = 1
-    table: TableFinder = dataclasses.field(default_factory=Header)
+    table: TableFinder = Header()
 
     def __post_init__(self) -> None:
         if not (isinstance(self.pattern, re.Pattern) and isinstance(self.pattern.pattern, str)):
@@ -2328,7 +2329,7 @@ class Long:
     """
 
     keys: re.Pattern[str] = dataclasses.field(kw_only=False)
-    key_text: Callable[[re.Match[str]], str | None] = operator.itemgetter(0)
+    key_text: Callable[[re.Match[str]], str | None] = re.Match.group  # the whole match: by name, so it pickles
     key_count: int = 1
     empty_cells: typing.Literal["keep", "drop"] = "keep"
     spacers: bool = False
@@ -2633,3 +2634,8 @@ class Thousands:
         return pl.select(
             pl.when(grouped).then(cells.str.replace_all(",", "", literal=True)).otherwise(cells)
         ).to_series()
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", *(globals()[name] for name in __all__))
+_exported("flatread.extend", records_of)

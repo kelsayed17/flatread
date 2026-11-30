@@ -7,12 +7,14 @@ engine where it reads the regex alike, in Python's otherwise.
 import codecs
 import datetime as dt
 import functools
+import operator
 import re
 import types
 import typing
 from collections.abc import Collection, Mapping, Sequence
 from typing import Final, Literal
 
+import msgspec
 import polars as pl
 import polars.selectors as cs
 
@@ -40,6 +42,43 @@ _DTYPES: Final[Mapping[object, type[pl.DataType]]] = {
     float: pl.Float64,
     bool: pl.Boolean,
 }
+
+
+def _fields(row: type[msgspec.Struct]) -> list[msgspec.structs.FieldInfo]:
+    """Return *row*'s fields, ``Annotated[T, ...] | None`` read as ``Annotated[T | None, ...]``, as msgspec reads it."""
+    return [msgspec.structs.replace(field, type=_optional(field.type)) for field in msgspec.structs.fields(row)]
+
+
+def _optional(annotation: object) -> object:
+    """Return ``Annotated[T | None, *metadata]`` for ``Annotated[T, *metadata] | None``; any other annotation as is."""
+    if not (isinstance(annotation, types.UnionType) or typing.get_origin(annotation) is typing.Union):
+        return annotation
+    arms = typing.get_args(annotation)
+    annotated = [arm for arm in arms if typing.get_origin(arm) is typing.Annotated]
+    if len(arms) != 2 or types.NoneType not in arms or len(annotated) != 1:  # noqa: PLR2004 (a type and None)
+        return annotation
+    base, *metadata = typing.get_args(annotated[0])
+    return operator.getitem(typing.Annotated, (operator.or_(base, None), *metadata))  # a type known at run time alone
+
+
+def _exported(module: str, *values: type | types.FunctionType) -> None:
+    """Show each of *values* as the public *module*'s that exports it, in help(), a repr and a pickle: no private path.
+
+    A class's own functions are named its module's too, or help() notes each as "from" the module that defines it. A
+    type alias is no value of these: it keeps its own module, which Python 3.14 holds read-only, and help() shows it by
+    its name alone.
+    """
+    for value in values:
+        defined = value.__module__
+        value.__module__ = module
+        if not isinstance(value, type):
+            continue
+        if "__firstlineno__" in vars(value):  # a line of the module defining it: inspect then finds no wrong source
+            delattr(value, "__firstlineno__")
+        for member in vars(value).values():
+            function = getattr(member, "__func__", member)  # a classmethod's or a staticmethod's function
+            if isinstance(function, types.FunctionType) and function.__module__ == defined:
+                function.__module__ = module
 
 
 def _bare(annotation: object) -> object:
@@ -884,3 +923,7 @@ def _polars_member(text: str, at: int, unsafe: set[str]) -> tuple[str, int] | No
 def _code_point(char: str) -> str:
     """Return *char* written as polars' engine reads it as itself, in a class or out: its code point."""
     return f"\\x{{{ord(char):X}}}"
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread.extend", Column)

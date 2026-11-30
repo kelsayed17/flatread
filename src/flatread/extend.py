@@ -27,6 +27,7 @@ from flatread._markup import Root
 from flatread._model import (
     Cells,
     Cleaner,
+    Element,
     Grid,
     HeaderRule,
     Kind,
@@ -42,7 +43,7 @@ from flatread._model import (
     Table,
     TableFinder,
 )
-from flatread._pages import Element, HtmlRows
+from flatread._pages import HtmlRows
 from flatread._reader import frame_and_context
 from flatread._stages import records_of
 

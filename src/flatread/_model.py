@@ -25,20 +25,24 @@ from collections.abc import Set as AbstractSet
 import msgspec
 import polars as pl
 
-from flatread._columns import Column, _count
+from flatread._columns import Column, _count, _exported
 from flatread.errors import LayoutError
 
 if typing.TYPE_CHECKING:
     from _typeshed import DataclassInstance
+    from scrapling.parser import Selector
 
     from flatread._stages import Layout as _Layout
 
 #: A PDF's layout (:class:`flatread.Layout`): an alias, as the module that defines it builds on this one.
 type Layout = _Layout
+#: An element of a parsed page, scrapling's ``Selector``: an alias, so a signature that names one loads no HTML parser.
+type Element = Selector
 
 __all__ = [
     "Cells",
     "Cleaner",
+    "Element",
     "Grid",
     "HeaderRule",
     "Kind",
@@ -639,6 +643,10 @@ class _FrozenMapping[K, V](Mapping[K, V]):
         return hash(frozenset(self._items.items()))
 
 
+#: A mapping of no items, read-only, shown as ``{}``: the plain default of a stage's mapping setting.
+_NO_ITEMS: typing.Final[Mapping[typing.Any, typing.Any]] = _FrozenMapping({})
+
+
 def _freeze(stage: DataclassInstance) -> None:
     """Hold each collection setting of a frozen dataclass *stage* as a copy of its own, which no caller can change.
 
@@ -671,3 +679,8 @@ def _frozen(annotation: object, value: object) -> object:
     item = args[0] if args and (origin is not tuple or args[-1] is Ellipsis) else None
     items = [each if item is None else _frozen(item, each) for each in value]
     return frozenset(items) if origin is Collection and isinstance(value, AbstractSet) else tuple(items)
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread.extend", Cells, Cleaner, HeaderRule, Lines, Parser, PdfLine, ReadContext, Records, Shaper, Source)
+_exported("flatread.extend", Stages, Stream, Table, TableFinder)  # and Element, Grid and Kind, aliases, keep their own

@@ -10,7 +10,7 @@ from collections.abc import Set as AbstractSet
 import msgspec
 import polars as pl
 
-from flatread._columns import Column, _panicked
+from flatread._columns import Column, _exported, _panicked
 from flatread._engine import Engine
 from flatread._model import (
     Cleaner,
@@ -536,3 +536,8 @@ def _check_empty(found: int, *, empty: bool) -> None:
     if not empty and not found:
         msg = "the body is a header and no rows"
         raise EmptyBodyError(msg)
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", Reader)
+_exported("flatread.extend", frame_and_context)

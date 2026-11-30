@@ -213,8 +213,8 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   and `series` are.
 - **`Keyed(key_field=...)` is `Keyed(key=...)`**, as `Found(key=...)` names its field.
 - **`Long(key=...)` is `Long(key_text=...)`**, as `key` names a field in `Found` and `Keyed`. Its default,
-  `operator.itemgetter(0)`, gives the match's whole text, as before: a `Long`'s `repr()` and `help(fr.Long)` show it,
-  where they showed a lambda's address.
+  `re.Match.group`, gives the match's whole text, as before: a `Long`'s `repr()` and `help(fr.Long)` show it by name,
+  where they showed a lambda's address, and a `Long` equals itself after a round trip through `pickle`.
 - **`Derived(shape=...)` is `Derived(transform=...)`**, as `shape` is a `Shaper` on `Reader`.
 - **Every kind of stage's build-time check is `check(columns, stages)`**, which the reader calls when it is built:
   a format's and a shape's took `(columns, table)`, a table finder's `(columns, format)` (`check_layout` before
@@ -335,6 +335,16 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   separator="-")`, and `Format("%H:%M", "UTC")` is `Format("%H:%M", time_zone="UTC")`. `Span(0, 4)` takes its range
   first, as `slice` does, and `Numbered("file")` its one setting. `Format`'s first setting is `format`, where it was
   `strptime`: a format is chrono's dialect, which polars names a format, not `strptime`'s.
+- **`help()` names each export by the module that exports it**: `flatread.Csv`, `flatread.extend.TableFinder`,
+  where `help()`, a class's `repr()` and a signature named the private module defining it (`flatread._stages.Csv`,
+  `flatread._model.TableFinder`), and a stage pickles by that name. The HTML helpers' signatures name
+  `flatread.extend.Element`, the one alias of scrapling's `Selector`, where they named one of their own.
+  `inspect.getsource` finds no source for a protocol now, as it found none for a stage.
+- **A setting's default is shown as itself**: `Trailer`, `Given`, `Beside` and `Sectioned` show `table=Header()`, and
+  `Xml`, `XmlRecords` and `Sdmx` `namespaces={}`, a read-only mapping, where `help()` showed `<factory>`.
+- **`Annotated[T, ...] | None` is read as `Annotated[T | None, ...]`**, as msgspec reads it: the field may hold no
+  value and its markers are its own, where the reader raised `LayoutError` (`the field 'rate' is a Annotated, which
+  no column reads`).
 
 **A sheet is read in one parse, by flatread's native core.** calamine, in Rust (`rust/sheet.rs`), reads each cell's
 kind, text and value at once, where fastexcel loaded a sheet three times for its grid (its text, floats and booleans),

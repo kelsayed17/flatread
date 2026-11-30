@@ -5236,6 +5236,23 @@ class TestOneBuildTimeCheck:
             fr.Reader(self.Count, fr.Pdf(Refusing()))
 
 
+def test_an_annotated_field_in_an_optional_reads_as_an_optional_annotated_one() -> None:
+    """``Annotated[T, ...] | None`` is ``Annotated[T | None, ...]``, as msgspec reads it: its markers the field's."""
+
+    class Spelled(msgspec.Struct, frozen=True, gc=False):
+        rate: Annotated[float, Label("Rate")] | None
+        count: typing.Optional[Annotated[int, Label("N")]]  # noqa: UP045 (the other spelling of it)
+
+    assert fr.Reader(Spelled, fr.Csv()).rows(b"Rate,N\n1.5,\n,2\n") == [Spelled(1.5, None), Spelled(None, 2)]
+
+    class Linked(msgspec.Struct, frozen=True, gc=False):
+        path: Annotated[str, Label("File"), Link()] | None
+        size: Annotated[int, Label("Size")]
+
+    reader = fr.Reader(Linked, fr.Html())
+    assert reader.rows(html.linked('<a href="/a.zip">A</a>', "B")) == [Linked("/a.zip", 7), Linked(None, 7)]
+
+
 class TestAReaderStages:
     """A reader's stages, each checked when it is built: *cells* one cleaner or a sequence in order, *shape* one."""
 

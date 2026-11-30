@@ -9,6 +9,7 @@ import dataclasses
 import datetime as dt
 import io
 import math
+import pickle
 import re
 import struct
 import typing
@@ -1731,6 +1732,13 @@ def test_as_written_keeps_a_cell_of_spaces_and_a_word_for_none_under_every_finde
     """No cell of an ``AsWritten()`` field is blanked or trimmed: the engine blanks the others', not the grid or Cut."""
     reader = fr.Reader(_Noted, format, table=table, null_values=["NA"])
     assert reader.rows(body) == [_Noted("a", "   "), _Noted("b", "NA"), _Noted("c", "x")]
+
+
+def test_a_long_shape_shows_its_default_key_text_by_name_and_equals_itself_after_pickling() -> None:
+    long = fr.Long(re.compile("Y[0-9]{2}"))
+    assert "key_text=<method 'group' of 're.Match' objects>" in repr(long)
+    assert pickle.loads(pickle.dumps(long)) == long  # noqa: S301 (a stage of its own)
+    assert long.key_text(typing.cast("re.Match[str]", re.fullmatch("Y[0-9]{2}", "Y26"))) == "Y26"
 
 
 @pytest.mark.parametrize(

@@ -31,6 +31,7 @@ from flatread._columns import (
     _address,
     _bare,
     _check_markers,
+    _fields,
     _flagged,
     _found,
     _literal,
@@ -101,7 +102,7 @@ class Engine[RowT: msgspec.Struct]:
             msg = f"the fields {keyword} of {row.__name__} are keyword-only, and a reader builds its rows by position"
             raise LayoutError(msg)
         self.row = row
-        fields = msgspec.structs.fields(row)
+        fields = _fields(row)
         own = [_column(field, moments=moments) for field in fields]
         #: The fields marked ``Numbered()``, which no cell holds: each row's number, as its marker counts it.
         self.numbered: dict[str, Numbered] = {

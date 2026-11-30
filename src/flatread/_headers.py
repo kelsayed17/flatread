@@ -14,7 +14,7 @@ from collections.abc import Callable, Collection, Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread._columns import _NUL, Column, _second
+from flatread._columns import _NUL, Column, _exported, _second
 from flatread._model import _KIND, ReadContext, Stages, Table, _freeze
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 
@@ -190,3 +190,7 @@ def _words(columns: Sequence[Column]) -> dict[str, str]:
         msg = f"two fields share a label: {sorted(word for word, _ in words)}"
         raise LayoutError(msg)
     return labeled
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", Headers, Named)

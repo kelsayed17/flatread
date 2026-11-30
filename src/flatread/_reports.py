@@ -23,6 +23,7 @@ from flatread._columns import (
     _at_once,
     _check_ending,
     _count,
+    _exported,
     _find_all,
     _lines,
     _polars_lines,
@@ -444,3 +445,7 @@ class Keyed:
         emptied = [pl.when(cs.by_name(label).list.len() > 0).then(cs.by_name(label)) for label in split]
         long = found.with_columns(*emptied, pl.Series(number, table.numbers)).explode(cs.by_name(*split))
         return Table(long.drop(number), long[number].alias("number"))
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", Keyed, Report, Text)
