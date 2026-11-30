@@ -649,9 +649,9 @@ Its twin: [`Observations`](#observations) reads a row per observation.
 
 ### `Derived`
 
-[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner=..., shape=monthly))` ([`Derived`](../../src/flatread/_stages.py)).
+[`reshaped.csv`](reshaped.csv), an excerpt of a file the Federal Reserve Bank of Chicago publishes. Read by `Reader(Row, fr.Derived(inner=..., transform=monthly))` ([`Derived`](../../src/flatread/_stages.py)).
 
-An inner reader reads it long (a row per series and month heading); the shape, `monthly`, names each heading's month, the one before the one left of it, and returns the row's cells as text for the reader to type. Unlike [`Long`](#long), which reads a wide table long itself, it reshapes a frame another reader made.
+An inner reader reads it long (a row per series and month heading); the transform, `monthly`, names each heading's month, the one before the one left of it, and returns the row's cells as text for the reader to type. Unlike [`Long`](#long), which reads a wide table long itself, it reshapes a frame another reader made.
 
 ```
 ,Oct `26,Sep,Aug,Jul,Jun,May

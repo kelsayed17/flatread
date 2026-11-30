@@ -62,7 +62,7 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 | `ZippedFile`, its `_members`; `ZippedFiles`; `ZippedOrBare` | `source=Zip(member)`, `Zip(members=n)`; `Zip(member, every=True)`; `Zip(member, bare=True)` |
 | `zip_names`, `zipped_member` | gone: `zipfile` lists a zip's members, `source=Zip(name)` reads the one a `str` names, and `stream_zip(chunks, member=...)` yields a member's bytes, for one that is no table |
 | `StreamedZip`, `Transcoded` | `stream_zip(chunks, member=...)`, `source=Transcoded(encodings)` |
-| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner=, shape=)` |
+| `Carried`, `File._numbered`, `Reshaped` | the `Carried` marker, `Numbered(of="file")`, `Derived(inner=, transform=)` |
 | the `Shape` marker | msgspec's `Meta(pattern=...)`, which searches where `Shape` fullmatched |
 | the `_label` and `_format` hooks, `CsvFile._check`, `ZippedFiles._part`, `SheetFile._value` | dropped: a field states its label and a type alias its format; a check reads `frame()` or `rows()`; a `Cleaner` of one's own reads what `_value` did |
 
@@ -205,15 +205,17 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `Long(keys)`, `Given(values)`, `Zip(member)`, `Transcoded(encodings)`, `Pdf(records)`, `Layout(row_gap)` and
   `HtmlRecords(record)`. `Header(3)` is `Header(header_row=3)`, `Noted(3, "undated")` is `Noted(header_row=3,
   ends="undated")`, `Headers([...])` is `Headers(lacking=[...])`, `Zip(member, True)` is `Zip(member, bare=True)`
-  and `Derived(inner, shape)` is `Derived(inner=..., shape=...)`, where fifteen stages took every setting by place
+  and `Derived(inner, shape)` is `Derived(inner=..., transform=...)`, where fifteen stages took every setting by place
   and their peers none.
 - **`Html(table=...)` is `Html(selector=...)`**: `table` is a table finder everywhere else.
 - **`Sdmx(prefixes=...)` is `Sdmx(namespaces=...)`**, as `Xml`'s and `XmlRecords`' are, and `Sdmx(data_set_id=...)`
   is `Sdmx(id_attribute=...)`, the data set element's attribute that holds its id. `Sdmx`'s docstring says what it
   and `series` are.
 - **`Keyed(key_field=...)` is `Keyed(key=...)`**, as `Found(key=...)` names its field.
-- **`Long(key=...)`'s default is `operator.itemgetter(0)`**, the match's whole text, as before: a `Long`'s `repr()`
-  and `help(fr.Long)` show it, where they showed a lambda's address.
+- **`Long(key=...)` is `Long(key_text=...)`**, as `key` names a field in `Found` and `Keyed`. Its default,
+  `operator.itemgetter(0)`, gives the match's whole text, as before: a `Long`'s `repr()` and `help(fr.Long)` show it,
+  where they showed a lambda's address.
+- **`Derived(shape=...)` is `Derived(transform=...)`**, as `shape` is a `Shaper` on `Reader`.
 - **A table finder's build-time check is `check(columns, format)`**, where it was `check_layout(columns, format)`,
   as a format's, a shape's and a header rule's is `check`: every `check` a stage defines runs when the reader is
   built. `Report`'s check of a read's lines is `check_lines(read)`, where it was `check(read)`: a report of one's own

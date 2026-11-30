@@ -1128,15 +1128,15 @@ _TAGS: typing.Final = (
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Derived:
-    """A file another reader reads first, its frame then made the row's text cells by *shape*.
+    """A file another reader reads first, its frame then made the row's text cells by *transform*.
 
-    *shape* takes the inner reader's frame and that read's context (its trailer's match) and returns a String frame of
-    the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates). The
-    inner read is :func:`flatread.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
+    *transform* takes the inner reader's frame and that read's context (its trailer's match) and returns a String frame
+    of the row's labels. For a table the file lays out in a way only its whole shows (each index then its estimates).
+    The inner read is :func:`flatread.extend.frame_and_context`'s, as a stage of one's own built on a reader reads.
     """
 
     inner: Reader[typing.Any]
-    shape: Callable[[pl.DataFrame, ReadContext], pl.DataFrame]
+    transform: Callable[[pl.DataFrame, ReadContext], pl.DataFrame]
 
     def __post_init__(self) -> None:
         from flatread._reader import Reader  # noqa: PLC0415 (the reader module builds on this one)
@@ -1144,8 +1144,9 @@ class Derived:
         if not isinstance(self.inner, Reader):
             msg = f"Derived reads its file through another reader first, not {self.inner!r}"
             raise LayoutError(msg)
-        if not callable(self.shape):
-            msg = f"Derived's shape makes the inner reader's frame the row's cells: a callable, not {self.shape!r}"
+        if not callable(self.transform):
+            what = "Derived's transform makes the inner reader's frame the row's cells"
+            msg = f"{what}: a callable, not {self.transform!r}"
             raise LayoutError(msg)
 
     @property
@@ -1154,12 +1155,12 @@ class Derived:
         return bool(getattr(self.inner._format, "decodes", False))  # noqa: SLF001 (the inner reader's stage)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
-        """Return the shaped frame as a grid whose header is its columns."""
+        """Return the transformed frame as a grid whose header is its columns."""
         from flatread._reader import frame_and_context  # noqa: PLC0415 (the reader module builds on this one)
 
         frame, inner = frame_and_context(self.inner, stream.read())
         read.matches.update(inner.matches)
-        return records_of(self.shape(frame, inner))
+        return records_of(self.transform(frame, inner))
 
 
 # --- Table finders ---
@@ -2304,7 +2305,7 @@ class Long:
     The fields before them are the record's, their columns leading the header (by their labels, a header over several
     rows by its last line), or found by label anywhere in it (*scattered*: an empty label is the first column's); a
     field of *beside* stands among the keys, found by its label wherever it is, and is ``None`` where the header has
-    none. Every other header fullmatches *keys*: *key* gives the key's text from the match (its whole text by
+    none. Every other header fullmatches *keys*: *key_text* gives the key's text from the match (its whole text by
     default), or, for a header naming several keys (``market_value_residence_2003``), *key_count* fields before the
     value each take the text of the group named for it (an empty one no text, where the field admits none). A heading
     with no text heads a spacer, a column holding nothing, where *spacers* is set; no two headings give one key, and
@@ -2318,7 +2319,7 @@ class Long:
     """
 
     keys: re.Pattern[str] = dataclasses.field(kw_only=False)
-    key: Callable[[re.Match[str]], str | None] = operator.itemgetter(0)
+    key_text: Callable[[re.Match[str]], str | None] = operator.itemgetter(0)
     key_count: int = 1
     empty_cells: typing.Literal["keep", "drop"] = "keep"
     spacers: bool = False
@@ -2430,7 +2431,7 @@ class Long:
         matches = [typing.cast("re.Match[str]", self.keys.fullmatch(heading)) for heading in headings]
         texts: list[tuple[str | None, ...]]
         if self.key_count == 1:
-            texts = [(self.key(match),) for match in matches]
+            texts = [(self.key_text(match),) for match in matches]
         else:
             texts = [
                 tuple((match[key.field] or None) if key.field in self.keys.groupindex else str(place) for key in keys)
