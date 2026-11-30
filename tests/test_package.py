@@ -10,6 +10,7 @@ import pytest
 
 import flatread as fr
 from flatread import fields
+from flatread.errors import LayoutError
 
 
 def test_a_module_naming_markers_alone_imports_no_polars_and_a_stage_s_first_use_does() -> None:
@@ -35,8 +36,9 @@ def test_flatread_extend_loads_no_parser_and_its_html_helpers_load_on_their_firs
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603 (this interpreter, on this file's code)
 
 
-def test_a_reader_built_loads_no_parser_and_its_first_body_loads_its_format_s() -> None:
-    # Until 2026-11-29 Xml and XmlRecords loaded lxml as they were built, to check their names and paths.
+def test_a_reader_built_loads_no_parser_but_an_xml_stage_s_lxml() -> None:
+    # Every format loads its extra's parser as a body of it is read, but Xml and XmlRecords, which load lxml as they
+    # are built: an XmlRecords' reader compiles its paths by it.
     code = (
         "import sys, msgspec, flatread as fr\n"
         "class Row(msgspec.Struct):\n"
@@ -46,15 +48,25 @@ def test_a_reader_built_loads_no_parser_and_its_first_body_loads_its_format_s() 
         "        return []\n"
         "def loaded():\n"
         "    return {'lxml', 'scrapling', 'pdfminer', 'xlrd'} & {name.partition('.')[0] for name in sys.modules}\n"
-        "xml = fr.Reader(Row, fr.Xml(root='t', record='r', namespaces={'x': 'urn:x'}))\n"
-        "fr.Reader(Row, fr.XmlRecords(root='x:t', record='x:r', namespaces={'x': 'urn:x'}))\n"
         "fr.Reader(Row, fr.Html()), fr.Reader(Row, fr.HtmlRecords('div')), fr.Reader(Row, fr.Pdf(Records()))\n"
         "fr.Reader(Row, fr.Sheet())\n"
         "assert not loaded(), f'a reader built loaded {loaded()}'\n"
-        "assert xml.rows(b'<t><r><a>1</a></r></t>') == [Row('1')]\n"
+        "fr.Xml(root='t', record='r')\n"
         "assert loaded() == {'lxml'}\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603 (this interpreter, on this file's code)
+
+
+def test_an_xml_stage_built_without_the_xml_extra_raises_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Until 2026-11-29 the import's own ModuleNotFoundError escaped, naming lxml alone.
+    monkeypatch.setitem(sys.modules, "lxml", None)  # an import of lxml then fails, as where it is not installed
+    monkeypatch.delitem(sys.modules, "flatread._xml", raising=False)
+    for stage in (fr.Xml, fr.XmlRecords):
+        with pytest.raises(
+            LayoutError, match=rf"^{stage.__name__} reads XML through lxml: install flatread\[xml\]$"
+        ) as e:
+            stage(root="t", record="r")
+        assert isinstance(e.value.__cause__, ModuleNotFoundError)
 
 
 def test_every_name_extend_exports_is_its_defining_module_s() -> None:

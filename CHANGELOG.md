@@ -69,11 +69,12 @@ gone with their modules (`flatread.archives`, `core`, `delimited`, `fixed`, `fou
 `import flatread` loads the markers alone, and each stage on its first use, so a module that only declares row structs
 imports no polars, as `flatread.fields` promised. Every public signature resolves (`help()`, an editor's hover): a
 type a signature names from an extra (an HTML `Element`, an XML root) is an alias that loads no parser.
-`flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take. A reader built loads no
-extra's parser, as the package's docstring says, a format loading its own as a body of it is read: `Xml` and
-`XmlRecords` loaded lxml as they were built, to check their names and paths. `XmlRecords` compiles its paths as each
-body is read, before it parses the body, so a path that is no XPath raises `LayoutError` then, whatever the body
-holds, where the reader refused it when built; a prefix its namespaces do not bind is still refused when built.
+`flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take. Building an `Xml` or
+`XmlRecords` stage loads lxml, the `xml` extra, as it did (an `XmlRecords`' reader compiles its paths by it, refusing
+one that is no XPath when it is built), and raises `LayoutError` naming the extra where it is not installed (`Xml reads
+XML through lxml: install flatread[xml]`), where the import's `ModuleNotFoundError` escaped, naming lxml alone. The
+package's docstring says so, where it said every format loads its parser only when a body of it is read, as every
+other format does.
 
 **A reader declared wrong is refused when it is built.** One declared in one of these ways raises `LayoutError`,
 naming what is wrong, where it read the file wrong, raised at the first read, or let an `AttributeError` or a

@@ -2586,7 +2586,7 @@ def test_a_misquoted_csv_reads_a_stray_quote_as_text() -> None:
 
 
 class TestLong:
-    """LongFile's switches as Long's: several keys, spacers, scattered and beside columns, repeats."""
+    """Long's settings: several keys, spacers, scattered and beside columns, repeats."""
 
     class One(msgspec.Struct, frozen=True, gc=False):
         name: Annotated[str, Label("Name")]
@@ -2953,7 +2953,7 @@ class TestReport:
                 monkeypatch.setattr(f"flatread.{module}._polars_lines", lambda *_: None)
 
     @staticmethod
-    def _sales(**report: typing.Any) -> fr.Report:  # noqa: ANN401 (Report's switches)
+    def _sales(**report: typing.Any) -> fr.Report:  # noqa: ANN401 (Report's settings)
         sales = fr.Report(line=TestReport._LINE, header_lines=TestReport._HEADER_LINES, framing=TestReport._FRAMING)
         return dataclasses.replace(sales, **report)
 

@@ -27,7 +27,9 @@ column; a reader declared wrong raises :class:`~flatread.errors.LayoutError` whe
 
 A read's errors are in :mod:`flatread.errors`, and what a stage of one's own implements in :mod:`flatread.extend`. The
 markers load with this module and each stage on its first use, so a module that only declares row structs imports no
-polars; a format loads its parser, an extra's, only when a body of it is read.
+polars, and importing flatread loads no parser. Building an :class:`Xml` or :class:`XmlRecords` stage loads lxml, the
+``xml`` extra (an ``XmlRecords`` checks its paths by it as its reader is built), or raises ``LayoutError`` naming the
+extra where it is not installed; every other format loads its parser, an extra's, only when a body of it is read.
 """
 
 import importlib

@@ -469,19 +469,15 @@ def test_a_record_path_that_finds_no_elements_raises() -> None:
         reader.rows(_house(_SEAT))
 
 
-def test_a_prefix_unbound_is_refused_when_built_and_a_path_that_is_no_xpath_as_any_body_is_read() -> None:
-    # lxml compiles the paths as a body is read, so a reader built loads no XML parser: until 2026-11-29 it compiled
-    # them as the reader was built.
-    reader = fr.Reader(_Seat, fr.XmlRecords(root="House", record="seats["))
-    for body in (_house(_SEAT), b"<Other/>", b""):
-        with pytest.raises(LayoutError, match=r"^the record path 'seats\[' or a field's Label .* is no XPath"):
-            reader.rows(body)
+def test_a_path_that_is_no_xpath_or_a_prefix_unbound_is_refused_when_built() -> None:
+    with pytest.raises(LayoutError, match=r"^the record path 'seats\[' or a field's Label .* is no XPath"):
+        fr.Reader(_Seat, fr.XmlRecords(root="House", record="seats["))
 
     class Bad(msgspec.Struct, frozen=True, gc=False):
         id: Annotated[str, Label("@")]
 
     with pytest.raises(LayoutError, match=r"or a field's Label \['@'\] is no XPath"):
-        fr.Reader(Bad, fr.XmlRecords(root="T", record="R")).rows(b"<T/>")
+        fr.Reader(Bad, fr.XmlRecords(root="T", record="R"))
     with pytest.raises(LayoutError, match=r"^the name 'mes:Structure' writes the prefix 'mes', which the format's"):
         fr.Xml(root="mes:Structure", record="r")
     with pytest.raises(LayoutError, match=r"writes the prefix 'x'"):
