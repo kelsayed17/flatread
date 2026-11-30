@@ -110,10 +110,6 @@ __all__ = [
 #: A UTF-8 byte order mark, which polars and the field count skip.
 _BOM: typing.Final = codecs.BOM_UTF8
 
-#: What a ``Cut`` spends on a column beside its cells, in the 16-byte cells ``rust/csv.rs``'s bound counts: some 22 KB,
-#: where the splitter charges a read's 8 KiB.
-_CUT_COLUMN: typing.Final = 1408
-
 
 def _numbered(height: int) -> pl.Series:
     return pl.int_range(1, height + 1, dtype=pl.Int64, eager=True).alias("number")
@@ -2069,8 +2065,8 @@ class Cut:
             # A text grid, held to the splitter's bound with each column counted as what a cut spends on it.
             text = typing.cast("int", grid.raw.str.len_bytes().sum()) + grid.height  # a line break a row
             size = max(text, len(read.body))  # a zip's member's text may be more; a grid of one's own may write none
-            most = max(1 << 20, 4 * size)  # as rust/csv.rs's bound
-            if (grid.height + _CUT_COLUMN) * grid.cells.width > most:
+            most = max(_native.FEWEST_CELLS, _native.CELLS_A_BYTE * size)
+            if (grid.height + _native.CUT_COLUMN_CELLS) * grid.cells.width > most:
                 row = int(grid.numbers[typing.cast("int", grid.widths.arg_max())])
                 msg = f"row {row} widens the grid past the {most} cells a body of {size} bytes is cut from"
                 raise ReadError(msg, row=row)

@@ -307,6 +307,12 @@ def test_split_csv_refuses_a_body_not_utf8() -> None:
         _native.split_csv(b"\xff", ",", '"', True)  # noqa: FBT003
 
 
+def test_the_bound_s_figures_are_the_native_core_s() -> None:
+    """The bound a body is split to, which ``Cut`` holds its grid to beside the splitter, reads its figures here."""
+    figures = (_native.CELLS_A_BYTE, _native.FEWEST_CELLS, _native.COLUMN_CELLS, _native.CUT_COLUMN_CELLS)
+    assert figures == (4, 1 << 20, 512, 1408)
+
+
 def _padded(rows: int, width: int) -> bytes:
     """Return a header, a row of *width* empty cells and short rows, *rows* in all: a grid its rows pad to *width*."""
     return b"a\n" + b"," * (width - 1) + b"\n" + b"x\n" * (rows - 2)

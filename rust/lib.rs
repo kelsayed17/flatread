@@ -452,6 +452,11 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Workbook>()?;
     m.add("SheetError", m.py().get_type::<SheetError>())?;
     m.add("SplitError", m.py().get_type::<SplitError>())?;
+    // The bound a body is split to (`csv::bound`), which a finder spending more on a column holds its grid to too.
+    m.add("CELLS_A_BYTE", csv::CELLS_A_BYTE)?;
+    m.add("FEWEST_CELLS", csv::FEWEST_CELLS)?;
+    m.add("COLUMN_CELLS", csv::COLUMN)?;
+    m.add("CUT_COLUMN_CELLS", csv::CUT_COLUMN)?;
     sdmx::register(m)?;
     Ok(())
 }

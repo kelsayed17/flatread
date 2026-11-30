@@ -46,18 +46,27 @@ impl Refusal {
     }
 }
 
+/// The cells a body is split into at most for each of its bytes ([`bound`]).
+pub const CELLS_A_BYTE: usize = 4;
+
+/// The cells a body is split into at most however few its bytes, 2^20: a body under 256 KiB's ([`bound`]).
+pub const FEWEST_CELLS: usize = 1 << 20;
+
 /// The most cells a body of *bytes* bytes is split into, its rows padded to the widest and each column counted as
-/// [`COLUMN`] more: 4 a byte, and 2^20 for a body under 256 KiB. Rows as wide as each other hold at most a cell a byte
-/// (and one), each cell the separator's or the line break's; ragged ones pad past it, as a header, a row of *n* commas
-/// and *n* short rows hold n² cells in 3n bytes.
+/// [`COLUMN`] more: [`CELLS_A_BYTE`] a byte, and [`FEWEST_CELLS`] for a smaller body. Rows as wide as each other hold at
+/// most a cell a byte (and one), each cell the separator's or the line break's; ragged ones pad past it, as a header,
+/// a row of *n* commas and *n* short rows hold n² cells in 3n bytes.
 pub fn bound(bytes: usize) -> usize {
-    bytes.saturating_mul(4).max(1 << 20)
+    bytes.saturating_mul(CELLS_A_BYTE).max(FEWEST_CELLS)
 }
 
 /// What a read spends on a column beside its cells, in cells of 16 bytes, a view's: the splitter's builders some 500
-/// bytes, polars' frame some 2,200 more, and a header's finding and typing the rest of the 6 to 9 KB measured. `Cut`
-/// spends some 22 KB, which it holds its grid to itself.
-const COLUMN: usize = 512;
+/// bytes, polars' frame some 2,200 more, and a header's finding and typing the rest of the 6 to 9 KB measured.
+pub const COLUMN: usize = 512;
+
+/// What a read under `Cut` spends on a column beside its cells, in the same cells: some 22 KB, 2.75 times a read's
+/// under `Header`. The splitter knows no finder, so `Cut` holds its grid to [`bound`] with each column counted so.
+pub const CUT_COLUMN: usize = 1408;
 
 /// A separator closing a file's lines, past their last cell.
 #[derive(Clone, Copy, PartialEq, Eq)]
