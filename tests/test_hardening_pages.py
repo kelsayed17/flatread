@@ -139,10 +139,10 @@ class TestCellText:
             ("<td>A&nbsp;B</td>", "A\xa0B"),
             ("<td>&nbsp;</td>", ""),
             ("<td><b>A</b> <b>B</b></td>", "A B"),
-            # A comment's text is no cell's, and the runs around it read as written. libxml2 2.14 drops a CDATA
-            # section, where 2.11 (lxml's Windows wheels) keeps its text.
+            # A comment's text is no cell's, nor is a CDATA section's (an HTML page has none), and the runs around
+            # each read as written, under the libxml2 of every platform CI runs.
             ("<td>12<!-- c --> 34</td>", "12 34"),
-            pytest.param("<td>12<![CDATA[x]]> 34</td>", "12 34", marks=_LIBXML_BEFORE_2_14),
+            ("<td>12<![CDATA[x]]> 34</td>", "12 34"),
         ],
     )
     def test_reads_the_text_a_page_renders(self, markup: str, expected: str) -> None:
