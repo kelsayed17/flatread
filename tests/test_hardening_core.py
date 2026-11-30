@@ -195,13 +195,25 @@ def test_a_zip_s_member_is_read_by_its_exact_name_and_a_body_that_is_no_zip_refu
         reader.rows(b"not a zip")
 
 
+class _Kinded:
+    """A format of one's own whose cells are of kinds but stores no date: a keyed report refuses it as it reads."""
+
+    def grid(self, stream: fx.Stream, read: fx.ReadContext) -> fx.Cells:
+        del stream, read
+        text = pl.DataFrame({"0": ["name", "a"], "1": ["year", "2026"], "2": ["count", "1"]})
+        kinds = pl.DataFrame({name: ["text"] * text.height for name in text.columns})  # a kind for each cell
+        return fx.Cells(text=text, raw=pl.Series("raw", ["", ""]), numbers=pl.Series("number", [1, 2]), kinds=kinds)
+
+
 def test_a_reader_declared_wrong_raises_as_one_from_a_zip_s_member_and_its_parts() -> None:
     """A LayoutError raised reading a part passes the handlers that name a member: it is no fault of the body."""
-    body = _zip(("x.xlsx", workbook({"S": [["name", "year", "count"], ["a", "2026", 1]]})))
-    for source in (fr.Zip(re.compile(r"x\.xlsx")), fr.Zip(re.compile(r"x\.xlsx"), every=True)):
-        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key="year"), source=source)
+    body = _zip(("x.txt", b"name,year,count\na,2026,1\n"))
+    for source in (fr.Zip(re.compile(r"x\.txt")), fr.Zip(re.compile(r"x\.txt"), every=True)):
+        reader = fr.Reader(_KeyedCount, _Kinded(), shape=fr.Keyed(key="year"), source=source)
         with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
             reader.rows(body)
+    with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
+        fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key="year"))  # a sheet's, refused when it is built
 
 
 def test_a_zip64_record_is_found_among_a_headers_extra_records() -> None:

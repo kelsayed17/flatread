@@ -171,11 +171,7 @@ class Engine[RowT: msgspec.Struct]:
             for field in fields
             if field.default is not msgspec.NODEFAULT and field.default is not None
         }
-        self._required = [
-            field.name
-            for field in fields
-            if types.NoneType not in typing.get_args(_bare(field.type)) and field.name not in self._defaults
-        ]
+        self._required = [field.name for field in fields if _holds_a_value(field)]
         #: The fields that hold a value on every row: none admits ``None`` or has a default (a ``Joined`` one's two).
         seconds = {_second(column.field) for column in self._joined if column.field in self._required}
         self.required = frozenset(self._required) | seconds
@@ -606,9 +602,16 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         cell=None if cell is None else _address(cell.address),
         literal=_literal(field.type),
         annotation=None if annotated is None else annotated.type,
+        required=_holds_a_value(field),
     )
     _check_markers(column)
     return column
+
+
+def _holds_a_value(field: msgspec.structs.FieldInfo) -> bool:
+    """Return whether *field* holds a value on every row: it admits no ``None``, and has no default but ``None``."""
+    defaulted = field.default is not msgspec.NODEFAULT and field.default is not None
+    return types.NoneType not in typing.get_args(_bare(field.type)) and not defaulted
 
 
 #: The markers a field's cells are read by, of which a numbered field, holding no cell, takes none.

@@ -181,9 +181,11 @@ a stream), `Parser` (a format: reads it into a grid of `Lines` or `Cells`), `Tab
 records out of its lines, each a `PdfLine`). Each but a cleaner is handed the read's `ReadContext`, where it notes what
 the stages after it need; a header rule, a shaper and a cleaner are handed the struct's fields as `Column` values.
 Each protocol's docstring names the members beside its methods that the reader reads off a stage of it (a finder's
-`header` rule, a format's `exact`). A stage built on another reader reads it through `frame_and_context(reader, body)`,
-the frame beside the read's context, and an `Html` subclass lays a table out by `table_header`, `table_cells` and
-`cell_text`, which load the HTML parser on their first use. A cleaner is the smallest:
+`header` rule, a format's `exact`), and every kind of stage may define `check(columns, stages)`, which the reader calls
+when it is built, handed its stages (`Stages`), to refuse a struct or stages it could never read. A stage built on
+another reader reads it through `frame_and_context(reader, body)`, the frame beside the read's context, and an `Html`
+subclass lays a table out by `table_header`, `table_cells` and `cell_text`, which load the HTML parser on their first
+use. A cleaner is the smallest:
 
 ```python
 import polars as pl

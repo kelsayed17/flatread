@@ -28,7 +28,16 @@ from flatread._columns import (
     _polars_lines,
     _translated,
 )
-from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
+from flatread._model import (
+    Grid,
+    Lines,
+    ReadContext,
+    Stages,
+    Stream,
+    Table,
+    _check_settings,
+    _freeze,
+)
 from flatread.errors import (
     EmptyBodyError,
     LayoutError,
@@ -126,9 +135,9 @@ class Report:
         """The kinds of line that are not a row's: the header's, the framing's and the last line."""
         return [*self.header_lines, *self.framing, *(() if self.last_line is None else (self.last_line,))]
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a group that names none of *columns*' fields, or a field of both kinds of group."""
-        del format
+        del stages
         cells, stated = self._groups()
         if stray := (cells | stated) - {column.field for column in columns}:
             msg = f"the report's groups {sorted(stray)} name no field of the row read from its cells"
@@ -372,7 +381,8 @@ class Keyed:
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
     header's order. Each pattern finds what Python's ``finditer`` finds, its every match (in polars' engine where it
     reads the pattern as Python's does). A *key* that is no field the cells hold, or the last of them, raises
-    ``LayoutError`` when the reader is built.
+    ``LayoutError`` when the reader is built, as does a format that stores its cells' kinds, a sheet's (one that stores
+    date cells, ``moments``): a keyed report reads text lines.
     """
 
     cell: re.Pattern[str] = re.compile(r"\S+")
@@ -382,9 +392,11 @@ class Keyed:
     def __post_init__(self) -> None:
         _check_settings(self)  # its patterns compiled from str
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
-        """Raise ``LayoutError`` for a key field that is none of *columns*, or one with no value field after it."""
-        del table
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
+        """Raise ``LayoutError`` for a key field none of *columns* is, one with no value field after it, or a sheet."""
+        if getattr(stages.format, "moments", False):  # a sheet's cells, each of a kind, where a report's are text
+            msg = "a keyed report reads text lines, not a sheet's cells"
+            raise LayoutError(msg)
         fields = [column.field for column in columns]
         if self.key is not None and self.key not in fields:
             msg = f"the key field {self.key!r} is no field of the row read from its cells"
@@ -400,7 +412,7 @@ class Keyed:
         fields = [column.field for column in columns]
         at = fields.index(self.key) if self.key is not None else len(fields) - 2
         key, first, *rest = columns[at:]
-        if table.kinds is not None:
+        if table.kinds is not None:  # a format of one's own whose cells are of kinds, which stores no date
             msg = "a keyed report reads text lines, not a sheet's cells"
             raise LayoutError(msg)
         keyed, cells = self.cell if self.key_cell is None else self.key_cell, table.cells

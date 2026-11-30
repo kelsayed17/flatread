@@ -49,6 +49,7 @@ __all__ = [
     "Records",
     "Shaper",
     "Source",
+    "Stages",
     "Stream",
     "Table",
     "TableFinder",
@@ -285,7 +286,9 @@ class Source(typing.Protocol):
     with a ``close`` (a generator) the reader closes once it is done with it. The reader then reads each part as a file
     of its own, states the match's named groups on its rows, and concatenates the typed parts; a body of no parts raises
     ``EmptyBodyError``, unless the reader takes a table of none (``empty=True``), which reads it as no rows. The reader
-    reads each of these by ``getattr``: a source that lacks ``every`` opens one stream.
+    reads each of these by ``getattr``: a source that lacks ``every`` opens one stream. A source may define
+    ``check(columns, stages)``, as every kind of stage may (:class:`Stages`); one over another (``Transcoded``,
+    ``Zip(source=...)``) hands it on.
     """
 
     def open(self, body: bytes, read: ReadContext) -> contextlib.AbstractContextManager[Stream]:
@@ -308,9 +311,9 @@ class Parser(typing.Protocol):
     * ``blank_rows``: what a blank row inside the table is (``"refuse"``, ``"drop"`` or ``"keep"``), which its grid
       carries for the finder: ``Cut``, ``Found`` and ``Noted``, which decide their blank rows themselves, refuse a
       format whose rule is another than ``"refuse"`` when the reader is built;
-    * ``check(columns, table)``: the reader calls it when it is built, to raise ``LayoutError`` for a struct the format
-      could never read (``Fixed``'s spans); *columns* are the struct's but a ``Numbered`` field's and those a part's
-      name states, *table* the reader's table finder;
+    * ``check(columns, stages)``: the reader calls it when it is built, to raise ``LayoutError`` for a struct or stages
+      the format could never read (``Fixed``'s spans, its ``Headerless`` fields); *columns* are the struct's but a
+      ``Numbered`` field's and those a part's name states, *stages* the reader's (:class:`Stages`);
     * ``every``, ``stated`` and ``each(data)``: a format that reads a file part by part (``Sheet(every=True)``), as a
       source does, ``each`` returning each part's match and the format that reads that part alone;
     * ``typed(grid, dtypes, null_values)``, a ``Sheet``'s alone (a subclass's too): where the reader reads a header in
@@ -325,7 +328,10 @@ class Parser(typing.Protocol):
 
 
 class Records(typing.Protocol):
-    """Reads a document's records out of its lines of text (a PDF's), each record its cells by field."""
+    """Reads a document's records out of its lines of text (a PDF's), each record its cells by field.
+
+    A records stage may define ``check(columns, stages)``, which its ``Pdf`` hands on, as a format's (:class:`Parser`).
+    """
 
     def records(
         self, lines: Sequence[PdfLine], layout: Layout | None, read: ReadContext
@@ -347,9 +353,10 @@ class TableFinder(typing.Protocol):
     * ``spills``: whether it joins a line wider than its header back into the field ``read.spilled`` names (a
       ``Spilled`` one), as the built-in finders that cut a table below its header line do: a reader of a spilled field
       refuses any other when it is built;
-    * ``check(columns, format)``: the reader calls it when it is built, to raise ``LayoutError`` for a struct or a
-      format the finder could never read (a ``Found``'s key, a ``Noted`` table of dated rows); *columns* are those a
-      read's ``read.columns`` holds, the fields its cells hold that no stage states.
+    * ``check(columns, stages)``: the reader calls it when it is built, to raise ``LayoutError`` for a struct or stages
+      the finder could never read (a ``Found``'s key, a ``Noted`` table of dated rows under ``stages.format``);
+      *columns* are those a read's ``read.columns`` holds, the fields its cells hold that no stage states, and
+      *stages* the reader's (:class:`Stages`).
 
     A finder over another (``Given``, ``Beside``, ``Sectioned``, ``Trailer``) shows the reader its own finder's
     ``header``, ``by_name`` and ``spills``, and hands ``check`` on: one of one's own that wraps another does so too.
@@ -377,15 +384,14 @@ class HeaderRule(typing.Protocol):
     cell's later columns apart, by a NUL and their count); the rule returns it under the struct's labels, in the
     struct's order, a column the header lacks null, or raises ``UnknownLayoutError`` for a header it is not.
 
-    The reader reads two more members off a rule by ``getattr``: ``by_name``, true for a rule (or a finder) that finds a
-    column by its label, so a ``Label`` may name alternatives; and ``heading``, a callable that folds each header cell
-    before it is looked up (``Named(heading=str.lower)``), by which a finder joining a wide line back into a ``Spilled``
-    field finds that field's column.
+    The reader reads three more members off a rule by ``getattr``, where it has them: ``by_name``, true for a rule (or
+    a finder) that finds a column by its label, so a ``Label`` may name alternatives; ``heading``, a callable that
+    folds each header cell before it is looked up (``Named(heading=str.lower)``), by which a finder joining a wide line
+    back into a ``Spilled`` field finds that field's column; and ``check(columns, stages)``, which it calls when it is
+    built, to raise ``LayoutError`` for a struct the rule could never read (``Headers`` lacking a field every row
+    holds, each :class:`Column`'s *required*): *columns* are the struct's but a ``Numbered`` and a ``Cell`` field's,
+    *stages* the reader's (:class:`Stages`).
     """
-
-    def check(self, columns: Sequence[Column], required: Collection[str]) -> None:
-        """Raise ``LayoutError`` if the rule could never read the struct of *columns*, *required* its fields'."""
-        ...
 
     def match(self, table: Table, read: ReadContext) -> Table:
         """Return *table* under the struct's labels, in order, a column its header lacks null; or raise."""
@@ -395,9 +401,9 @@ class HeaderRule(typing.Protocol):
 class Shaper(typing.Protocol):
     """Reshapes a table into its row struct's columns (a wide table read long), what a reader's *shape* takes.
 
-    A shape that reads the struct's columns by name may also define ``check(columns, table)``, as a format may: the
-    reader reads it by ``getattr`` and calls it when it is built, to raise ``LayoutError`` for a struct the shape could
-    never read (``Long``'s keys); *columns* and *table* are a format's ``check``'s (:class:`Parser`).
+    A shape may also define ``check(columns, stages)``, as a format may: the reader reads it by ``getattr`` and calls it
+    when it is built, to raise ``LayoutError`` for a struct or stages the shape could never read (``Long``'s keys,
+    ``Keyed`` under a sheet's format); *columns* and *stages* are a format's ``check``'s (:class:`Parser`).
     """
 
     def shape(self, table: Table, columns: Sequence[Column], read: ReadContext) -> Table:
@@ -409,7 +415,11 @@ class Shaper(typing.Protocol):
 
 
 class Cleaner(typing.Protocol):
-    """Cleans a column's text cells before they are typed (padded with spaces, grouped in thousands)."""
+    """Cleans a column's text cells before they are typed (padded with spaces, grouped in thousands).
+
+    A cleaner may define ``check(columns, stages)``, which the reader calls when it is built, as a format's
+    (:class:`Parser`).
+    """
 
     def clean(self, cells: pl.Series, column: Column) -> pl.Series:
         """Return *column*'s *cells* cleaned, or raise ``ReadError`` naming the cell."""
@@ -425,6 +435,29 @@ def _check_extra(reads: str, extra: str, *modules: str, error: type[ValueError] 
     if any(importlib.util.find_spec(module) is None for module in modules):
         msg = f"{reads} through {' and '.join(modules)}: install flatread[{extra}]"
         raise error(msg)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class Stages:
+    """A reader's stages, read-only: what every stage's ``check(columns, stages)`` is handed when the reader is built.
+
+    Each kind of stage may define ``check`` (a format, a table finder, its header rule, a shape, a source, a cleaner, a
+    records stage): the reader calls each it holds, and a stage over another hands it on (a ``Given``'s table, a
+    ``Transcoded``'s source), so a stage refuses a struct, or stages beside it, it could never read, before any body is
+    read. *table* is the reader's finder (``Header()`` where it names none); *shape* and *source* are ``None`` where it
+    names none.
+    """
+
+    format: Parser
+    table: TableFinder
+    shape: Shaper | None = None
+    source: Source | None = None
+
+
+def _check(stage: object, columns: Sequence[Column], stages: Stages) -> None:
+    """Call *stage*'s ``check(columns, stages)``, where it has one, as a reader does when it is built."""
+    if (check := getattr(stage, "check", None)) is not None:
+        check(columns, stages)
 
 
 def _check_stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:

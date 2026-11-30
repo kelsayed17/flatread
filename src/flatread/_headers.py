@@ -15,7 +15,7 @@ import polars as pl
 import polars.selectors as cs
 
 from flatread._columns import _NUL, Column, _second
-from flatread._model import _KIND, ReadContext, Table, _freeze
+from flatread._model import _KIND, ReadContext, Stages, Table, _freeze
 from flatread.errors import LayoutError, ReadError, UnknownLayoutError
 
 __all__ = ["Headers", "Named"]
@@ -92,8 +92,9 @@ class Headers:
     def __post_init__(self) -> None:
         _freeze(self)
 
-    def check(self, columns: Sequence[Column], required: Collection[str]) -> None:
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Refuse a lacked field that is no column, one that holds a value on every row, and a list of no headers."""
+        del stages
         if not self.lacking:
             msg = "Headers names no header the file is published under: lacking is empty"
             raise LayoutError(msg)
@@ -101,7 +102,7 @@ class Headers:
         if stray := lacked - {column.field for column in columns}:
             msg = f"the headers lack {sorted(stray)}, which are no fields read from a column"
             raise LayoutError(msg)
-        if held := lacked & set(required):
+        if held := lacked & {column.field for column in columns if column.required}:
             msg = f"a header lacking {sorted(held)} could never be read: each holds a value on every row"
             raise LayoutError(msg)
 
@@ -145,9 +146,9 @@ class Named:
     def __post_init__(self) -> None:
         _freeze(self)
 
-    def check(self, columns: Sequence[Column], required: Collection[str]) -> None:
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Refuse a word two fields' labels share and a required field that is no column."""
-        del required
+        del stages
         _words(columns)
         if stray := set(self.required) - {column.field for column in columns}:
             msg = f"the required fields {sorted(stray)} are no fields read from a column"

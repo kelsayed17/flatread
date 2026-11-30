@@ -104,7 +104,7 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   record field, `Long(key_count=2)` whose key fields no group names, `Keyed(key=...)` naming no field or the
   last, `Found(key=...)` or `Found(section_field=...)` naming no field, `Headerless(fields=...)` naming one, a `Report`
   group naming no field, and `Noted(ends="undated")` or `Beside()` under a format other than `Sheet`. A table finder
-  of one's own checks so by defining `check(columns, format)`, which `Given`, `Beside` and `Sectioned` hand to
+  of one's own checks so by defining `check(columns, stages)`, which `Given`, `Beside` and `Sectioned` hand to
   their own finder.
 - A `Given` value for a field its own finder states too (a trailer's group), which the finder's replaced; and under
   `Fixed`, a `Headerless(fields=...)` a `Given`, `Sectioned` or `Trailer` hands the grid to, of fields other than the
@@ -216,10 +216,15 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
   `operator.itemgetter(0)`, gives the match's whole text, as before: a `Long`'s `repr()` and `help(fr.Long)` show it,
   where they showed a lambda's address.
 - **`Derived(shape=...)` is `Derived(transform=...)`**, as `shape` is a `Shaper` on `Reader`.
-- **A table finder's build-time check is `check(columns, format)`**, where it was `check_layout(columns, format)`,
-  as a format's, a shape's and a header rule's is `check`: every `check` a stage defines runs when the reader is
-  built. `Report`'s check of a read's lines is `check_lines(read)`, where it was `check(read)`: a report of one's own
-  overrides `check_lines`.
+- **Every kind of stage's build-time check is `check(columns, stages)`**, which the reader calls when it is built:
+  a format's and a shape's took `(columns, table)`, a table finder's `(columns, format)` (`check_layout` before
+  that), and a header rule's `(columns, required)`, which a rule had to define. `stages` is the reader's stages,
+  read-only (`flatread.extend.Stages`: its `format`, `table`, `shape` and `source`), and a rule reads whether a field
+  holds a value on every row as its `Column.required`, where it was handed those fields. A source, a cleaner and a
+  records stage may define one too, which `Transcoded`, `Zip(source=...)` and `Pdf` hand on, as `Given`, `Beside`,
+  `Sectioned` and `Trailer` hand their finder's on. A shape sees the format: `Keyed` under `Sheet` raises
+  `LayoutError` when the reader is built, where it built and raised at the first read. `Report`'s check of a read's
+  lines is `check_lines(read)`, where it was `check(read)`: a report of one's own overrides `check_lines`.
 - **`Observations(number=...)` takes a compiled pattern**, `re.compile(r"-?[0-9]+(?:\.[0-9]+)?")` by default, as
   every other regex setting does, where it took a `str`. It is fullmatched as before.
 - **`Zip(member)` and `stream_zip(member=...)` take a `str`**, the member's whole name exactly, as `Sheet(sheet=...)`

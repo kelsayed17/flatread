@@ -189,6 +189,9 @@ class Column(typing.NamedTuple):
     literal: tuple[object, ...] | None = None
     #: An :class:`~flatread.fields.Annotation` field's annotation type: a read of an SDMX series reads its text.
     annotation: str | None = None
+    #: Whether the field holds a value on every row: it admits no ``None`` and has no default (a header rule's
+    #: ``check`` reads it, as ``Headers`` refuses a header lacking one).
+    required: bool = False
 
 
 #: A directive writing a zone in the cell (``%z``, ``%:z``, ``%Z``), not a literal ``%`` before a ``z``.

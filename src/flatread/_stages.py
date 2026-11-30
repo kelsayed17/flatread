@@ -40,9 +40,11 @@ from flatread._model import (
     ReadContext,
     Records,
     Source,
+    Stages,
     Stream,
     Table,
     TableFinder,
+    _check,
     _check_extra,
     _check_settings,
     _check_stage,
@@ -258,6 +260,10 @@ class Zip:
             msg = f"a zip read member by member names its members by a pattern, not {self.member!r}"
             raise LayoutError(msg)
 
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
+        """Hand the reader's check to the source this zip is opened by, where it has one."""
+        _check(self.source, columns, stages)
+
     @property
     def stated(self) -> frozenset[str]:
         """The fields *member*'s named groups state, read member by member; none, read as one member."""
@@ -445,6 +451,10 @@ class Transcoded:
                 msg = f"Transcoded's encoding {encoding!r} is no codec Python reads"
                 raise LayoutError(msg) from e
 
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
+        """Hand the reader's check to the source the file is opened by, where it has one."""
+        _check(self.source, columns, stages)
+
     @contextlib.contextmanager
     def open(self, body: bytes, read: ReadContext) -> Generator[Stream]:
         """Open the file as UTF-8."""
@@ -574,10 +584,10 @@ class Fixed:
     final_line_ending: bool | None = None
     blank_rows: typing.Literal["refuse", "drop", "keep"] = "refuse"
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
-        """Raise ``LayoutError`` unless each of *columns* but *table*'s stated ones names a span, in order."""
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
+        """Raise ``LayoutError`` unless each of *columns* but its finder's stated ones names a span, in order."""
         for column in columns:
-            if (column.span is None) != (column.field in table.stated):
+            if (column.span is None) != (column.field in stages.table.stated):
                 msg = f"the field {column.field!r} needs a Span, its column's place, and a stated field takes none"
                 raise LayoutError(msg)
         spans = [column.span for column in columns if column.span is not None]
@@ -588,7 +598,7 @@ class Fixed:
             msg = f"the spans {spans} are not one or more, in order, each after the last, none empty"
             raise LayoutError(msg)
         spanned = [column.field for column in columns if column.span is not None]
-        headerless = next((finder for finder in _finders(table) if isinstance(finder, Headerless)), None)
+        headerless = next((finder for finder in _finders(stages.table) if isinstance(finder, Headerless)), None)
         fields = None if headerless is None or headerless.fields is None else list(headerless.fields)
         if fields is not None and fields != spanned:
             msg = f"the Headerless fields {fields} are not the spanned fields {spanned}, as the spans lie"
@@ -978,6 +988,10 @@ class Pdf:
     def __post_init__(self) -> None:
         _check_extra(f"{type(self).__name__} reads PDF", "pdf", "pdfminer")
 
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
+        """Hand the reader's check to the records stage, where it has one."""
+        _check(self.records, columns, stages)
+
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the records as a grid under the struct's labels."""
         from flatread._pdf import text_layer  # noqa: PLC0415 (the pdf extra loads only when a PDF is read)
@@ -1044,9 +1058,9 @@ class Sdmx:
             msg = f"an Sdmx reads a row per observation or per series, not {self.rows!r}"
             raise LayoutError(msg)
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a series' key read from an annotation: a series' key is one of its attributes."""
-        del table
+        del stages
         if columns and columns[0].annotation is not None:
             msg = f"the field {columns[0].field!r} is the series' key, an attribute, so it takes no Annotation"
             raise LayoutError(msg)
@@ -1167,9 +1181,9 @@ class Derived:
 
 
 def _check_header_rule(header: HeaderRule | None) -> None:
-    """Raise ``LayoutError`` for a finder's *header* rule that is none: it has no ``match()`` and ``check()``."""
+    """Raise ``LayoutError`` for a finder's *header* rule that is none: it has no ``match()``."""
     if header is not None:
-        _check_stage(header, "match", "header rule", HeaderRule, ("check",))
+        _check_stage(header, "match", "header rule", HeaderRule)
 
 
 def _check_blank_rows(format: Parser, finder: str) -> None:  # noqa: A002 (the stage's name)
@@ -1180,12 +1194,6 @@ def _check_blank_rows(format: Parser, finder: str) -> None:  # noqa: A002 (the s
     if (blank_rows := getattr(format, "blank_rows", "refuse")) != "refuse":
         msg = f"{finder}, so it reads no format's blank_rows={blank_rows!r}"
         raise LayoutError(msg)
-
-
-def _check_finder(finder: TableFinder, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's)
-    """Call *finder*'s ``check(columns, format)``, where it has one, as a reader does when it is built."""
-    if (check := getattr(finder, "check", None)) is not None:
-        check(columns, format)
 
 
 def _finders(finder: TableFinder) -> Iterator[TableFinder]:
@@ -1500,7 +1508,7 @@ class Trailer:
     @property
     def header(self) -> HeaderRule | None:
         """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
-        return getattr(self.table, "header", None)
+        return typing.cast("HeaderRule | None", getattr(self.table, "header", None))
 
     @property
     def by_name(self) -> bool:
@@ -1512,7 +1520,7 @@ class Trailer:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a Trailer as its table or a field both state, then hand its finder the check."""
         if any(isinstance(finder, Trailer) for finder in _finders(self.table)):
             msg = (
@@ -1523,7 +1531,7 @@ class Trailer:
         if twice := sorted(self._groups & self.table.stated):
             msg = f"the fields {twice} are stated by the trailer's groups and its table finder both"
             raise LayoutError(msg)
-        _check_finder(self.table, columns, format)
+        _check(self.table, columns, stages)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds above the grid's trailer, noting the trailer's match and what it states."""
@@ -1585,13 +1593,13 @@ class Noted:
             msg = f"a noted table ends at a bare row or an undated one, not {self.ends!r}"
             raise LayoutError(msg)
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for dated rows under a format that is no sheet's, or one that rules on a blank row."""
         del columns
-        if self.ends == "undated" and not isinstance(format, Sheet):
+        if self.ends == "undated" and not isinstance(stages.format, Sheet):
             msg = "a table of dated rows is a sheet's, whose cells say which are dates"
             raise LayoutError(msg)
-        _check_blank_rows(format, "a Noted table ends at its first empty row")
+        _check_blank_rows(stages.format, "a Noted table ends at its first empty row")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table above the notes, refusing a cell past the first column among them."""
@@ -1651,9 +1659,9 @@ class Headerless:
             msg = f"a headerless file's cells are distinct fields, not {list(self.fields)!r}"
             raise LayoutError(msg)
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for one of *fields* that is none of *columns*, the fields read from the cells."""
-        del format
+        del stages
         if self.fields is not None and (stray := [f for f in self.fields if f not in {c.field for c in columns}]):
             msg = f"the fields {stray} are no fields of the row read from its cells"
             raise LayoutError(msg)
@@ -1726,7 +1734,7 @@ class Given:
     @property
     def header(self) -> HeaderRule | None:
         """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
-        return getattr(self.table, "header", None)
+        return typing.cast("HeaderRule | None", getattr(self.table, "header", None))
 
     @property
     def by_name(self) -> bool:
@@ -1738,7 +1746,7 @@ class Given:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a field given and stated by the table's own finder too, then hand it the check.
 
         The given fields are none of *columns*.
@@ -1746,7 +1754,7 @@ class Given:
         if twice := sorted(self.values.keys() & self.table.stated):
             msg = f"the fields {twice} are given and stated by its table finder both, whose value would be read"
             raise LayoutError(msg)
-        _check_finder(self.table, columns, format)
+        _check(self.table, columns, stages)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds, the given fields stated."""
@@ -1791,19 +1799,19 @@ class Beside:
     @property
     def header(self) -> HeaderRule | None:
         """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
-        return getattr(self.table, "header", None)
+        return typing.cast("HeaderRule | None", getattr(self.table, "header", None))
 
     @property
     def by_name(self) -> bool:
         """Whether the table's own finder finds a column by its label (a ``Found``); its header rule says its own."""
         return bool(getattr(self.table, "by_name", False))
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` under a format that is no sheet's, then hand the check to the table's own finder."""
-        if not isinstance(format, Sheet):
+        if not isinstance(stages.format, Sheet):
             msg = "a table beside others is a sheet's, whose columns stand apart"
             raise LayoutError(msg)
-        _check_finder(self.table, columns, format)
+        _check(self.table, columns, stages)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table found in the grid's table columns alone."""
@@ -1870,7 +1878,7 @@ class Sectioned:
     @property
     def header(self) -> HeaderRule | None:
         """The header rule the table's own finder reads its header by, which the reader checks when it is built."""
-        return getattr(self.table, "header", None)
+        return typing.cast("HeaderRule | None", getattr(self.table, "header", None))
 
     @property
     def by_name(self) -> bool:
@@ -1882,9 +1890,9 @@ class Sectioned:
         """Whether the table's own finder joins a wide line back into a ``Spilled`` field."""
         return bool(getattr(self.table, "spills", False))
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Hand the reader's check to the table's own finder."""
-        _check_finder(self.table, columns, format)
+        _check(self.table, columns, stages)
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table its finder finds in table *at*'s rows."""
@@ -2007,10 +2015,10 @@ class Cut:
             msg = f"a Cut's rows end at the grid's end or a blank row, not {self.ends!r}"
             raise LayoutError(msg)
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a format whose blank rows are not refused: a cut drops its own."""
         del columns
-        _check_blank_rows(format, "a Cut drops a table's empty rows itself")
+        _check_blank_rows(stages.format, "a Cut drops a table's empty rows itself")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table cut from the grid, each cell as written.
@@ -2158,7 +2166,7 @@ class Found:
             )
             raise LayoutError(msg)
 
-    def check(self, columns: Sequence[Column], format: Parser) -> None:  # noqa: A002 (the stage's name)
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a key or a section field no column is, or a format that rules on a blank row."""
         fields = {column.field for column in columns}
         if self.key not in fields:
@@ -2167,7 +2175,7 @@ class Found:
         if self.section_field and self.section_field not in fields:
             msg = f"the section field {self.section_field!r} is no field of the row read from its cells"
             raise LayoutError(msg)
-        _check_blank_rows(format, "a Found drops a table's empty rows itself")
+        _check_blank_rows(stages.format, "a Found drops a table's empty rows itself")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table below the row naming the key field, a column per field (or per cell, *open*)."""
@@ -2337,9 +2345,9 @@ class Long:
             msg = f"an empty value cell is kept or dropped, not {self.empty_cells!r}"
             raise LayoutError(msg)
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a *beside* field no record field is, or key fields no group of *keys* names."""
-        del table
+        del stages
         fields = list(columns[:-1])
         keys, record = fields[len(fields) - self.key_count :], fields[: len(fields) - self.key_count]
         if stray := set(self.beside) - {column.field for column in record}:
@@ -2564,9 +2572,9 @@ class Observations:
         _freeze(self)
         _check_settings(self)  # its pattern compiled from str
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` for a struct whose columns' labels name no *value* or *status*."""
-        del table
+        del stages
         labels = {column.label for column in columns}
         if missing := [name for name in (self.value, self.status) if name not in labels]:
             msg = f"Observations reads the columns {missing}, which no field of the row labels"

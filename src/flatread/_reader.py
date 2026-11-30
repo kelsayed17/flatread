@@ -18,8 +18,10 @@ from flatread._model import (
     ReadContext,
     Shaper,
     Source,
+    Stages,
     Stream,
     TableFinder,
+    _check,
     _check_setting,
     _check_settings,
     _check_stage,
@@ -120,7 +122,7 @@ class Reader[RowT: msgspec.Struct]:
         #: column of the file holds one, so a format that lays its cells out by the struct (an XML record's, an SDMX
         #: message's) lays out none for one.
         self._stated = frozenset(self._table.stated) | by_name
-        celled = _check_layout(format, self._table, shape, self._engine, by_name, source=source)
+        celled = _check_layout(format, self._table, shape, self._engine, by_name, source=source, cleaners=cleaners)
         _check_given(self._table, self._engine, cleaners)
         _check_spilled(format, self._table, self._engine, self._table.stated | by_name)
         # A sheet that is a header and its rows, read with nothing between, has a typed read of its own (Sheet.typed):
@@ -368,19 +370,20 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
     parts: Collection[str],
     *,
     source: Source | None,
+    cleaners: Sequence[Cleaner],
 ) -> list[str]:
     """Raise ``LayoutError`` for a struct the stages cannot read as declared; return its ``Cell`` fields.
 
     A format that decodes its own bytes (``decodes``: an XML or HTML document, a sheet, a PDF) takes no ``Transcoded``
     source; a ``Cell`` or ``NumberText`` field needs a sheet, and a ``NonFinite`` one's words a format that writes
     text; a ``Link`` needs a format that reads a cell's link (``links``: ``Html``, ``HtmlRecords``); an ``Annotation``
-    needs an SDMX message's series (``Sdmx(rows="series")``); a ``Span`` needs ``Fixed``; a format, a shape or a table
-    finder that reads the struct's fields by name checks them (``Fixed``'s spans, ``XmlRecords``' paths, ``Sdmx``'s
-    series key, ``Long``'s keys, ``Found``'s key), as a finder that reads a sheet's cells alone checks the format (a
-    ``Noted`` table of dated rows); a header rule takes no shape; a carried field takes no long table out of the wide
-    table's order; a ``Label``'s alternatives need a header read by name.
+    needs an SDMX message's series (``Sdmx(rows="series")``); a ``Span`` needs ``Fixed``; each stage's own
+    ``check(columns, stages)`` refuses a struct or stages beside it it could never read (``Fixed``'s spans,
+    ``XmlRecords``' paths, ``Sdmx``'s series key, ``Long``'s keys, ``Found``'s key, a ``Noted`` table of dated rows
+    under a format that is no sheet's, ``Keyed`` under a sheet's); a header rule takes no shape; a carried field takes
+    no long table out of the wide table's order; a ``Label``'s alternatives need a header read by name.
     """
-    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _check_finder, _sources  # noqa: PLC0415
+    from flatread._stages import Fixed, Long, Sdmx, Sheet, Transcoded, _sources  # noqa: PLC0415
 
     if getattr(format, "decodes", False) and any(isinstance(stage, Transcoded) for stage in _sources(source)):
         reads = (
@@ -426,19 +429,15 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
     # A field a part's name states is no column of the part: its cells hold none.
     cells_hold = [column for column in held if column.field not in parts]
     _check_held(cells_hold, table, engine)
-    if (check := getattr(format, "check", None)) is not None:
-        check(cells_hold, table)
-    if (check := getattr(shape, "check", None)) is not None:  # a shape that reads columns by name (Observations)
-        check(cells_hold, table)
+    stages = Stages(format=format, table=table, shape=shape, source=source)
+    for stage in (source, format, shape, *cleaners):  # each stage's own check, of the columns its cells hold
+        _check(stage, cells_hold, stages)
     if not isinstance(format, Fixed) and (spanned := [column.field for column in held if column.span is not None]):
         msg = f"the fields {spanned} name a Span, a fixed-width column's place, which only Fixed reads"
         raise LayoutError(msg)
     header = getattr(table, "header", None)  # a finder's header rule, which a finder of its own may lack
     if header is not None:
-        header.check(
-            [column for column in held if column.field not in celled],
-            engine.required - set(celled) - engine.numbered.keys(),
-        )
+        _check(header, [column for column in held if column.field not in celled], stages)
         if shape is not None:
             msg = "a header rule reads the struct's columns and a shape the table as written: a reader takes one"
             raise LayoutError(msg)
@@ -455,7 +454,7 @@ def _check_layout(  # noqa: PLR0912, PLR0913 (a branch for each refusal, of the 
         msg = f"the fields {aliased} name Label alternatives, which only a header read by name takes"
         raise LayoutError(msg)
     # A finder's own, of the columns a read's context holds: those its cells hold that no stage states.
-    _check_finder(table, [column for column in cells_hold if column.field not in table.stated], format)
+    _check(table, [column for column in cells_hold if column.field not in table.stated], stages)
     return celled
 
 

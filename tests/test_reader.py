@@ -1,5 +1,6 @@
 """The reader: a row struct and a pipeline of stage values, each stage one job, and the engine that types a read."""
 
+import contextlib
 import dataclasses
 import datetime as dt
 import io
@@ -5149,6 +5150,75 @@ class TestAWrappedFinder:
         for finder in self._wrapped(fr.Header(header=fr.Headers())):
             with pytest.raises(LayoutError, match="a reader takes one"):
                 fr.Reader(self.Titled, fr.Csv(), table=finder, shape=fr.Long(keys=re.compile(r"\d{4}")))
+
+
+class TestOneBuildTimeCheck:
+    """``check(columns, stages)``: every kind of stage's own check, which the reader calls when it is built."""
+
+    class Count(msgspec.Struct, frozen=True, gc=False):
+        name: Annotated[str, Label("Name")]
+        count: Annotated[int | None, Label("Count")]
+
+    def test_each_stage_is_handed_its_columns_and_the_reader_s_stages_through_the_stage_holding_it(self) -> None:
+        seen: dict[str, tuple[list[tuple[str, bool]], fx.Stages]] = {}
+
+        def noted(kind: str) -> typing.Callable[[typing.Any, Sequence[Column], fx.Stages], None]:
+            def check(self: object, columns: Sequence[Column], stages: fx.Stages) -> None:
+                del self
+                seen[kind] = ([(column.field, column.required) for column in columns], stages)
+
+            return check
+
+        class Opened:  # a source of one's own, under a Transcoded
+            check = noted("source")
+
+            def open(self, body: bytes, read: fx.ReadContext) -> typing.ContextManager[fx.Stream]:
+                del read
+                return contextlib.nullcontext(io.BytesIO(body))
+
+        class Unchanged:  # a cleaner of one's own
+            check = noted("cleaner")
+
+            def clean(self, cells: pl.Series, column: Column) -> pl.Series:
+                del column
+                return cells
+
+        class Ordered:  # a header rule of one's own: the struct's labels in order
+            check = noted("rule")
+
+            def match(self, table: fx.Table, read: fx.ReadContext) -> fx.Table:
+                del read
+                return table
+
+        source = fr.Transcoded(["utf-8"], source=Opened())
+        reader = fr.Reader(self.Count, fr.Csv(), source=source, cells=Unchanged(), table=fr.Header(header=Ordered()))
+        assert reader.rows(b"Name,Count\na,1\n") == [self.Count("a", 1)]
+        assert sorted(seen) == ["cleaner", "rule", "source"]
+        for columns, stages in seen.values():
+            assert columns == [("name", True), ("count", False)]  # each Column says whether it holds a value always
+            assert (stages.format, stages.table, stages.shape, stages.source) == (
+                fr.Csv(),
+                fr.Header(header=stages.table.header),  # ty: ignore[unresolved-attribute] (a Header's)
+                None,
+                source,
+            )
+        assert fr.Reader(self.Count, fr.Csv()).rows(b"Name,Count\na,\n") == [self.Count("a", None)]
+
+    def test_a_records_stage_is_checked_through_its_pdf(self) -> None:
+        class Refusing:  # a records stage of one's own that reads no struct of a count
+            def check(self, columns: Sequence[Column], stages: fx.Stages) -> None:
+                if "count" in {column.field for column in columns}:
+                    msg = f"no count is a record's, under {type(stages.format).__name__}"
+                    raise LayoutError(msg)
+
+            def records(
+                self, lines: Sequence[PdfLine], layout: fr.Layout | None, read: fx.ReadContext
+            ) -> list[dict[str, str]]:
+                del lines, layout, read
+                return []
+
+        with pytest.raises(LayoutError, match=r"^no count is a record's, under Pdf$"):
+            fr.Reader(self.Count, fr.Pdf(Refusing()))
 
 
 class TestAReaderStages:
