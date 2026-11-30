@@ -348,13 +348,13 @@ def _parts(column: Column) -> list[Column]:
 def _decoded(body: bytes, encodings: Sequence[str], *, lossy: bool = False) -> str:
     """Return *body* as text in the first of *encodings* that decodes it, or raise ``ReadError``.
 
-    ``utf-16`` decodes only a body opening with its byte-order mark. With *lossy*, a byte the last encoding does not
-    decode is U+FFFD.
+    UTF-16, whatever its spelling (``"UTF-16"``, ``"utf_16"``, ``"U16"``: its codec's name), decodes only a body opening
+    with its byte-order mark. With *lossy*, a byte the last encoding does not decode is U+FFFD.
     """
     tried = [
         encoding
         for encoding in encodings
-        if encoding != "utf-16" or body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        if codecs.lookup(encoding).name != "utf-16" or body.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
     ]
     error = None
     for encoding in tried:

@@ -408,9 +408,10 @@ class Transcoded:
     """A file written in a legacy encoding (EIA's Windows-1252), read as UTF-8 by the format.
 
     The file is the body, or what *source* opens of it (a zip's member); it is decoded by the first of *encodings*
-    that reads it (``utf-16`` only where it opens with its byte-order mark), after dropping *eof*, a byte it ends with
-    after its last line (DOS's end-of-file mark). One none decodes raises ``EncodingError``, unless *lossy*: then a
-    byte the last does not decode is U+FFFD. Raises ``LayoutError``, when built, for no encodings or one Python lacks.
+    that reads it (UTF-16, however spelled, only where it opens with its byte-order mark), after dropping *eof*, a byte
+    it ends with after its last line (DOS's end-of-file mark). One none decodes raises ``EncodingError``, unless
+    *lossy*: then a byte the last does not decode is U+FFFD. Raises ``LayoutError``, when built, for no encodings or
+    one Python lacks.
     A format that decodes its own bytes (``Xml``, ``XmlRecords``, ``Html``, ``HtmlRecords``, ``Sheet``, ``Pdf``, a
     ``Derived`` over one) reads them in the encoding its file declares, not the UTF-8 this hands it, and ``Sdmx`` reads
     a message's own as UTF-8, refusing one declared otherwise: a reader of one with this anywhere in its source chain

@@ -157,6 +157,9 @@ of these; a body read before to the right rows reads to the same rows:
   grid blanked them first and the field read `None`. The engine blanks every other field's, as before. A cell of
   spaces alone is still empty to the rules of a row (a sheet's empty row, its header's extent, a title's text, a cut's
   rows): a sheet's keeps its text and no kind (`Cells.kinds`), as a format of one's own may mark one.
+- **`Transcoded` reads UTF-16 only from a body opening with its byte-order mark, however it is spelled**
+  (`"UTF-16"`, `"utf_16"`, `"U16"`: by its codec's name), where `"utf-16"` alone held to it and another spelling read
+  a cp1252 body of an even count of bytes as UTF-16, its text mojibake.
 - **An HTML cell's text is the text its page renders**: its runs as written, a `<br>` a space, each run of
   whitespace one space and the ends stripped, so `Salt <b>Lake</b> City` reads `Salt Lake City` and `New<br>York`
   `New York`, where the runs were joined stripped of their spaces (`SaltLakeCity`), as bs4's `get_text(strip=True)`

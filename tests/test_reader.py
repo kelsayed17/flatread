@@ -2142,6 +2142,14 @@ class TestThousandsZippedOrBareAndTranscoded:
         assert reader.rows("Name\ncafé\n".encode("cp1252") + b"\x1a") == [_WhereName("café")]
         assert reader.rows("Name\ncafé\n".encode()) == [_WhereName("café")]
 
+    @pytest.mark.parametrize("spelling", ["utf-16", "UTF-16", "utf_16", "U16"])
+    def test_transcoded_reads_utf_16_only_where_the_body_opens_with_its_mark_however_it_is_spelled(
+        self, spelling: str
+    ) -> None:
+        reader = fr.Reader(_WhereName, fr.Csv(), source=fr.Transcoded([spelling, "cp1252"]))
+        assert reader.rows("Name\ncafé\n".encode("cp1252")) == [_WhereName("café")]  # bytes UTF-16 decodes, no mark
+        assert reader.rows("Name\ncafé\n".encode("utf-16")) == [_WhereName("café")]
+
     def test_transcoded_reads_a_zips_member(self) -> None:
         source = fr.Transcoded(["cp1252"], source=fr.Zip(re.compile(r".*\.csv")))
         body = self._zip("x.csv", "Name\n€\n".encode("cp1252"))
