@@ -227,7 +227,7 @@ enum Sectors {
 /// 512 or 4,096 bytes after the header, which fills the first; its FAT is the sectors its DIFAT lists, the header's
 /// 109 ids and its chain of DIFAT sectors; its directory is a chain, of 128-byte entries, the first the root, whose
 /// stream is the mini stream. A document calamine cannot read is refused, as is a chain that loops, which calamine
-/// follows without end.
+/// follows without end, and a DIFAT listing a FAT sector twice, which calamine reads twice.
 struct Compound<'a> {
     data: &'a [u8],
     size: u64,
@@ -276,8 +276,12 @@ impl<'a> Compound<'a> {
             difat.extend(words(compound.sector(sid, Sectors::Own)?));
             sid = difat.pop().unwrap_or(END_OF_CHAIN);
         }
-        let mut fat = Vec::new();
+        let (mut fat, mut listed) = (Vec::new(), HashSet::new());
         for &id in difat.iter().filter(|&&id| id < DIFAT_SECTOR) {
+            // calamine reads a FAT sector each time the DIFAT lists it: one listed over and over is a FAT of many bodies
+            if !listed.insert(id) {
+                return Err(not_compound(&format!("its DIFAT lists the FAT's sector {id} twice")));
+            }
             fat.extend(words(compound.sector(id, Sectors::Own)?));
         }
         compound.fat = fat;

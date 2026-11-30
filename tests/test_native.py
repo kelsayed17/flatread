@@ -1142,6 +1142,7 @@ def _two_squares() -> bytes:
 @example(_two_squares(), 7, 2)  # the sheets past the cells in all
 @example(_two_squares(), 8, 2)  # at them
 @example(compound({"Workbook": bytes(5_000)}, shift=12), 8, 2)  # a version 4 document of no mini stream
+@example(with_word(_two_squares(), 80, 0), 8, 2)  # a FAT sector its DIFAT lists twice
 @given(_xls_bodies(), st.one_of(st.integers(1, 60), st.integers(60, 200)), st.integers(1, 32))
 def test_check_xls_refuses_as_the_python_reading_it_ports_does(body: bytes, cells: int, columns: int) -> None:
     """The same words for each body refused, under these caps; each body passed passed alike."""

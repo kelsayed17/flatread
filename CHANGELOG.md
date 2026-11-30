@@ -331,6 +331,10 @@ the body. A sheet reads as it did, but for these:
   only how far apart its cells lay: a 1.7 KB `.xlsx` of one cell at `UVXWK1`, column 10,000,000, took 380 MiB, and
   one near 2^32, where calamine's reference arithmetic wraps, would have taken some 137 GB. A cell at `A8388608`
   made a grid of 8 million rows, 789 MiB; it is refused at once.
+- **An `.xls` whose DIFAT lists a FAT sector twice is refused.** calamine reads a FAT sector each time the DIFAT lists
+  it, as the bound read it: a 264 KiB document listing one sector 65,581 times built a FAT of 269 MB, 282 MiB in all
+  before the bound refused the chain it looped in, and a 520 KiB one took 540 MiB; each is refused at once, in 26 MiB.
+  A compound document lists each of its FAT's sectors once.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same

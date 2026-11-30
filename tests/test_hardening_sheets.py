@@ -682,12 +682,14 @@ def _big() -> bytes:
             "its chain of sectors loops at sector 2",
             id="a looping mini FAT, read as the document opens",
         ),
+        pytest.param(with_word(_OWN, 76 + 4, 0), "its DIFAT lists the FAT's sector 0 twice$", id="a FAT sector twice"),
     ],
 )
 def test_a_compound_document_calamine_cannot_read_or_would_loop_in_is_refused(body: bytes, why: str) -> None:
     """Refused before calamine opens it: one calamine refuses or panics on, and a chain that loops.
 
-    calamine may follow a loop without end: a directory's, a DIFAT's, or one over a sector it reads as empty.
+    calamine may follow a loop without end: a directory's, a DIFAT's, or one over a sector it reads as empty. It reads
+    a FAT sector as often as the DIFAT lists it: a 264 KiB body listing one 65,581 times built a FAT of 269 MB.
     """
     with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}"):
         _grid(body)
