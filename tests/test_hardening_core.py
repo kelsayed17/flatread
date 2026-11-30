@@ -20,7 +20,6 @@ import polars as pl
 import pytest
 
 import flatread as fr
-from flatread import _sdmx
 from flatread._zip import _zip64_sizes
 from flatread.errors import (
     ControlTotalError,
@@ -871,19 +870,16 @@ def test_a_csv_splits_by_any_one_character_and_takes_a_quote_of_one() -> None:
 _MANY = sdmx.message(*[sdmx.one(f"S{n}".encode(), sdmx.TWO) for n in range(2000)])
 
 
-def test_a_streamed_message_s_end_is_its_last_byte_that_is_no_whitespace() -> None:
-    stream = _sdmx._Metered("the body", io.BytesIO(b"<a>\n<b>1</b"))
-    while stream.read(4):
-        pass
-    assert stream.end == (2, 7)
-    blank = _sdmx._Metered("the body", io.BytesIO(b"<a>1\n" + b" " * 8))
-    while blank.read(4):
-        pass
-    assert blank.end == (1, 4)
+def test_a_message_cut_short_is_named_where_it_ends() -> None:
+    body = sdmx.message(sdmx.GOOD).replace(b"><", b">\n  <")[:-20]
+    line, column = body.count(b"\n") + 1, len(body.rpartition(b"\n")[2]) + 1
+    with pytest.raises(TruncatedFileError) as caught:
+        _observations().frame(body)
+    assert str(caught.value) == f"the body is not well-formed XML: it ends inside a tag, line {line}, column {column}"
 
 
 def test_a_message_holding_too_much_outside_its_series_raises_as_it_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_sdmx, "_LOOSE", 1 << 16)
+    monkeypatch.setattr("flatread._stages._LOOSE", 1 << 16)
     header = b"<message:Header>" + b"<h/>" * (1 << 16) + b"</message:Header>"
     body = sdmx.message(sdmx.GOOD).replace(b"><x:DataSet", b">" + header + b"<x:DataSet", 1)
     stray = sdmx.message(b"<x:note>" + b"<h/>" * (1 << 16) + b"</x:note>", sdmx.GOOD)
@@ -929,9 +925,67 @@ def test_a_series_the_observations_cannot_read_raises(body: bytes, message: str)
         _observations().frame(body)
 
 
+def test_a_fault_of_a_message_s_xml_is_named_where_its_node_starts() -> None:
+    # The text starts in one of the read's chunks (64 KiB each) and the character it is refused for stands in the next.
+    head = b"<message:Header>\n" + b"a" * 70_000 + b"\x01</message:Header>"
+    body = sdmx.message(sdmx.GOOD).replace(b"><x:DataSet", b">\n" + head + b"<x:DataSet", 1)
+    at = body.index(b"<message:Header>") + len(b"<message:Header>")
+    line, column = body[:at].count(b"\n") + 1, at - body.rfind(b"\n", 0, at)
+    with pytest.raises(ReadError) as caught:
+        _observations().frame(body)
+    words = f"the character U+0001, which XML refuses, line {line}, column {column}"
+    assert (type(caught.value), str(caught.value)) == (ReadError, f"the body is not well-formed XML: {words}")
+
+
 def test_a_message_cut_short_is_truncated() -> None:
-    with pytest.raises(TruncatedFileError, match=r"^the body is not well-formed XML: expected '>'"):
+    with pytest.raises(TruncatedFileError, match=r"^the body is not well-formed XML: it ends inside a tag, line 1, "):
         _observations().frame(sdmx.message(sdmx.GOOD)[:-20])
+
+
+@pytest.mark.parametrize(
+    ("body", "error", "message"),
+    [
+        (
+            b"<!DOCTYPE message:MessageGroup>\n" + sdmx.message(sdmx.GOOD),
+            ReadError,
+            "the body declares a document type, which no SDMX message does: its DTD is not read",
+        ),
+        (
+            b"<!DOCTYPE m [<!ATTLIST x:Obs OBS_VALUE NMTOKEN #IMPLIED>]>" + sdmx.message(sdmx.GOOD),
+            ReadError,
+            "the body declares a document type, which no SDMX message does: its DTD is not read",
+        ),
+        (
+            b'<?xml version="1.0" encoding="ISO-8859-1"?>' + sdmx.message(sdmx.GOOD),
+            EncodingError,
+            "the body declares the encoding 'ISO-8859-1': an SDMX message is read in UTF-8 alone",
+        ),
+        (
+            sdmx.message(sdmx.GOOD).decode().encode("utf-16"),
+            EncodingError,
+            "the body is not well-formed XML: bytes that are not UTF-8, line 1, column 1",
+        ),
+    ],
+    ids=["a document type", "one typing an attribute", "another encoding", "UTF-16"],
+)
+def test_a_message_of_a_dtd_or_in_another_encoding_than_utf8_is_refused(
+    body: bytes, error: type[ReadError], message: str
+) -> None:
+    # A DTD's entities and attribute types change what a message reads as (lxml normalized an NMTOKEN's spaces), and
+    # SDMX-ML declares none; UTF-8 is SDMX-ML's encoding.
+    with pytest.raises(error) as caught:
+        _observations().frame(body)
+    assert (type(caught.value), str(caught.value)) == (error, message)
+
+
+@pytest.mark.parametrize("body", [b"", b" \r\n\t ", b"\xef\xbb\xbf\n"], ids=["empty", "blank", "a byte order mark"])
+def test_a_message_of_nothing_but_whitespace_is_an_empty_body(body: bytes) -> None:
+    with pytest.raises(EmptyBodyError) as caught:
+        _observations().frame(body)
+    assert (type(caught.value), str(caught.value)) == (EmptyBodyError, "the body is empty")
+    with pytest.raises(EmptyBodyError) as caught:
+        _observations(fr.Zip(re.compile(r"[^/]*\.xml"))).frame(_zip(("T.xml", body)))
+    assert (str(caught.value), caught.value.member) == ("T.xml is empty", "T.xml")
 
 
 def test_a_zipped_message_whose_member_will_not_inflate_raises_naming_it() -> None:
@@ -1399,11 +1453,14 @@ def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
     row: type[msgspec.Struct],
     format: fx.Parser,  # noqa: A002 (the stage's name)
 ) -> None:
-    message = (
-        f"{type(format).__name__} decodes its own bytes, in the encoding its file declares: it takes no Transcoded"
-        " source, which hands it UTF-8"
+    reads = (
+        "reads a message's own bytes, as UTF-8, and refuses one declared in another encoding: it takes no Transcoded"
+        " source"
+        if isinstance(format, fr.Sdmx)
+        else "decodes its own bytes, in the encoding its file declares: it takes no Transcoded source, which hands it"
+        " UTF-8"
     )
-    with pytest.raises(LayoutError, match=_exactly(message)):
+    with pytest.raises(LayoutError, match=_exactly(f"{type(format).__name__} {reads}")):
         fr.Reader(row, format, source=fr.Transcoded(["cp1252"]))
 
 

@@ -5,9 +5,11 @@
 mod csv;
 mod fixed;
 mod moments;
+mod sdmx;
 mod sheet;
 mod stream;
 mod typing;
+mod xml;
 
 use pyo3::create_exception;
 use pyo3::exceptions::PyValueError;
@@ -408,5 +410,6 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Workbook>()?;
     m.add("SheetError", m.py().get_type::<SheetError>())?;
     m.add("SplitError", m.py().get_type::<SplitError>())?;
+    sdmx::register(m)?;
     Ok(())
 }

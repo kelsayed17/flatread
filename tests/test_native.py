@@ -21,25 +21,47 @@ them beside cells near them, blank ones and words for no value, each value and e
 ``Workbook`` against what a sheet holds: each cell's kind, text and value in one read, and the cells it refuses. Its
 oracle, the grid fastexcel's loads made before it, is the sheet tests' (``tests/test_hardening_sheets.py``): their
 outcomes are that grid's.
+
+``read_sdmx`` against ``tests.support.iterparse.Iterparsed``, ``Sdmx``'s grid as lxml's ``iterparse`` read it before
+it: generated SDMX-ML messages, read by observation and by series, bare and as a zip's member, dense in what a reader
+can read wrong (namespaces bound, rebound and missing, attributes absent, present and of no field, annotations right
+and wrong, an observation outside its series, a key twice, text, comments and elements where a series should be, a
+message cut short or past its bound outside its series), each frame alike or each refused alike. A message neither
+well-formed is refused in each one's own words (libxml2's, the core's), and a cut one by each as cut, but where libxml2
+placed the fault of a cut before the message's end, which the core names as the cut it is.
 """
 
+import contextlib
 import csv
 import datetime as dt
+import io
 import math
 import re
 import typing
+import zipfile
+from typing import Annotated
 
 import msgspec
 import polars as pl
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
+from lxml import etree
 
 import flatread as fr
 from flatread import _columns, _native
-from flatread.fields import Format
+from flatread.errors import ReadError, TruncatedFileError, UnknownLayoutError
+from flatread.fields import AsWritten, Format
+from tests.support import sdmx
+from tests.support.iterparse import Iterparsed
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import workbook
+from tests.support.zips import zipped
+
+if typing.TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from flatread import extend as fx
 
 _LONE_CR = re.compile(r"\r(?!\n)")
 
@@ -609,3 +631,407 @@ def test_a_workbooks_refusals_name_the_cell_and_carry_its_row() -> None:
     with pytest.raises(_native.SheetError) as caught:
         _read(day_60)
     assert caught.value.args == ("the cell A2 is Excel's day 60, 1900-02-29, which no calendar has", 2)
+
+
+class _SdmxObservation(msgspec.Struct, frozen=True, gc=False):
+    series_name: Annotated[str, AsWritten()]
+    time_period: Annotated[str, AsWritten()]
+    obs_value: Annotated[str, AsWritten()]
+    obs_status: Annotated[str, AsWritten()]
+
+
+class _SdmxSeries(msgspec.Struct, frozen=True, gc=False):
+    series_name: Annotated[str, AsWritten()]
+    freq: Annotated[str, AsWritten()]
+    title: Annotated[str, fr.Annotation("Title"), AsWritten()]
+
+
+def _sdmx_format(stage: type[fr.Sdmx], **settings: typing.Any) -> fr.Sdmx:  # noqa: ANN401 (a stage's settings)
+    """Return *stage* reading the tests' messages' D data set, its elements of the prefix x, bound to urn:x."""
+    return stage(
+        data_set="D",
+        root="message:MessageGroup",
+        data_set_element="x:DataSet",
+        observation="x:Obs",
+        annotations="x:Annotations",
+        namespaces={"x": "urn:x"},
+        **settings,
+    )
+
+
+def _sdmx_reader(
+    format: type[fr.Sdmx],  # noqa: A002 (the stage's name)
+    *,
+    by_series: bool,
+    zipped: bool,
+    source: fx.Source | None = None,
+) -> fr.Reader[typing.Any]:
+    """Return a reader of the D data set's cells as written, by series or by observation, bare or as a zip's D.xml."""
+    sdmx_format = _sdmx_format(format, rows="series" if by_series else "observations")
+    row = _SdmxSeries if by_series else _SdmxObservation
+    return fr.Reader(row, sdmx_format, empty=True, source=fr.Zip("D.xml") if zipped else source)
+
+
+#: The native reader and lxml's, by whether each reads by series and a zip's member.
+_SDMX_READERS = {
+    (by_series, zipped): (
+        _sdmx_reader(fr.Sdmx, by_series=by_series, zipped=zipped),
+        _sdmx_reader(Iterparsed, by_series=by_series, zipped=zipped),
+    )
+    for by_series in (False, True)
+    for zipped in (False, True)
+}
+
+
+def _pick(draw: st.DrawFn, faulty: bool, right: Sequence[bytes], wrong: Sequence[bytes], odds: int = 12) -> bytes:  # noqa: FBT001
+    """Draw one of *right*, or in a *faulty* message, once in *odds*, one of *wrong*."""
+    if faulty and draw(st.integers(0, odds - 1)) == odds - 1:
+        return draw(st.sampled_from(wrong))
+    return draw(st.sampled_from(right))
+
+
+#: Attribute values dense in what a reader reads wrong: references, the whitespace XML normalizes, and characters of
+#: two and three bytes, which a cut may fall inside.
+_SDMX_VALUES = st.sampled_from(
+    [b"", b"2026-01", b"1.5", b"A", b"M", b" A ", b"a&amp;b", b"&lt;&#x41;&quot;", b"\xc3\xa9", b"\xe4\xb8\xad",
+     b"a\r\nb\tc", b"&#10;", b"&#13;x", b"'"]
+)  # fmt: skip
+#: Series' keys, from enough that a data set lists one twice now and then.
+_SDMX_KEYS = st.sampled_from([b"S%d" % n for n in range(1, 25)] + [b"S\xc3\xa9", b"S&amp;"])
+#: Annotation texts: references, CDATA, line ends, whitespace (XML's and NBSP), characters of several bytes.
+_SDMX_TEXTS = st.sampled_from(
+    [b"T", b"", b"  T ", b"a &amp; b", b"<![CDATA[<c>]]>", b"two\r\nlines", b"&#233;\xc3\xa9", b"&#160;"]
+)
+#: What may stand between two series of a data set (whitespace, sometimes past a chunk of the native read's, and
+#: NBSP, which Python's strip() blanks), and what is no series.
+_SDMX_BETWEEN = (
+    [b"", b"", b"\n  ", b"\n" + b" " * 70_000, b"&#160;", b"<![CDATA[ ]]>"],
+    [b"text", b"<!-- c -->", b"<?pi data?>", b"<x:note/>", b'<x:Obs TIME_PERIOD="1" OBS_VALUE="1" OBS_STATUS="A"/>'],
+)
+_SDMX_NAMESPACES = (
+    b' xmlns:message="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/message"'
+    b' xmlns:common="http://www.SDMX.org/resources/SDMXML/schemas/v1_0/common"'
+)
+#: A header of over a MiB outside any series, far enough past the bound for lxml's reads of 32 KiB to meet it too.
+_SDMX_LOOSE = b"<message:Header>" + b"<h/>" * ((1 << 18) + (1 << 15)) + b"</message:Header>"
+
+
+@st.composite
+def _sdmx_attributes(draw: st.DrawFn, faulty: bool, *names: bytes) -> bytes:  # noqa: FBT001
+    """Draw each attribute of *names*, the first a key's, in any order; in a *faulty* one, one missing or one more."""
+    written = [
+        b'%s="%s"' % (names[0], draw(_SDMX_KEYS)),
+        *(b'%s="%s"' % (name, draw(_SDMX_VALUES)) for name in names[1:]),
+    ]
+    if _pick(draw, faulty, [b""], [b"missing"]):
+        del written[draw(st.integers(0, len(written) - 1))]
+    stray = [b'OBS_CONF="F"', b'xml:lang="en"', b'q:Z="1"', b'k:FREQ="M"']
+    written += [
+        attribute for attribute in [_pick(draw, faulty, [b"", b"", b"", b'xmlns:y="urn:y"'], stray)] if attribute
+    ]
+    return b"".join(b" " + attribute for attribute in draw(st.permutations(written)))
+
+
+def _sdmx_annotations(kinds: list[bytes], text: bytes) -> bytes:
+    notes = (
+        b"<common:Annotation><common:AnnotationType>" + kind + b"</common:AnnotationType><common:AnnotationText>"
+        + text + b"</common:AnnotationText></common:Annotation>"
+        for kind in kinds
+    )  # fmt: skip
+    return b"<x:Annotations>\n" + b"\n".join(notes) + b"</x:Annotations>"
+
+
+@st.composite
+def _sdmx_notes(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
+    """Draw a series' annotations: its one Title, as a series of the struct's carries, or in a *faulty* one others."""
+    if not _pick(draw, faulty, [b""], [b"other"]):
+        return _sdmx_annotations([b"Title"], draw(_SDMX_TEXTS))
+    kinds = draw(st.lists(st.sampled_from([b"Title", b"Other", b"Ti<![CDATA[tle]]>"]), max_size=2))
+    return draw(st.sampled_from([b"", b"<x:Annotations/>", *sdmx.UNANNOTATED, _sdmx_annotations(kinds, b"T")]))
+
+
+@st.composite
+def _sdmx_observation(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
+    tag = _pick(draw, faulty, [b"x:Obs"], [b"Obs", b"y:Obs"])
+    attributes = draw(_sdmx_attributes(faulty, b"TIME_PERIOD", b"OBS_VALUE", b"OBS_STATUS"))
+    content = _pick(draw, faulty, [b""], [b" ", b"<![CDATA[]]>", b"<x:b/>", b"<!--c-->"])
+    return b"<%s%s>%s</%s>" % (tag, attributes, content, tag) if content else b"<%s%s/>" % (tag, attributes)
+
+
+@st.composite
+def _sdmx_series(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
+    tag = _pick(draw, faulty, [b"k:Series", b"k:Series", b"Series", b"x:Series"], [b"q:Series"])
+    attributes = draw(_sdmx_attributes(faulty, b"SERIES_NAME", b"FREQ"))
+    notes = draw(_sdmx_notes(faulty))
+    observations = [draw(_sdmx_observation(faulty)) for _ in range(draw(st.integers(0, 3)))]
+    at = draw(st.integers(0, len(observations)))
+    inside = _pick(
+        draw, faulty, [b"", b"", b"\n  ", b"<![CDATA[ ]]>"], [b"text", b"&#160;", b"<!--c-->", b"<x:Other/>"]
+    )
+    content = b"".join(observations[:at]) + inside + b"".join(observations[at:])
+    content = content + notes if _pick(draw, faulty, [b""], [b"last"]) else notes + content
+    return b"<%s%s>%s</%s>" % (tag, attributes, content, tag)
+
+
+@st.composite
+def _sdmx_data_set(draw: st.DrawFn, faulty: bool) -> bytes:  # noqa: FBT001
+    tag = draw(st.sampled_from([b"x:DataSet", b"x:DataSet", b'DataSet xmlns="urn:x"']))
+    named = _pick(draw, faulty, [b' id="D"', b' id="D"', b' id="E"'], [b""])
+    bound = _pick(draw, faulty, [b' xmlns:k="urn:k"'], [b""])
+    series = [draw(_sdmx_series(faulty)) for _ in range(int(_pick(draw, faulty, [b"1", b"2", b"3"], [b"0"])))]
+    between = [_pick(draw, faulty, *_SDMX_BETWEEN) for _ in range(len(series) + 1)]
+    inside = b"".join(before + one for before, one in zip(between, series, strict=False)) + between[-1]
+    return b"<%s%s%s>%s</%s>" % (tag, named, bound, inside, tag.split()[0])
+
+
+@st.composite
+def _sdmx_messages(draw: st.DrawFn) -> tuple[bytes, bool, bool, bool]:
+    """Draw a message, whether it is read by series and as a zip's member, and whether it was cut short.
+
+    Two in three are right throughout, so most read to rows; a third hold faults, each piece now and then the wrong
+    one, and a sixth of either are cut. One in sixty holds a header past the bound, and is not cut.
+    """
+    faulty = draw(st.integers(0, 2)) == 2
+    root = _pick(draw, faulty, [b"message:MessageGroup"], [b"message:Other", b"x:DataSet"])
+    x = _pick(draw, faulty, [b"urn:x"], [b"urn:y"])
+    head = _pick(
+        draw,
+        faulty,
+        [b"", b"<message:Header><message:ID>M1</message:ID></message:Header>", b"\n<!-- head -->\n"],
+        [b'<k:Series xmlns:k="urn:k"/>', b"<x:Obs/>", b'<x:DataSet id="D"><x:note/></x:DataSet>'],
+    )
+    loose = draw(st.integers(0, 59)) == 59
+    sets = [draw(_sdmx_data_set(faulty)) for _ in range(draw(st.integers(1, 3)))]
+    between = [_pick(draw, faulty, [b"", b"\n"], [b"<x:note/>", b"t", b"<!--c-->"]) for _ in sets]
+    body = (
+        draw(st.sampled_from([b"", b'<?xml version="1.0" encoding="UTF-8"?>\n', b"<!-- head -->"]))
+        + b"<" + root + _SDMX_NAMESPACES + b' xmlns:x="' + x + b'">'
+        + (_SDMX_LOOSE if loose else b"") + head
+        + b"".join(before + one for before, one in zip(between, sets, strict=True))
+        + _pick(draw, faulty, [b"", b"\n"], [b"<x:note/>", b"text", b"<!--c-->"])
+        + b"</" + root + b">" + draw(st.sampled_from([b"", b"\n", b"<!-- tail -->\n"]))
+    )  # fmt: skip
+    cut = not loose and draw(st.integers(0, 5)) == 5  # one past the bound is never cut: where it is refused is lxml's
+    if cut:
+        body = body[: draw(st.integers(1, len(body) - 1))]
+    return body, draw(st.booleans()), draw(st.integers(0, 4)) == 4, cut
+
+
+def _sdmx_outcome(reader: fr.Reader[typing.Any], body: bytes) -> tuple[object, ...]:
+    """Return what *reader* reads *body* to: its frame's rows, or its error's type, words, row, label and member."""
+    try:
+        return ("rows", reader.frame(body).to_dicts())
+    except ReadError as e:
+        return (type(e), str(e), e.row, e.label, e.member)
+
+
+_MALFORMED = " is not well-formed XML: "
+
+
+def _sdmx_alike(native: tuple[object, ...], lxml: tuple[object, ...], *, cut: bool) -> None:
+    """Hold a native read's outcome to lxml's: the same rows or error, a message not well-formed in each one's words."""
+    if all(isinstance(words, str) and _MALFORMED in words for _, words, *_ in (native, lxml)):
+        # Each in its own words, and each cut as cut, but where libxml2 placed the fault of a cut before its end.
+        assert native[0] is lxml[0] or (cut and native[0] is TruncatedFileError), (native, lxml)
+        assert (str(native[1]).partition(_MALFORMED)[0], *native[2:]) == (
+            str(lxml[1]).partition(_MALFORMED)[0],
+            *lxml[2:],
+        )
+    else:
+        assert native == lxml
+
+
+@settings(max_examples=1500, derandomize=True, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(_sdmx_messages())
+@example(message=(sdmx.message(sdmx.GOOD, sdmx.one(b"S2", sdmx.TWO)), False, False, False))
+@example(message=(sdmx.message(sdmx.GOOD, sdmx.GOOD), True, False, False))
+@example(message=(sdmx.message(sdmx.GOOD)[:-20], True, True, True))
+@example(message=(sdmx.message(sdmx.one(b"S\xc3\xa91", sdmx.TWO))[:292], False, False, True))
+@example(message=(sdmx.message(_SDMX_LOOSE + sdmx.GOOD), False, False, False))
+@example(message=(sdmx.message(sdmx.GOOD, b"\n" + b" " * 70_000, sdmx.GOOD.replace(b"S1", b"S2")), True, True, False))
+def test_read_sdmx_reads_as_lxml_read(message: tuple[bytes, bool, bool, bool]) -> None:
+    body, by_series, zip_member, cut = message
+    data = zipped(("D.xml", body, zipfile.ZIP_DEFLATED)) if zip_member else body
+    native, lxml = (_sdmx_outcome(reader, data) for reader in _SDMX_READERS[by_series, zip_member])
+    _sdmx_alike(native, lxml, cut=cut)
+
+
+def _in_header(markup: bytes) -> bytes:
+    """Return a message whose header holds *markup*, then its one series."""
+    return sdmx.message(sdmx.GOOD).replace(
+        b"<x:DataSet", b"<message:Header>" + markup + b"</message:Header><x:DataSet", 1
+    )
+
+
+#: What libxml2 refuses that quick-xml lets through, and what it reads beside it: each read alike by the core.
+_XML = {
+    "an attribute twice": _in_header(b'<x:h a="1" a="2"/>'),
+    "attributes not apart": _in_header(b'<x:h a="1"b="2"/>'),
+    "an attribute of no value": _in_header(b"<a b/>"),
+    "a value not quoted": _in_header(b"<a b=1/>"),
+    "a < in a value": _in_header(b'<x:h a="<"/>'),
+    "a > in a value": _in_header(b'<x:h a=">"/>'),
+    "]]> in text": _in_header(b"a]]>b"),
+    "]]> as a reference": _in_header(b"a]]&gt;b"),
+    "no name": _in_header(b"<1h/>"),
+    "a name's character": _in_header(b"<h\xc3\x97/>"),
+    "a name's letter": _in_header(b"<h\xc3\xa9/>"),
+    "a control character": _in_header(b"\x01"),
+    "U+FFFE": _in_header(b"\xef\xbf\xbe"),
+    "NEL and C1": _in_header(b"\xc2\x85\xc2\x80"),
+    "&#0;": _in_header(b"&#0;"),
+    "a surrogate": _in_header(b"&#xD800;"),
+    "past U+10FFFF": _in_header(b"&#x110000;"),
+    "&#X41;": _in_header(b"&#X41;"),
+    "&#x41;": _in_header(b"&#x41;&#65;"),
+    "an entity undeclared": _in_header(b"&foo;"),
+    "an & alone": _in_header(b"a & b"),
+    "-- in a comment": _in_header(b"<!-- a -- b -->"),
+    "---> closing a comment": _in_header(b"<!-- a --->"),
+    "<!--->": _in_header(b"<!--->"),
+    "an empty comment": _in_header(b"<!---->"),
+    "a processing instruction of xml": _in_header(b'<?xml version="1.0"?>'),
+    "of XmL": _in_header(b"<?XmL a?>"),
+    "of xml-stylesheet": _in_header(b"<?xml-stylesheet a?>"),
+    "of no target": _in_header(b"<? a?>"),
+    "of a colon": _in_header(b"<?a:b c?>"),
+    "<!foo>": _in_header(b"<!foo>"),
+    "< a/>": _in_header(b"< a/>"),
+    "<a/ >": _in_header(b"<a/ >"),
+    "an end tag apart": sdmx.message(sdmx.GOOD).replace(b"</x:DataSet>", b"</ x:DataSet>"),
+    "an end tag's space": sdmx.message(sdmx.GOOD).replace(b"</x:DataSet>", b"</x:DataSet \n>"),
+    "spaces about =": _in_header(b"<x:h a = '1\"' />"),
+    "an end tag of another": _in_header(b"<a></b>"),
+    "an end tag of none": _in_header(b"</a>"),
+    "254 deep": _in_header(b"<a>" * 254 + b"</a>" * 254),
+    "255 deep": _in_header(b"<a>" * 255 + b"</a>" * 255),
+    "bytes not UTF-8": _in_header(b"\xff"),
+    "a CDATA section before the root": b"<![CDATA[x]]>" + sdmx.message(sdmx.GOOD),
+    "a CDATA section in the root": sdmx.message(sdmx.GOOD).replace(b"<x:DataSet", b"<![CDATA[x]]><x:DataSet", 1),
+    "text before the root": b"x" + sdmx.message(sdmx.GOOD),
+    "a reference before the root": b"&#32;" + sdmx.message(sdmx.GOOD),
+    "text after it": sdmx.message(sdmx.GOOD) + b"x",
+    "an element after it": sdmx.message(sdmx.GOOD) + b"<a/>",
+    "a comment after it": sdmx.message(sdmx.GOOD) + b"<!--a-->",
+    "a processing instruction before it": b"<?pi a?>" + sdmx.message(sdmx.GOOD),
+    "a byte order mark": b"\xef\xbb\xbf" + sdmx.message(sdmx.GOOD),
+    "a declaration later": b" <?xml version='1.0'?>" + sdmx.message(sdmx.GOOD),
+    "of no version": b"<?xml encoding='UTF-8'?>" + sdmx.message(sdmx.GOOD),
+    "of version 1.5": b"<?xml version='1.5'?>" + sdmx.message(sdmx.GOOD),
+    "of version 1.": b'<?xml version="1."?>' + sdmx.message(sdmx.GOOD),
+    "of version 2.0": b"<?xml version='2.0'?>" + sdmx.message(sdmx.GOOD),
+    "of version 10.0": b"<?xml version='10.0'?>" + sdmx.message(sdmx.GOOD),
+    "of no encoding name": b"<?xml version='1.0' encoding='9x'?>" + sdmx.message(sdmx.GOOD),
+    "of utf-8": b"<?xml version='1.0' encoding='utf-8'?>" + sdmx.message(sdmx.GOOD),
+    "of UTF8": b"<?xml version='1.0' encoding='UTF8'?>" + sdmx.message(sdmx.GOOD),
+    "not apart": b"<?xml version='1.0'encoding='UTF-8'?>" + sdmx.message(sdmx.GOOD),
+    "of an = missing": b"<?xml version '1.0'?>" + sdmx.message(sdmx.GOOD),
+    "of a value not quoted": b"<?xml version=1.0?>" + sdmx.message(sdmx.GOOD),
+    "of a value not closed": b"<?xml version='1.0?>" + sdmx.message(sdmx.GOOD),
+    "standing alone": b"<?xml version='1.0' standalone='yes' ?>" + sdmx.message(sdmx.GOOD),
+    "standing maybe": b"<?xml version='1.0' standalone='maybe'?>" + sdmx.message(sdmx.GOOD),
+    "of more": b"<?xml version='1.0' foo='bar'?>" + sdmx.message(sdmx.GOOD),
+    "out of order": b"<?xml version='1.0' standalone='yes' encoding='UTF-8'?>" + sdmx.message(sdmx.GOOD),
+    "two roots": sdmx.message(sdmx.GOOD) * 2,
+    "a declaration alone": b"<?xml version='1.0'?>",
+    "a prefix bound to no namespace": _in_header(b"<x:h xmlns:p=''/>"),
+    "xml bound elsewhere": _in_header(b'<x:h xmlns:xml="urn:o"/>'),
+    "xml bound to its own": _in_header(b'<x:h xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:lang="en"/>'),
+    "xmlns bound": _in_header(b'<x:h xmlns:xmlns="urn:o"/>'),
+    "the default namespace xml's": _in_header(b'<h xmlns="http://www.w3.org/XML/1998/namespace"/>'),
+    "xmlns' namespace": _in_header(b'<h xmlns="http://www.w3.org/2000/xmlns/"/>'),
+    "a prefix of xmlns' namespace": _in_header(b'<h xmlns:p="http://www.w3.org/2000/xmlns/"/>'),
+    "a prefix of xml's": _in_header(b'<h xmlns:p="http://www.w3.org/XML/1998/namespace"/>'),
+    "no default namespace": _in_header(b'<h xmlns=""/>'),
+    "a namespace's reference": _in_header(b'<p:h xmlns:p="urn:a&amp;b"/>'),
+    "xmlns:": _in_header(b'<x:h xmlns:="urn:o"/>'),
+    "xmlns:a:b": _in_header(b'<x:h xmlns:a:b="urn:o"/>'),
+    "a name of two colons": _in_header(b"<x:a:b/>"),
+    "an attribute's name of two colons": _in_header(b'<x:h a:b:c="1"/>'),
+    ":a": _in_header(b"<:a/>"),
+    "a:": _in_header(b"<a:/>"),
+    "a:1": _in_header(b"<a:1/>"),
+    "xmlns:a": _in_header(b"<xmlns:a/>"),
+    "xml:a": _in_header(b"<xml:a/>"),
+    "an element's prefix bound to none": _in_header(b"<q:a/>"),
+    "an attribute's prefix bound to none": _in_header(b'<x:h q:a="1"/>'),
+    "one attribute under two prefixes": _in_header(b'<x:h xmlns:p="urn:q" xmlns:r="urn:q" p:a="1" r:a="2"/>'),
+    "a series' attribute under two prefixes": sdmx.message(
+        sdmx.GOOD.replace(b'FREQ="M"', b'FREQ="M" xmlns:p="urn:q" xmlns:r="urn:q" p:a="1" r:a="2"')
+    ),
+    "a namespace fault, then a series' fault": sdmx.message(sdmx.GOOD.replace(b"SERIES_NAME", b"NAME")).replace(
+        b"<x:DataSet", b"<message:Header><q:a/></message:Header><x:DataSet", 1
+    ),
+    "a namespace fault, then a cut": _in_header(b"<q:a/>")[:-20],
+    "a namespace fault, then a fault of the XML": _in_header(b"<q:a/><")[:-20],
+}
+
+
+#: The faults a libxml2 before 2.14 reads otherwise, as lxml's Windows wheels bundle one: it nests 255 elements, and
+#: calls text after the root a cut message. The native kernel holds 2.14's reading, so there it is held to that alone.
+_READ_OTHERWISE_BEFORE_2_14: typing.Final = frozenset({"255 deep", "text after it"})
+
+
+@pytest.mark.parametrize("name", _XML.keys())
+def test_read_sdmx_reads_and_refuses_xml_as_libxml2_does(name: str) -> None:
+    for by_series in (False, True):
+        native, lxml = (_sdmx_outcome(reader, _XML[name]) for reader in _SDMX_READERS[by_series, False])
+        if name in _READ_OTHERWISE_BEFORE_2_14 and etree.LIBXML_VERSION < (2, 14):
+            assert native[0] is ReadError, native
+            assert _MALFORMED in str(native[1]), native
+            continue
+        _sdmx_alike(native, lxml, cut=False)
+
+
+class _Trickled(io.BytesIO):
+    """A message's stream that returns a byte a read, as a stream may: every byte a chunk of its own."""
+
+    @typing.override
+    def read(self, size: int | None = -1, /) -> bytes:
+        return super().read(min(1, size) if size is not None and size >= 0 else 1)
+
+
+class _Trickling:
+    """A source of the body, as a stream of a byte a read."""
+
+    def open(self, body: bytes, read: fx.ReadContext) -> contextlib.AbstractContextManager[io.BytesIO]:
+        del read
+        return contextlib.nullcontext(_Trickled(body))
+
+
+@pytest.mark.parametrize("body", [*_XML.values(), b"\xef\xbb\xbf" + sdmx.message(sdmx.GOOD), b"\xef\xbb"])
+def test_read_sdmx_reads_a_stream_of_a_byte_a_read_as_it_reads_the_body(body: bytes) -> None:
+    for by_series in (False, True):
+        whole, trickled = (
+            _sdmx_reader(fr.Sdmx, by_series=by_series, zipped=False, source=source) for source in (None, _Trickling())
+        )
+        assert _sdmx_outcome(trickled, body) == _sdmx_outcome(whole, body)
+
+
+@pytest.mark.parametrize(
+    "observation",
+    [b'<x:Obs TIME_PERIOD="1" OBS_VALUE="2" OBS_STATUS="A"/>', b'<x:Obs TIME_PERIOD="1" OBS_VALUE="2"/>'],
+    ids=["three attributes", "two"],
+)
+def test_read_sdmx_reads_two_fields_of_one_attribute_as_lxml_read(observation: bytes) -> None:
+    # names writes obs_value's and obs_status's attribute OBS: lxml's paths read it for both, and counted three a row.
+    def first_word(label: str) -> str:
+        return label.partition("_")[0].upper()
+
+    body = sdmx.message(sdmx.one(b"S1", observation * 2)).replace(b"SERIES_NAME", b"SERIES")
+    body = body.replace(b"TIME_PERIOD", b"TIME").replace(b"OBS_VALUE", b"OBS").replace(b"OBS_STATUS", b"X")
+    native, lxml = (
+        _sdmx_outcome(fr.Reader(_SdmxObservation, _sdmx_format(stage, names=first_word)), body)
+        for stage in (fr.Sdmx, Iterparsed)
+    )
+    assert native == lxml
+    assert native[0] == ("rows" if b"X=" in body else UnknownLayoutError), native
+
+
+def test_read_sdmx_refuses_a_read_of_no_column() -> None:
+    spec: dict[str, object] = dict.fromkeys(
+        ["root", "data_set", "observation", "annotations", "annotation", "annotation_type"], ("", "")
+    )
+    spec |= {"annotation_text": ("", ""), "series": "", "id_attribute": "", "read": "", "columns": []}
+    with pytest.raises(ValueError, match=r"^one column at least: the series' key$"):
+        _native.read_sdmx(io.BytesIO(b""), spec | {"by_series": False, "loose": 1})

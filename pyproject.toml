@@ -31,7 +31,7 @@ dependencies = [
 # Sheet reads an .xlsx and an .xls (BIFF5 and BIFF8) with no extra, through the native core's calamine: this extra
 # serves a BIFF3 or BIFF4 workbook (Excel 3 and 4) alone, which calamine cannot open and xlrd reads.
 excel = ["xlrd>=2.0.2"]
-# Xml, XmlRecords and Sdmx: XML through lxml's strict etree.
+# Xml and XmlRecords: XML through lxml's strict etree. Sdmx needs none: the native core reads SDMX-ML.
 xml = ["lxml>=6.1.1"]
 # Html and HtmlRecords: HTML pages, Scrapling over lxml's lenient libxml2 parser.
 html = ["lxml>=6.1.1", "scrapling>=0.4.15"]
@@ -212,7 +212,8 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-# What every read builds on loads no HTML, PDF or XML parser: a CSV's or a sheet's reader needs none of those extras.
+# What every read builds on loads no HTML, PDF or XML parser: a CSV's, a sheet's or an SDMX message's reader needs none
+# of those extras.
 # Root packages only: import-linter 2.15 refuses an external subpackage (lxml.html).
 name = "The modules under the stages load no HTML, PDF or XML parser"
 type = "forbidden"
@@ -223,6 +224,7 @@ source_modules = [
     "flatread._headers",
     "flatread._model",
     "flatread._reports",
+    "flatread._sdmx",
     "flatread._zip",
     "flatread.errors",
     "flatread.fields",
