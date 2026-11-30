@@ -56,7 +56,7 @@ impl Workbook {
     /// shared strings number at most *strings*, or it raises `SheetError` (`rust/xlsx.rs`).
     #[new]
     fn new(py: Python<'_>, body: &Bound<'_, PyBytes>, strings: usize, inflated: u64) -> PyResult<Self> {
-        let body = body.as_bytes().to_vec();
+        let body: Arc<[u8]> = Arc::from(body.as_bytes()); // the one copy of it the workbook keeps
         let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
         Ok(Self(std::sync::Mutex::new((book, 0))))
     }
@@ -68,11 +68,12 @@ impl Workbook {
         Ok(book.0.sheet_names())
     }
 
-    /// Read the sheet *name*: its text, kinds, floats and moments, each an Arrow stream of the columns `0`, `1`, ...,
-    /// and the place of its first column on the sheet (`A` is 0). *nulls* are the reader's words for none, which an
-    /// error cell may be; a sheet holds at most *cells* cells, its rows by its columns, and *columns* columns, and the
-    /// sheets read of the workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a span past
-    /// those bounds, and `ValueError`, calamine's message, for a sheet that will not load.
+    /// Read the sheet *name*: its text, kinds (a byte a cell, its kind's place among text, number, bool and moment),
+    /// floats and moments, each an Arrow stream of the columns `0`, `1`, ..., and the place of its first column on the
+    /// sheet (`A` is 0). *nulls* are the reader's words for none, which an error cell may be; a sheet holds at most
+    /// *cells* cells, its rows by its columns, and *columns* columns, and the sheets read of the workbook *cells* cells
+    /// in all. Raises `SheetError` for a cell no reading takes or a span past those bounds, and `ValueError`,
+    /// calamine's message, for a sheet that will not load.
     fn read(
         &self,
         py: Python<'_>,

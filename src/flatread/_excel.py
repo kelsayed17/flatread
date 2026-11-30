@@ -22,11 +22,16 @@ from typing import Final
 import polars as pl
 
 from flatread import _native
+from flatread._model import _KIND
 from flatread._zip import _INFLATED_MAX, _UNZIP_ERRORS, _inflated, _listed_once
 from flatread.errors import CorruptArchiveError, ReadError, UnknownLayoutError
 
 #: A boolean cell as the native reader writes it as text.
 _BOOLEAN_CELLS: Final = ("true", "false")
+
+
+#: Each kind at its place in :data:`flatread._model._KIND`, the place the native core writes a cell's kind as.
+_KINDS: Final = pl.Series(_KIND.categories, dtype=_KIND)
 
 
 #: The bound below which a number cell's whole number is the one written: a cell is a double, so ``9007199254740993``
@@ -125,7 +130,8 @@ def _sheet(
     """Return the sheet *name* of *workbook*, read: its text, kinds, floats and moments, and its first column's place.
 
     Each is a frame of the columns ``0``, ``1``, ..., the sheet's from its first column holding a cell (its place, ``A``
-    0) to its last, and of its rows from row 1 to the last holding one. An error cell a word of *null_values* names
+    0) to its last, and of its rows from row 1 to the last holding one; the kinds an Enum, a byte a cell, which the
+    native core writes as each kind's place among them. An error cell a word of *null_values* names
     holds nothing; any other, a date cell on Excel's day 60 or of no date, a span past :data:`_SPAN_MAX` cells or
     :data:`_COLUMNS_MAX` columns, a cell past Excel's last row or column (``XFD1048576``), and the sheets read of
     *workbook* spanning past :data:`_SPAN_MAX` cells in all (a workbook read sheet by sheet) raise ReadError, as does a
@@ -139,7 +145,9 @@ def _sheet(
     except ValueError as e:
         msg = f"the workbook's {name!r} sheet will not load: {e}"
         raise ReadError(msg) from e
-    return pl.DataFrame(text), pl.DataFrame(kinds), pl.DataFrame(floats), pl.DataFrame(moments), first
+    places = pl.DataFrame(kinds)
+    kinds = places.select(pl.lit(_KINDS).gather(pl.col(c)).alias(c) for c in places.columns)
+    return pl.DataFrame(text), kinds, pl.DataFrame(floats), pl.DataFrame(moments), first
 
 
 #: The BOF record opening a BIFF3 and a BIFF4 worksheet (Excel 3 and 4), which calamine cannot open.

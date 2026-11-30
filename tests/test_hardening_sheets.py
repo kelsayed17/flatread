@@ -24,6 +24,7 @@ from xlrd import compdoc
 import flatread as fr
 from flatread import _excel
 from flatread import extend as fx
+from flatread._model import _KIND
 from flatread.errors import ReadError, UnknownLayoutError
 from tests.support import xls_bound
 from tests.support.compound import FREE, compound, with_word
@@ -632,6 +633,21 @@ def test_an_xls_workbooks_boolean_cells_read_and_its_error_cells_are_refused() -
         _Flags("b", held=False, share=None),
         _Flags("c", held=True, share=None),
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [workbook({"S": [["a", 1.5], [True, dt.date(2026, 1, 2)]]}), _XLWT, _biff3(_biff_date(46_024.0))],
+    ids=[".xlsx", ".xls", "BIFF3"],
+)
+def test_a_sheets_kinds_are_a_byte_a_cell_compared_as_their_text(body: bytes) -> None:
+    """Each grid's kinds an Enum of the Kind values, a byte a cell where they were 16 of text, read as before."""
+    read = fx.ReadContext(body=body, null_values=frozenset({"#DIV/0!", "#N/A"}))
+    kinds = fr.Sheet().grid(io.BytesIO(body), read).kinds
+    assert kinds is not None
+    assert set(kinds.dtypes) == {_KIND}
+    assert {kind for column in kinds.iter_columns() for kind in column} <= {None, *typing.get_args(fx.Kind.__value__)}
+    assert (kinds["0"] == "text").any()
 
 
 @pytest.mark.parametrize(

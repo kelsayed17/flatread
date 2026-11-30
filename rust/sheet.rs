@@ -18,7 +18,7 @@ use std::fmt::Write;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicrosecondBuilder};
+use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicrosecondBuilder, UInt8Builder};
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use calamine::{Data, DataRef, Reader, Xls, Xlsx};
@@ -51,12 +51,17 @@ const EXACT_INT: f64 = 9_007_199_254_740_992.0;
 /// places past it, its reference's arithmetic wrapping at 2^32, would size the grid's columns by its place.
 const EXCEL_ROWS: u32 = 1 << 20;
 const EXCEL_COLUMNS: u32 = 1 << 14;
+/// A cell's kind in the grid, a byte: its place among `flatread._model.Kind`'s, text, number, bool and moment.
+const TEXT: u8 = 0;
+const NUMBER: u8 = 1;
+const BOOL: u8 = 2;
+const MOMENT: u8 = 3;
 
-/// A workbook open in calamine; an `.xlsx` beside its body, its sheets paired with their parts as calamine pairs them,
-/// and how far its parts are read, each sheet's checked before calamine reads it.
+/// A workbook open in calamine; an `.xlsx` beside its zip as flatread read it, its sheets paired with their parts as
+/// calamine pairs them, and how far its parts are read, each sheet's checked before calamine reads it.
 pub enum Book {
-    Xlsx { book: Xlsx<Cursor<Arc<[u8]>>>, body: Arc<[u8]>, sheets: Vec<(String, String)>, limits: Limits },
-    Xls(Xls<Cursor<Vec<u8>>>),
+    Xlsx { book: Xlsx<Cursor<Arc<[u8]>>>, opened: xlsx::Opened, limits: Limits },
+    Xls(Xls<Cursor<Arc<[u8]>>>),
 }
 
 /// Why a sheet is not read: calamine's error, or a cell the grid refuses (its message, and its row from 1).
@@ -73,12 +78,11 @@ impl<E: std::fmt::Display> From<E> for Failure {
 
 /// Open *body* as an `.xlsx` (a zip) or an `.xls` (a compound document), by the bytes it opens with: an `.xlsx` whose
 /// parts calamine reads as it opens it pass *limits* (refused as [`Failure::Refused`]).
-pub fn open(body: Vec<u8>, limits: Limits) -> Result<Book, Failure> {
+pub fn open(body: Arc<[u8]>, limits: Limits) -> Result<Book, Failure> {
     if body.starts_with(b"PK") {
-        let sheets = xlsx::open(&body, limits).map_err(|message| Failure::Refused(message, None))?;
-        let body: Arc<[u8]> = body.into();
-        let book = Xlsx::new(Cursor::new(Arc::clone(&body)))?;
-        Ok(Book::Xlsx { book, body, sheets, limits })
+        let opened = xlsx::open(&body, limits).map_err(|message| Failure::Refused(message, None))?;
+        let book = Xlsx::new(Cursor::new(body))?;
+        Ok(Book::Xlsx { book, opened, limits })
     } else {
         Ok(Book::Xls(Xls::new(Cursor::new(body))?))
     }
@@ -359,8 +363,8 @@ fn integer(number: i64) -> f64 {
     number as f64
 }
 
-/// The grid of a sheet read: its text, kinds, floats and moments, each a batch of the columns `0`, `1`, ..., and the
-/// place of its first column on the sheet (`A` is 0).
+/// The grid of a sheet read: its text, kinds (each cell's a byte, [`TEXT`] to [`MOMENT`]), floats and moments, each a
+/// batch of the columns `0`, `1`, ..., and the place of its first column on the sheet (`A` is 0).
 pub struct Grid {
     pub frames: [RecordBatch; 4],
     pub first: u32,
@@ -377,8 +381,8 @@ pub fn read(
     spanned: &mut usize,
 ) -> Result<Grid, Failure> {
     match book {
-        Book::Xlsx { book, body, sheets, limits } => {
-            xlsx::sheet(body, sheets, name, *limits).map_err(|message| Failure::Refused(message, None))?;
+        Book::Xlsx { book, opened, limits } => {
+            xlsx::sheet(opened, name, *limits).map_err(|message| Failure::Refused(message, None))?;
             let is_1904 = book.has_1904_epoch();
             let mut reader = book.worksheet_cells_reader(name)?;
             let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
@@ -432,7 +436,7 @@ impl Cells<'_> {
     fn grid(mut self) -> Grid {
         let rows = self.rows;
         let (first, count) = if self.held == 0 { (0, 0) } else { (self.first, self.last - self.first + 1) };
-        let mut builders: Vec<(StringViewBuilder, StringViewBuilder, Float64Builder, TimestampMicrosecondBuilder)> =
+        let mut builders: Vec<(StringViewBuilder, UInt8Builder, Float64Builder, TimestampMicrosecondBuilder)> =
             Vec::with_capacity(count);
         let (mut digits, mut text) = (ryu::Buffer::new(), String::new());
         for at in first..first + count {
@@ -450,54 +454,50 @@ impl Cells<'_> {
                 column.cells = kept;
             }
             let mut texts = StringViewBuilder::with_capacity(rows);
-            let mut kinds = StringViewBuilder::with_capacity(rows);
+            let mut kinds = UInt8Builder::with_capacity(rows);
             let mut floats = Float64Builder::with_capacity(rows);
             let mut moments = TimestampMicrosecondBuilder::with_capacity(rows);
             let mut filled = 0;
             for (row, value) in column.cells {
                 for _ in filled..row as usize {
                     texts.append_null();
-                    kinds.append_null();
                 }
+                kinds.append_nulls(row as usize - filled);
                 floats.append_nulls(row as usize - filled);
                 moments.append_nulls(row as usize - filled);
                 let (kind, number, moment) = match value {
                     Value::Text(written) => {
                         texts.append_value(written);
-                        ("text", None, None)
+                        (Some(TEXT), None, None)
                     }
                     Value::Number(number) => {
                         number_text(number, &mut digits, &mut text);
                         texts.append_value(&text);
-                        ("number", Some(number), None)
+                        (Some(NUMBER), Some(number), None)
                     }
                     Value::Bool(value) => {
                         texts.append_value(if value { "true" } else { "false" });
-                        ("bool", None, None)
+                        (Some(BOOL), None, None)
                     }
                     Value::Moment(ms) => {
                         moment_text(ms, &mut text);
                         texts.append_value(&text);
-                        ("moment", None, Some(ms * 1_000))
+                        (Some(MOMENT), None, Some(ms * 1_000))
                     }
                     Value::Blank => {
                         texts.append_null();
-                        ("", None, None)
+                        (None, None, None)
                     }
                 };
-                if kind.is_empty() {
-                    kinds.append_null();
-                } else {
-                    kinds.append_value(kind);
-                }
+                kinds.append_option(kind);
                 floats.append_option(number);
                 moments.append_option(moment);
                 filled = row as usize + 1;
             }
             for _ in filled..rows {
                 texts.append_null();
-                kinds.append_null();
             }
+            kinds.append_nulls(rows - filled);
             floats.append_nulls(rows - filled);
             moments.append_nulls(rows - filled);
             builders.push((texts, kinds, floats, moments));
@@ -521,7 +521,7 @@ impl Cells<'_> {
         Grid {
             frames: [
                 frame(DataType::Utf8View, texts),
-                frame(DataType::Utf8View, kinds),
+                frame(DataType::UInt8, kinds),
                 frame(DataType::Float64, floats),
                 frame(DataType::Timestamp(TimeUnit::Microsecond, None), moments),
             ],

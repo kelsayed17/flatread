@@ -338,6 +338,12 @@ the body. A sheet reads as it did, but for these:
 - **A workbook read sheet by sheet (`every=True`) is held to 2^23 cells in all**, its sheets' grids spanning past them
   refused (`ReadError`, naming the sheet), as an `.xls`'s sheets are as it opens. Each sheet was held to the cap
   alone: eighty sheets of two cells 2^23 rows apart took 17 s and 3.3 GB from a 25 KiB `.xlsx`.
+- **A sheet's grid holds its kinds a byte a cell.** A sheet's `Cells.kinds` is an Enum of the `Kind` values, compared
+  as their text as before, where it was a String column of 16 bytes a cell: a grid of 2^23 cells, the bound, reads in
+  546 MiB where it took 633, the native core's share 34 bytes a cell where it was 49. A stage of one's own comparing a
+  sheet's kinds with text reads as before; one calling `.str` on them casts them to text first. The native core copies
+  a workbook's body once, where it copied it twice, and reads an `.xlsx`'s zip directory once for its sheets, where
+  each sheet read it again: 4 ms a sheet, of a zip of 20,000 members.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same
