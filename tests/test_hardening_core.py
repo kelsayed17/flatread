@@ -645,6 +645,41 @@ def test_a_marker_given_twice_is_refused_when_built(annotation: object, kind: st
         _built(annotation)
 
 
+class _OnlyNumbered(msgspec.Struct, frozen=True, gc=False):
+    row: Annotated[int, fr.Numbered(of="file")]
+
+
+class _OnlyGiven(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[str, Label("a")]
+
+
+class _OnlyCelled(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[str, fr.Cell("A1")]
+
+
+@pytest.mark.parametrize(
+    ("row", "format", "table", "source"),
+    [
+        (_OnlyNumbered, fr.Csv(), fr.Header(), None),
+        (_OnlyNumbered, fr.Csv(), fr.Preamble(), None),
+        (_OnlyGiven, fr.Csv(), fr.Given({"a": "x"}, table=fr.Preamble()), None),
+        (_OnlyGiven, fr.Csv(), fr.Given({"a": "x"}, table=fr.Headerless()), None),
+        (_OnlyGiven, fr.Csv(), fr.Header(), fr.Zip(re.compile(r"(?P<a>\w+)\.csv"), every=True)),
+        (_OnlyCelled, fr.Sheet(), fr.Header(), None),
+    ],
+    ids=["numbered, Header", "numbered, Preamble", "given, Preamble", "given, Headerless", "a part's name", "a Cell"],
+)
+def test_a_struct_of_no_field_a_table_s_cells_hold_is_refused_when_built(
+    row: type[msgspec.Struct],
+    format: fx.Parser,  # noqa: A002 (the stage's name)
+    table: fx.TableFinder,
+    source: fx.Source | None,
+) -> None:
+    # Every read would refuse its rows (Preamble's raised IndexError), as the cells hold no column of a field.
+    with pytest.raises(LayoutError, match=rf"^no field of {row.__name__} is read from a cell of its table: each is "):
+        fr.Reader(row, format, table=table, source=source)
+
+
 _NOT_WRITTEN = r"^the field 'x''s Format '{}' is no {} polars reads and writes: "
 _NOT_READ = r"^the field 'x''s Format '{}' does not read back the {} it writes, '{}'$"
 _PERIOD = r"writes no day, so it writes a period: %Y \(or %y\) and at most one of"

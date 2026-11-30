@@ -88,6 +88,9 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
 - A marker of one kind given a field twice (`Annotated[str, Label("A"), Label("B")]`, two `Format`s, two `Flag`s, two
   `AsWritten()`s), of which the first alone was read and the rest dropped: a second `Label` is no other word for the
   label, as its `alternatives` are, nor a second `Format` another format. A second `Numbered` was refused so already.
+- A struct of no field a table's cells hold, each `Numbered`, a `Cell`'s or one a stage states (a given value, a
+  trailer's group, a part's name's), whose every read was refused: `Preamble` let an `IndexError` escape, and `Header`
+  and `Headerless` refused every file's header or rows as not the struct's empty one.
 - A `Transcoded` source under a format that decodes its own bytes, in the encoding its file declares (`Xml`,
   `XmlRecords`, `Sdmx`, `Html`, `HtmlRecords`, `Sheet`, `Pdf`, or a `Derived` whose inner reader reads one), which
   read the UTF-8 it was handed as mojibake (`CafÃ©`), or a sheet as a corrupt archive.
