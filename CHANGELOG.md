@@ -344,6 +344,10 @@ the body. A sheet reads as it did, but for these:
   sheet's kinds with text reads as before; one calling `.str` on them casts them to text first. The native core copies
   a workbook's body once, where it copied it twice, and reads an `.xlsx`'s zip directory once for its sheets, where
   each sheet read it again: 4 ms a sheet, of a zip of 20,000 members.
+- **A panic opening a workbook read sheet by sheet is a `ReadError`**, as one reading a sheet is. `Sheet(every=True)`
+  opens the workbook through calamine as its parts are listed, outside the guard each part's read is in, so a panic
+  there escaped as pyo3's `PanicException`, a `BaseException`; the parts' listing, a workbook's or a zip's, is now in
+  the guard too.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same
