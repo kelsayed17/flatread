@@ -7,14 +7,13 @@ Their grid is every record's text under the struct's labels. A name or path may 
 
 import dataclasses
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 
 import polars as pl
 
-from flatread._columns import Column
-from flatread._model import Cells, ReadContext, Stream, TableFinder, _freeze
+from flatread._model import Cells, ReadContext, Stream, _freeze
 from flatread._stages import records_of
-from flatread.errors import ReadError
+from flatread.errors import LayoutError, ReadError
 
 if typing.TYPE_CHECKING:
     from lxml import etree
@@ -23,6 +22,17 @@ if typing.TYPE_CHECKING:
 type Root = etree._Element  # noqa: SLF001 (lxml's element type, as lxml names it)
 
 __all__ = ["Xml", "XmlRecords"]
+
+
+def _qualified(name: str, namespaces: Mapping[str, str]) -> str:
+    """Return *name* as lxml writes it: ``{namespace}local`` for a prefixed ``prefix:local``; raise LayoutError."""
+    prefix, colon, local = name.rpartition(":")
+    if not colon:
+        return name
+    if prefix not in namespaces:
+        msg = f"the name {name!r} writes the prefix {prefix!r}, which the format's namespaces do not bind"
+        raise LayoutError(msg)
+    return f"{{{namespaces[prefix]}}}{local}"
 
 
 def _grid(cells: list[list[str | None]], read: ReadContext, root: str, record: str) -> Cells:
@@ -57,8 +67,6 @@ class Xml:
         self._tags()
 
     def _tags(self) -> tuple[str, str]:
-        from flatread._xml import _qualified  # noqa: PLC0415 (the xml extra)
-
         return _qualified(self.root, self.namespaces), _qualified(self.record, self.namespaces)
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
@@ -83,9 +91,10 @@ class XmlRecords:
 
     *namespaces* binds the prefixes the root and the paths write: a mapping, or a callable given each body's root
     element that returns the prefixes its paths are read with (a feed whose bodies bind a prefix to one of several
-    namespaces), the root then named with no prefix. A path that is no XPath, or a root's prefix that *namespaces*
-    does not bind, raises ``LayoutError`` when the reader is built; a path's prefix that the body's namespaces do not
-    bind raises ``ReadError``, as it is evaluated.
+    namespaces), the root then named with no prefix. A root's prefix that *namespaces* does not bind raises
+    ``LayoutError`` when the reader is built. The paths are lxml's to compile, as a body is read, so a reader built
+    loads no XML parser: a path that is no XPath raises ``LayoutError`` then, and a path's prefix that the body's
+    namespaces do not bind ``ReadError``, as it is evaluated.
     """
 
     #: A document is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
@@ -100,24 +109,16 @@ class XmlRecords:
 
     def _root(self) -> str:
         """Return the root's tag: its name qualified by a mapping *namespaces*, or by none for a callable."""
-        from flatread._xml import _qualified  # noqa: PLC0415 (the xml extra)
-
         return _qualified(self.root, self.namespaces if isinstance(self.namespaces, Mapping) else {})
-
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
-        """Raise ``LayoutError`` unless the record path and each of *columns*' labels is an XPath."""
-        from flatread._xml import _paths  # noqa: PLC0415 (the xml extra)
-
-        del table
-        _paths(self.record, [column.label for column in columns], {})  # a prefix binds as each body is read
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return each record's fields' text, under the struct's labels, every row a record."""
         from flatread._xml import _document, _nested_records, _paths  # noqa: PLC0415 (the xml extra)
 
+        labels = [column.label for column in read.columns.values()]
+        _paths(self.record, labels, {})  # a path that is no XPath is the reader's fault, whatever the body holds
         tag = self._root()
         root = _document(stream.read(), tag)
         namespaces = self.namespaces if isinstance(self.namespaces, Mapping) else self.namespaces(root)
-        labels = [column.label for column in read.columns.values()]
         paths = _paths(self.record, labels, namespaces)
         return _grid(_nested_records(root, self.record, paths, labels), read, tag, self.record)

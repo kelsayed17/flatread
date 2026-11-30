@@ -35,6 +35,28 @@ def test_flatread_extend_loads_no_parser_and_its_html_helpers_load_on_their_firs
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603 (this interpreter, on this file's code)
 
 
+def test_a_reader_built_loads_no_parser_and_its_first_body_loads_its_format_s() -> None:
+    # Until 2026-11-29 Xml and XmlRecords loaded lxml as they were built, to check their names and paths.
+    code = (
+        "import sys, msgspec, flatread as fr\n"
+        "class Row(msgspec.Struct):\n"
+        "    a: str\n"
+        "class Records:\n"
+        "    def records(self, lines, layout, read):\n"
+        "        return []\n"
+        "def loaded():\n"
+        "    return {'lxml', 'scrapling', 'pdfminer', 'xlrd'} & {name.partition('.')[0] for name in sys.modules}\n"
+        "xml = fr.Reader(Row, fr.Xml(root='t', record='r', namespaces={'x': 'urn:x'}))\n"
+        "fr.Reader(Row, fr.XmlRecords(root='x:t', record='x:r', namespaces={'x': 'urn:x'}))\n"
+        "fr.Reader(Row, fr.Html()), fr.Reader(Row, fr.HtmlRecords('div')), fr.Reader(Row, fr.Pdf(Records()))\n"
+        "fr.Reader(Row, fr.Sheet())\n"
+        "assert not loaded(), f'a reader built loaded {loaded()}'\n"
+        "assert xml.rows(b'<t><r><a>1</a></r></t>') == [Row('1')]\n"
+        "assert loaded() == {'lxml'}\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603 (this interpreter, on this file's code)
+
+
 def test_every_name_extend_exports_is_its_defining_module_s() -> None:
     from flatread import _html, _markup, extend  # noqa: PLC0415 (the modules whose names it exports)
 
