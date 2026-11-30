@@ -1027,9 +1027,9 @@ Jan1972,-1.7000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,-0.4182,
 
 ### `Cut(band=...)`
 
-[`beside_grid.csv`](beside_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=4, band=(1, 4)), cells=[fr.Thousands()])` ([`Cut`](../../src/flatread/_stages.py)).
+[`beside_grid.csv`](beside_grid.csv), an excerpt of a file the Federal Reserve Board publishes. Read by `Reader(Row, fr.Csv(), table=fr.Cut(header_row=6, band=(1, 4)), cells=[fr.Thousands()])` ([`Cut`](../../src/flatread/_stages.py)).
 
-Two fee reviews side by side, with an empty column between, their header cells holding line breaks. `band=(1, 4)` cuts the first review's columns, B to D; `(5, None)` would cut the second's to the grid's end, so a table that grows to the right keeps every column. `header_row` counts the file's rows, a quoted cell's line breaks inside its row. The excerpt keeps the first ten columns, written out again as CSV.
+Two fee reviews side by side, with an empty column between, their header cells holding line breaks. `band=(1, 4)` cuts the first review's columns, B to D; `(5, None)` would cut the second's to the grid's end, so a table that grows to the right keeps every column. `header_row=6` is the header's row as an error numbers it, the line it starts on: the row above it, its cells holding line breaks, runs over lines 3 to 5. The excerpt keeps the first ten columns, written out again as CSV.
 
 Its twin: [`Beside(at=...)`](#besideat) names each column of a sheet's table.
 

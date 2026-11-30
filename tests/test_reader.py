@@ -1111,6 +1111,58 @@ def test_a_noted_table_s_header_is_a_row_of_the_grid() -> None:
         fr.Reader(Single, fr.Csv(), table=fr.Noted()).frame(b"name\na\n")
 
 
+class TestRowsCountAsTheFileNumbersThem:
+    """``header_row`` and ``skip`` count the file's rows as an error numbers them: a row over two lines counts two."""
+
+    class Pair(msgspec.Struct, frozen=True, gc=False):
+        a: str
+        b: int
+
+    #: A title row whose quoted cell runs over lines 1 and 2, the header in row 3, a row in row 4.
+    body = b'"title\nover two lines",x\na,b\nq,1\n'
+
+    @pytest.mark.parametrize("table", [fr.Header(header_row=3), fr.Cut(header_row=3), fr.Noted(header_row=3)])
+    def test_a_header_row_is_the_row_an_error_calls_it(self, table: fx.TableFinder) -> None:
+        assert fr.Reader(self.Pair, fr.Csv(), table=table).rows(self.body) == [self.Pair("q", 1)]
+
+    @pytest.mark.parametrize("table", [fr.Header(header_row=2), fr.Cut(header_row=2), fr.Noted(header_row=2)])
+    def test_a_header_row_no_row_starts_at_is_refused(self, table: fx.TableFinder) -> None:
+        within = r"^no row starts at row 2, the header's: row 1 runs over the lines 1 to 2$"
+        with pytest.raises(UnknownLayoutError, match=within) as raised:
+            fr.Reader(self.Pair, fr.Csv(), table=table).rows(self.body)
+        assert raised.value.row == 1
+
+    def test_a_cut_s_rows_over_its_header_are_rows_above_it_and_its_errors_name_its_row(self) -> None:
+        with pytest.raises(UnknownLayoutError, match=r"^the 2 rows over the header do not fit above its row 3$"):
+            fr.Reader(self.Pair, fr.Csv(), table=fr.Cut(header_row=3, above=2)).rows(self.body)
+        alike = b'"t\nt",x\ng,g\na,a\nq,1\n'  # the header in row 4, the third row of the grid
+        with pytest.raises(UnknownLayoutError, match="heads two columns alike") as raised:
+            fr.Reader(self.Pair, fr.Csv(), table=fr.Cut(header_row=4, above=1)).rows(alike)
+        assert raised.value.row == 4
+        with pytest.raises(UnknownLayoutError, match="leaves two cells empty") as raised:
+            fr.Reader(self.Pair, fr.Csv(), table=fr.Cut(header_row=3)).rows(b'"t\nt",x\na,,,b\nq,1,,2\n')
+        assert raised.value.row == 3
+
+    def test_skip_drops_the_rows_numbered_up_to_it(self) -> None:
+        class Ticker(msgspec.Struct, frozen=True, gc=False):
+            symbol: str
+
+        body = b'"title\nover two lines"\nAAA\nBBB\n'  # the title is row 1, AAA row 3
+        for skip, symbols in ((1, ["AAA", "BBB"]), (2, ["AAA", "BBB"]), (3, ["BBB"])):
+            rows = fr.Reader(Ticker, fr.Csv(), table=fr.Headerless(skip=skip)).rows(body)
+            assert [row.symbol for row in rows] == symbols, skip
+
+    def test_a_section_s_rows_count_from_its_first(self) -> None:
+        sections = fr.Sectioned(re.compile("# .*"), at=1, count=2, table=fr.Header(header_row=2))
+        body = b"# one\na,b\nq,1\n# two\na,b\nr,2\n"
+        assert fr.Reader(self.Pair, fr.Csv(), table=sections).rows(body) == [self.Pair("r", 2)]
+
+    @pytest.mark.parametrize("table", [fr.Noted(), fr.Noted(ends="undated"), fr.Cut()])
+    def test_an_empty_sheet_has_no_header_row(self, table: fx.TableFinder) -> None:
+        with pytest.raises(UnknownLayoutError, match=r"^the body has 0 rows, and its header is row 1$"):
+            fr.Reader(self.Pair, fr.Sheet(), table=table).rows(workbook({"S": []}))
+
+
 def test_a_dated_table_runs_while_its_first_cell_is_a_date_cell() -> None:
     class Level(msgspec.Struct, frozen=True):
         day: dt.date

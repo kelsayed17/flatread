@@ -1202,6 +1202,29 @@ def _finders(finder: TableFinder) -> Iterator[TableFinder]:
         yield finder
 
 
+def _above(numbers: pl.Series, row: int) -> int:
+    """Return how many of a grid's rows, numbered *numbers*, are above its row *row*, as the file numbers its rows.
+
+    The rows count from the grid's first, 1, as an error numbers them: a CSV row whose quoted cell runs over two lines
+    counts two. In a grid that opens the file, the rows above row *row* are those an error numbers 1 to *row* - 1.
+    """
+    return int((numbers < int(numbers[0]) + row - 1).sum()) if numbers.len() else 0
+
+
+def _header_place(numbers: pl.Series, header_row: int) -> int:
+    """Return the place of a grid's header row *header_row* (:func:`_above`), refusing one no row is or starts at."""
+    at = _above(numbers, header_row)
+    number = (int(numbers[0]) if numbers.len() else 1) + header_row - 1
+    if header_row > 1 and at == numbers.len():
+        msg = f"the body has {_count(numbers.len(), 'row')}, and its header is row {number}"
+        raise UnknownLayoutError(msg)
+    if at < numbers.len() and int(numbers[at]) != number:
+        start, stop = int(numbers[at - 1]), int(numbers[at]) - 1
+        msg = f"no row starts at row {number}, the header's: row {start} runs over the lines {start} to {stop}"
+        raise UnknownLayoutError(msg, row=start)
+    return at
+
+
 def _header_table(
     grid: Grid, read: ReadContext, *, strip: bool = False, header_rule: HeaderRule | None = None
 ) -> Table:
@@ -1396,10 +1419,12 @@ class Header:
     *blank_rows* of ``Csv``, ``Text`` or ``Fixed``); a sheet's header runs to its last filled cell, and a row of the
     sheet must hold no cell right of it and some cell under it, unless the sheet drops or keeps an empty row
     (``Sheet``'s *blank_rows*). The header is the struct's labels in order, unless a *header* rule reads it
-    (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first (from 1) drops the
-    rows above it unread (a title, a source): the grid's table starts there. With *strip*, each header cell is read
-    stripped of its whitespace (EIA pads some headings), whatever reads it after: the struct's labels in order, a rule,
-    or a shape's keys.
+    (:class:`Headers`, :class:`Named`), as it does under every finder. A *header_row* past the first drops the rows
+    above it unread (a title, a source): the grid's table starts there. It counts the file's rows from 1 as an error
+    numbers them, so ``header_row=3`` is the row an error calls row 3, a CSV row whose quoted cell runs over two lines
+    counting two (under :class:`Sectioned`, a section's rows count from its first); a header row no row starts at
+    raises ``UnknownLayoutError``. With *strip*, each header cell is read stripped of its whitespace (EIA pads some
+    headings), whatever reads it after: the struct's labels in order, a rule, or a shape's keys.
     """
 
     header_row: int = 1
@@ -1417,10 +1442,8 @@ class Header:
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the grid's table, from its header row down."""
-        if 1 < self.header_row > grid.height:
-            msg = f"the body has {_count(grid.height, 'row')}, and its header is row {self.header_row}"
-            raise UnknownLayoutError(msg)
-        table = _header_table(grid.slice(self.header_row - 1), read, strip=self.strip, header_rule=self.header)
+        at = _header_place(grid.numbers, self.header_row)
+        table = _header_table(grid.slice(at), read, strip=self.strip, header_rule=self.header)
         return _matched(table, self.header, read)
 
 
@@ -1566,7 +1589,8 @@ class Trailer:
 class Noted:
     """A table with notes under it (a ``Source:`` line, a ``Notes:`` heading, disclosures), the notes dropped.
 
-    Its header is row *header_row* (from 1), and its rows run to the first row holding nothing past its first column
+    Its header is row *header_row*, counted as :class:`Header` counts it (the row an error calls row *header_row*),
+    and its rows run to the first row holding nothing past its first column
     (*ends* ``"bare"``), or to the first whose first cell is no date cell (``"undated"``, a sheet's dated rows: a row
     of empty values is still a row). Below it only the first column holds anything, the
     notes; a cell past it there is a row the table lost, and raises, naming its row. The table is read as
@@ -1601,10 +1625,11 @@ class Noted:
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return the table above the notes, refusing a cell past the first column among them."""
-        if grid.height < self.header_row:
-            msg = f"the body has {_count(grid.height, 'row')}, and its header is row {self.header_row}"
+        if not grid.height:
+            msg = f"the body has 0 rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
-        below = grid.slice(self.header_row)
+        at = _header_place(grid.numbers, self.header_row)
+        below = grid.slice(at + 1)
         text = below.cells if isinstance(below, Lines) else below.text
         ended = self._ended(below, text)
         end = int(ended.arg_true()[0]) if ended.any() else below.height
@@ -1615,7 +1640,7 @@ class Noted:
             ends = int(below.numbers[end])
             msg = f"row {row} holds a cell past its first column under the table, ending at row {ends}: notes go there"
             raise ReadError(msg, row=row)
-        rows = grid.slice(self.header_row - 1, self.header_row + end)
+        rows = grid.slice(at, at + 1 + end)
         return _matched(_header_table(rows, read, strip=self.strip, header_rule=self.header), self.header, read)
 
     def _ended(self, below: Grid, text: pl.DataFrame) -> pl.Series:
@@ -1638,9 +1663,9 @@ class Headerless:
     *fields* are the row struct's fields the cells hold; ``None`` takes every field no stage states (and no
     ``Numbered`` one, which no cell holds), in the struct's order. A line of another width raises ``RaggedRowError``,
     naming its row; a sheet's row may hold no cell right of the table's last column, and its columns are the sheet's
-    first. An empty row, or a blank line, is refused, dropped or kept as its format's *blank_rows* says. The
-    *skip* rows above the table are dropped unread (a header the reader does not read); each row keeps its number in
-    the file.
+    first. An empty row, or a blank line, is refused, dropped or kept as its format's *blank_rows* says. The rows
+    numbered 1 to *skip* are dropped unread (a header the reader does not read), counted as :class:`Header` counts its
+    *header_row*; each row keeps its number in the file.
     """
 
     fields: Sequence[str] | None = None
@@ -1666,7 +1691,7 @@ class Headerless:
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
         """Return every row of the grid below the skipped as a row, its cells under the fields' labels."""
-        grid = grid.slice(self.skip)
+        grid = grid.slice(_above(grid.numbers, self.skip + 1))
         fields = self.fields
         if fields is None:
             fields = [field for field in read.columns if field not in read.stated]
@@ -1959,9 +1984,9 @@ class Cut:
 
     The grid is taken whole: a short row's missing cells are no value, and to the cut's rules (where its header and
     rows are, what is empty) so is a cell of spaces or one of the file's words for none, which the engine then reads as
-    any finder's (an ``AsWritten()`` field as written). Its header is in row *header_row* of the file (from 1), to its
-    last filled cell, and its rows are every row below it but an empty one, each numbered by its row in the file; a
-    cell past the header's last raises.
+    any finder's (an ``AsWritten()`` field as written). Its header is in row *header_row* of the file, counted as
+    :class:`Header` counts it (the row an error calls row *header_row*), to its last filled cell, and its rows are every
+    row below it but an empty one, each numbered by its row in the file; a cell past the header's last raises.
 
     *above* rows right over the header head its columns too (a group over its labels): a cell heads its own column and
     those to its right with none of their own, each column's header its cells top to bottom joined by U+001F, as a
@@ -2032,7 +2057,7 @@ class Cut:
             pl.when((pl.all().str.strip_chars() != "") & ~pl.all().is_in(nulls)).then(pl.all()).name.keep()
         )
         empty = text.select(pl.all_horizontal(pl.all().is_null())).to_series() if text.width else None
-        at = self._header_at(text, empty, read)
+        at = self._header_at(text, cells.numbers, empty)
         if at is None:
             if not read.empty:
                 assert self.filled is not None  # noqa: S101 (only a header found by how filled it is goes unfound)
@@ -2042,10 +2067,10 @@ class Cut:
         header = self._header_of(text, at)
         if self.above and len(set(header)) != len(header):
             msg = f"the header {header} heads two columns alike, which no format of the grid tells apart"
-            raise UnknownLayoutError(msg, row=at)
+            raise UnknownLayoutError(msg, row=int(cells.numbers[at - 1]))
         if header.count("") > 1:
             msg = f"the header {header} leaves two cells empty, which no format of the grid reads"
-            raise UnknownLayoutError(msg, row=at)
+            raise UnknownLayoutError(msg, row=int(cells.numbers[at - 1]))
         below, judged = _sliced(cells, at), text.slice(at)
         if self.ends == "blank" and empty is not None and (end := empty.slice(at).arg_true()).len():
             below, judged = _sliced(below, 0, int(end[0])), judged.slice(0, int(end[0]))
@@ -2083,9 +2108,8 @@ class Cut:
             table = Table(grid.text, grid.numbers, grid.kinds, grid.floats, grid.moments)
         return table
 
-    def _header_at(self, text: pl.DataFrame, empty: pl.Series | None, read: ReadContext) -> int | None:
+    def _header_at(self, text: pl.DataFrame, numbers: pl.Series, empty: pl.Series | None) -> int | None:
         """Return the grid row (from 1) of the header, or ``None`` for a grid of no table (by *filled*)."""
-        del read
         if self.title is not None:
             if not text.width:
                 msg = f"no row is the title {self.title!r} alone"
@@ -2109,7 +2133,12 @@ class Cut:
                 return None
             assert counts is not None  # noqa: S101 (a fullest row)
             return int((counts >= max(fewest, fullest - short_by)).arg_true()[0]) + 1
-        return self.header_row
+        at = _header_place(numbers, self.header_row)
+        if at < self.above:  # a row over several lines leaves fewer rows above the header than its number
+            number = int(numbers[at])
+            msg = f"the {self.above} rows over the header do not fit above its row {number}"
+            raise UnknownLayoutError(msg, row=number)
+        return at + 1
 
     def _header_of(self, text: pl.DataFrame, at: int) -> list[str]:
         """Return the labels the header row *at* writes, to its last filled cell, each under the rows over it."""

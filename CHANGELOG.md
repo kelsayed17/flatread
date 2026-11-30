@@ -345,6 +345,13 @@ kept and their peers did not. Each is one now; a reader that spelled it another 
 - **`Annotated[T, ...] | None` is read as `Annotated[T | None, ...]`**, as msgspec reads it: the field may hold no
   value and its markers are its own, where the reader raised `LayoutError` (`the field 'rate' is a Annotated, which
   no column reads`).
+- **`header_row` and `skip` count the file's rows, as an error numbers them**: `Header(header_row=n)`,
+  `Cut(header_row=n)` and `Noted(header_row=n)` find their header in the row an error calls row *n*, and
+  `Headerless(skip=n)` drops the rows numbered 1 to *n*, where each counted the grid's rows, so a CSV row whose quoted
+  cell ran over two lines put the header a row below the one named: `Header(header_row=3)` read row 4 of a file whose
+  title runs over lines 1 and 2. A header row no row starts at, a line inside such a row, raises
+  `UnknownLayoutError`; under `Sectioned`, a section's rows count from its first. An error of a `Cut`'s header names
+  its row in the file, where it named its place in the grid.
 
 **A sheet is read in one parse, by flatread's native core.** calamine, in Rust (`rust/sheet.rs`), reads each cell's
 kind, text and value at once, where fastexcel loaded a sheet three times for its grid (its text, floats and booleans),
@@ -563,8 +570,8 @@ cells, and a `Long` shape's keys are them. A sheet's header was already read fro
 heading its text and a repeated one twice.
 
 `flatread.next`'s `Headerless` reads a table of rows alone below rows it does not read with `skip=n`, as 7.x's
-`header_row=n` with no `_header` does (GDPNow's ticker map, under an empty row 1): the first *n* rows are dropped
-unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
+`header_row=n` with no `_header` does (GDPNow's ticker map, under an empty row 1): the rows numbered 1 to *n* are
+dropped unread, and each row below keeps its number in the file. A count below 0 raises `LayoutError` when built.
 
 `flatread.next` reads the `NumberText` marker (`flatread.fields`), 7.x's `_number_text` set as a field's own: a number
 field marked `NumberText()` reads a sheet's text cell as its text's number, strictly, where each other number field

@@ -119,9 +119,11 @@ for no value, and `empty` says whether a table of no rows is an answer.
 | shape | `Long` (a wide table read long), `Keyed` (a report's run of values, a row per key), `Observations` (SDMX's statuses) |
 | cleaner | `Padded`, `Thousands` |
 
-Each stage's docstring says what it reads and what it refuses. A zip too large to hold is read beside the reader, as
-its download arrives: `stream_zip(chunks, member)` yields the member's bytes as they inflate and checks its CRC-32
-at its end, for a reader of the member or of its blocks of whole lines.
+Each stage's docstring says what it reads and what it refuses. A finder counts the file's rows as an error numbers them,
+by the line each starts on: `Header(header_row=3)` is the row an error calls row 3, a CSV row whose quoted cell runs
+over two lines counting two, and `Headerless(skip=2)` drops the rows numbered 1 and 2. A zip too large to hold is read
+beside the reader, as its download arrives: `stream_zip(chunks, member)` yields the member's bytes as they inflate and
+checks its CRC-32 at its end, for a reader of the member or of its blocks of whole lines.
 
 A format imports its parsers when it reads, so a CSV-only install needs no extra and loads no HTML, PDF, XML or workbook
 library: `Sheet` needs none for an `.xlsx` or an `.xls` and the `excel` extra for a BIFF3 or BIFF4 workbook (Excel 3 and
