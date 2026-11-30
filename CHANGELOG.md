@@ -395,6 +395,12 @@ the body. A sheet reads as it did, but for these:
   Each let a small crafted file make calamine reserve or build gigabytes. The bound is read in the native core, word
   for word the Python it ports, which a hypothesis test holds it to: a million-cell sheet's in 5 ms, where Python's
   took 220, and a sheet's read end to end in 64 ms where it took 283.
+- **A sheet's span is held to what a read spends on a column**, as a CSV's grid is: its rows, each column counted as
+  512 cells more, at most 4 cells a byte of the workbook (2^20 for one under 256 KiB), and with each column counted
+  as 1,408 under `Cut`. A few cells far apart span a grid a read spends some 13 KB a column on before any finder reads
+  it: a 2 KB workbook of two cells 16,384 columns apart took 208 MiB under `Header` and 421 MiB under `Cut`, and is now
+  refused as its cells are read, holding nothing. The 33 sheets of the 17 publishers' workbooks measured take at most
+  2% of the bound (5% under `Cut`'s count).
 - **An `.xlsx` counting past 2^23 shared strings is refused** before calamine opens it. calamine reserves room for as
   many strings as its shared strings part's `uniqueCount` says, 24 bytes each, unchecked, before it reads one: a 2 KB
   workbook counting 4 billion had it reserve 96 GB. The part is the one calamine reads, found as calamine finds it, by

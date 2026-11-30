@@ -2009,9 +2009,9 @@ class Cut:
     cuts the grid's columns to those, ``past`` ``None`` the grid's end (a second table beside it); *full_rows* refuses
     a text file's row narrower than its widest but a blank line. One finder for a CSV's grid and a sheet's, which keeps
     its cells' kinds; a *header* rule reads the header, as under every finder. With *strip*, each header cell is read
-    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped). A text
-    grid is held to the splitter's bound with each column counted as what a cut spends on it, 1,408 cells where a
-    split counts 512: a wider one raises ``ReadError``, naming its widest row.
+    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped). The grid,
+    a text file's or a sheet's, is held to the splitter's bound with each column counted as what a cut spends on it,
+    1,408 cells where a split counts 512: a wider one raises ``ReadError``, naming the row that widens it.
     """
 
     header_row: int = 1
@@ -2061,15 +2061,7 @@ class Cut:
         The cut's rules (its header, its ends, its rows) read a cell of spaces, or of a word for no value, as empty;
         the engine reads it by its field, which ``AsWritten()`` keeps as written.
         """
-        if isinstance(grid, Lines):
-            # A text grid, held to the splitter's bound with each column counted as what a cut spends on it.
-            text = typing.cast("int", grid.raw.str.len_bytes().sum()) + grid.height  # a line break a row
-            size = max(text, len(read.body))  # a zip's member's text may be more; a grid of one's own may write none
-            most = max(_native.FEWEST_CELLS, _native.CELLS_A_BYTE * size)
-            if (grid.height + _native.CUT_COLUMN_CELLS) * grid.cells.width > most:
-                row = int(grid.numbers[typing.cast("int", grid.widths.arg_max())])
-                msg = f"row {row} widens the grid past the {most} cells a body of {size} bytes is cut from"
-                raise ReadError(msg, row=row)
+        _bounded(grid, read, _native.CUT_COLUMN_CELLS, "cut from")
         cells = self._cells(grid)
         first, past = self.band
         cells = cells.selected(cells.cells.columns[first:past])
@@ -2347,6 +2339,31 @@ def _sliced(table: Table, at: int, length: int | None = None) -> Table:
     """Return *table*'s rows from *at*, *length* of them (``None``: to its end), in every frame."""
     frames = [None if f is None else f.slice(at, length) for f in table.frames()]
     return table.with_frames(frames, table.numbers.slice(at, length))
+
+
+def _bounded(grid: Grid, read: ReadContext, column: int, whose: str) -> None:
+    """Raise ``ReadError`` for a grid wider than the splitter's bound holds a finder spending *column* cells a column.
+
+    The bound is ``rust/csv.rs``'s: the grid's rows, each column counted as *column* cells more, at most
+    ``CELLS_A_BYTE`` cells a byte of the body, or of a text grid's text where that is more (a zip's member inflates
+    past its zip; a grid of one's own may write no raw text), and ``FEWEST_CELLS`` for less. The error names the row
+    the grid is widened by, a text grid's first row as wide as its widest, a sheet's first holding a cell of its last
+    column; *whose* says what the body is to the finder (``"cut from"``).
+    """
+    frame = grid.cells if isinstance(grid, Lines) else grid.text
+    text = typing.cast("int", grid.raw.str.len_bytes().sum()) + grid.height if isinstance(grid, Lines) else 0
+    size = max(text, len(read.body))  # a text grid's text is its rows' and a line break each
+    cells = max(_native.FEWEST_CELLS, _native.CELLS_A_BYTE * size)
+    if (frame.height + column) * frame.width <= cells:
+        return
+    if isinstance(grid, Lines):
+        at = typing.cast("int", grid.widths.arg_max())
+    else:
+        held = frame[frame.columns[-1]].is_not_null().arg_true()
+        at = int(held[0]) if held.len() else 0
+    row = int(grid.numbers[at])
+    msg = f"row {row} widens the grid past the {cells} cells a body of {size} bytes is {whose}"
+    raise ReadError(msg, row=row)
 
 
 def _laid_empty(read: ReadContext) -> Table:

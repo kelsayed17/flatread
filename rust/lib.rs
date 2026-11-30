@@ -48,7 +48,7 @@ create_exception!(
 /// A workbook open in calamine (`rust/sheet.rs`), read a sheet at a time: an `.xlsx`, or an `.xls` (BIFF5 or BIFF8),
 /// beside the cells the sheets read of it span.
 #[pyclass(module = "flatread._native", frozen)]
-struct Workbook(std::sync::Mutex<(sheet::Book, usize)>);
+struct Workbook(std::sync::Mutex<(sheet::Book, usize)>, usize);
 
 #[pymethods]
 impl Workbook {
@@ -58,8 +58,9 @@ impl Workbook {
     #[new]
     fn new(py: Python<'_>, body: &Bound<'_, PyBytes>, strings: usize, inflated: u64) -> PyResult<Self> {
         let body: Arc<[u8]> = Arc::from(body.as_bytes()); // the one copy of it the workbook keeps
+        let bytes = body.len();
         let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
-        Ok(Self(std::sync::Mutex::new((book, 0))))
+        Ok(Self(std::sync::Mutex::new((book, 0)), bytes))
     }
 
     /// The workbook's sheets' names, in order.
@@ -72,9 +73,10 @@ impl Workbook {
     /// Read the sheet *name*: its text, kinds (a byte a cell, its kind's place among text, number, bool and moment),
     /// floats and moments, each an Arrow stream of the columns `0`, `1`, ..., and the place of its first column on the
     /// sheet (`A` is 0). *nulls* are the reader's words for none, which an error cell may be; a sheet holds at most
-    /// *cells* cells, its rows by its columns, and *columns* columns, and the sheets read of the workbook *cells* cells
-    /// in all. Raises `SheetError` for a cell no reading takes or a span past those bounds, and `ValueError`,
-    /// calamine's message, for a sheet that will not load.
+    /// *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as 512 cells more, at
+    /// most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`), and the sheets read of the
+    /// workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a span past those bounds, and
+    /// `ValueError`, calamine's message, for a sheet that will not load.
     fn read(
         &self,
         py: Python<'_>,
@@ -83,7 +85,7 @@ impl Workbook {
         cells: usize,
         columns: usize,
     ) -> PyResult<(Stream, Stream, Stream, Stream, u32)> {
-        let bounds = sheet::Bounds { cells, columns };
+        let bounds = sheet::Bounds { cells, columns, bytes: self.1 };
         let read = py
             .detach(|| {
                 let (book, spanned) = &mut *self.0.lock()?;
@@ -103,7 +105,7 @@ impl Workbook {
 /// *columns* columns, and the sheets to *cells* cells in all.
 #[pyfunction]
 fn check_xls(py: Python<'_>, body: &[u8], cells: usize, columns: usize) -> Option<String> {
-    py.detach(|| xls::check(body, sheet::Bounds { cells, columns }).err())
+    py.detach(|| xls::check(body, sheet::Bounds { cells, columns, bytes: body.len() }).err())
 }
 
 /// A sheet's or a workbook's refusal as `SheetError`, its message and its row; calamine's own error as `ValueError`.
