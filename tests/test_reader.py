@@ -854,6 +854,38 @@ def test_a_date_of_a_year_past_9999_is_refused_as_no_date(reader: fr.Reader[typi
             read(body)
 
 
+class _Year(msgspec.Struct, frozen=True):
+    year: Annotated[dt.date, Format("%Y")]
+
+
+class _Quarter(msgspec.Struct, frozen=True):
+    quarter: Annotated[dt.date, Format("%YQ%q", end=True)]
+
+
+class _YearOrDay(msgspec.Struct, frozen=True):
+    year: Annotated[dt.date, Format("%Y", alternatives=("%j/%Y",))]
+
+
+@pytest.mark.parametrize(
+    ("reader", "body", "written"),
+    [
+        (fr.Reader(_Year, fr.Csv()), b"year\n2026\n0000\n", "%Y"),  # read in the native core
+        (fr.Reader(_Quarter, fr.Csv()), b"quarter\n2026Q4\n0000Q1\n", "%YQ%q"),
+        (fr.Reader(_YearOrDay, fr.Csv()), b"year\n2026\n0000\n", "%Y or %j/%Y"),  # %j: read in polars
+    ],
+    ids=["year", "quarter", "polars"],
+)
+def test_a_period_of_the_year_0_is_refused_as_no_date(reader: fr.Reader[typing.Any], body: bytes, written: str) -> None:
+    """A period's year is its four digits, 0000 too: the year 0, which no date of Python's is in, is refused, naming
+    the cell, where the frame read 0000-01-01 and the rows raised a bare ``ValueError``.
+    """
+    cell = body.split(b"\n")[2].decode()
+    for read in (reader.frame, reader.rows):
+        with pytest.raises(ReadError, match=rf"cell '{cell}' is not a date written {written}: row 3$") as raised:
+            read(body)
+        assert raised.value.row == 3
+
+
 @pytest.mark.parametrize("null_values", [["", "ND"], ["ND", "ND"]])
 @pytest.mark.parametrize("cells", [[], [fr.Padded()]])
 def test_a_reader_s_words_for_no_value_may_repeat_one_or_name_the_empty_cell(

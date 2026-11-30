@@ -676,10 +676,11 @@ def _polars_moments(
         _read_period(cells, written_as, end=written.end) if period else _strptime(cells, dtype, written_as)
         for written_as, period in zip(formats, periods, strict=True)
     ]
-    # A period's pattern matches only its exact text; any other cell must be what strftime writes for its value, and
-    # polars reads the year 0 and years past 9999 (+10000), which no date of Python's is in.
+    # A period's pattern matches only its exact text, its year's four digits 0000 too; any other cell must be what
+    # strftime writes for its value, and polars reads the year 0 and years past 9999 (+10000): no date of Python's is
+    # in either.
     exact = [
-        values.is_not_null()
+        (values.is_not_null() & values.dt.year().is_between(dt.MINYEAR, dt.MAXYEAR)).fill_null(value=False)
         if period
         else (
             values.is_not_null()

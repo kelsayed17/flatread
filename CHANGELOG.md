@@ -196,6 +196,9 @@ of these; a body read before to the right rows reads to the same rows:
   observation's row and column. Each error whose message names a row or a record sets `ReadError.row`, and `label` where
   it names one: the CSV tokenizer's (the row by its first line), `Html`'s and `HtmlRecords`' text runs, `HtmlRecords`'
   elements and headings, an HTML table's ragged row, and `Xml`'s and `XmlRecords`' records.
+- **A period of the year 0** (`0000` under `Format("%Y")`, `0000Q1` under `%YQ%q`) is refused, naming its cell, as a
+  date of the year 0 is, read in the native core or in polars: a period's year is its four digits, and no date of
+  Python's is in the year 0, so the frame read `0000-01-01` and the rows raised a bare `ValueError`.
 
 **One way to say each thing.** A second review of 1.0 found one idea spelled several ways, and rules some stages
 kept and their peers did not. Each is one now; a reader that spelled it another way changes so:

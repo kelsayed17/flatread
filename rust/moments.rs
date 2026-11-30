@@ -387,6 +387,10 @@ fn value(format: &Format<'_>, kind: Kind, end: bool, cell: &str) -> Value {
         return Value::None;
     }
     if format.period {
+        // A period's year is its four digits, `0000` too: the year 0, which no date of Python's is in.
+        if !(1..=9999).contains(&written.year) {
+            return Value::None;
+        }
         let (first, months) = match (written.month, written.quarter) {
             (0, 0) => (1, 12),
             (0, quarter) => ((quarter - 1) * 3 + 1, 3),
