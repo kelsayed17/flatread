@@ -749,6 +749,12 @@ def test_a_figure_s_characters_are_read_where_the_page_draws_it_a_rule_skipped()
     assert [line.text for line in text_layer(body)] == ["outside", "inside"]
 
 
+@pytest.mark.parametrize("body", [b"", b" \n\t "], ids=["empty", "whitespace"])
+def test_an_empty_body_or_one_of_whitespace_is_an_empty_body(body: bytes) -> None:
+    with pytest.raises(EmptyBodyError, match=r"^the body is empty$"):
+        text_layer(body)
+
+
 def test_a_space_the_grouper_inserts_between_words_sits_at_the_character_before_it() -> None:
     (line,) = text_layer(pdf([(72, 700, "ab"), (93, 700, "cd")]))
     assert line.text == "ab cd"

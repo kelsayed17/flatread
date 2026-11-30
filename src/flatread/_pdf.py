@@ -155,11 +155,11 @@ def _joined(segments: Sequence[PdfLine]) -> PdfLine:
 def text_layer(body: bytes) -> list[PdfLine]:
     """Return each page's lines, page by page, in the order each page draws them.
 
-    An empty body, bytes pdfminer cannot read, a PDF with no text layer and one past a cap (the module's) raise
-    ``ReadError``. ``create_pages``, not ``get_pages``, which logs a warning for every PDF carrying the "do not
-    extract" flag, as the House's do.
+    An empty body, or one of whitespace alone, raises ``EmptyBodyError``, as every format's does; bytes pdfminer cannot
+    read, a PDF with no text layer and one past a cap (the module's) raise ``ReadError``. ``create_pages``, not
+    ``get_pages``, which logs a warning for every PDF carrying the "do not extract" flag, as the House's do.
     """
-    if not body:
+    if not body.strip():
         msg = "the body is empty"
         raise EmptyBodyError(msg)
     budget = _Budget()

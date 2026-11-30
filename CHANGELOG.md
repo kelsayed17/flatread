@@ -160,6 +160,8 @@ of these; a body read before to the right rows reads to the same rows:
   grid blanked them first and the field read `None`. The engine blanks every other field's, as before. A cell of
   spaces alone is still empty to the rules of a row (a sheet's empty row, its header's extent, a title's text, a cut's
   rows): a sheet's keeps its text and no kind (`Cells.kinds`), as a format of one's own may mark one.
+- **A PDF body of whitespace alone** raises `EmptyBodyError`, as every format's empty body does, where pdfminer's
+  refusal of it was a plain `ReadError` (`the body is not a readable PDF: No /Root object!`).
 - **`Transcoded` reads UTF-16 only from a body opening with its byte-order mark, however it is spelled**
   (`"UTF-16"`, `"utf_16"`, `"U16"`: by its codec's name), where `"utf-16"` alone held to it and another spelling read
   a cp1252 body of an even count of bytes as UTF-16, its text mojibake.
