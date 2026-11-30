@@ -26,8 +26,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Each extra brings one format's parsers, which only its stages load, when a body of it is read (the import-linter
-# contracts below, and CI's install without extras), so a CSV-only consumer installs none.
+# Each extra brings one format's parsers, which only its stages load (the import-linter contracts below, and CI's
+# install without extras), so a CSV-only consumer installs none.
 # Sheet reads an .xlsx and an .xls (BIFF5 and BIFF8) with no extra, through the native core's calamine: this extra
 # serves a BIFF3 or BIFF4 workbook (Excel 3 and 4) alone, which calamine cannot open and xlrd reads.
 excel = ["xlrd>=2.0.2"]

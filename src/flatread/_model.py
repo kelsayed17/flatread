@@ -15,6 +15,7 @@ kind (text, a number, a boolean, a moment) its format knows, with its native val
 import annotationlib
 import contextlib
 import dataclasses
+import importlib.util
 import inspect
 import re
 import types
@@ -414,6 +415,17 @@ class Cleaner(typing.Protocol):
     def clean(self, cells: pl.Series, column: Column) -> pl.Series:
         """Return *column*'s *cells* cleaned, or raise ``ReadError`` naming the cell."""
         ...
+
+
+def _check_extra(reads: str, extra: str, *modules: str, error: type[ValueError] = LayoutError) -> None:
+    """Raise *error* where a module the extra *extra* installs (*modules*) is not, naming the extra to install.
+
+    *reads* says what reads through them (``"Html reads HTML"``, ``"a BIFF3 workbook reads"``). Each module is found,
+    not loaded, so a stage that checks its extra as it is built loads no parser.
+    """
+    if any(importlib.util.find_spec(module) is None for module in modules):
+        msg = f"{reads} through {' and '.join(modules)}: install flatread[{extra}]"
+        raise error(msg)
 
 
 def _check_stage(stage: object, method: str, what: str, protocol: type, attributes: Sequence[str] = ()) -> None:

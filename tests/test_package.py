@@ -2,15 +2,22 @@
 
 import importlib
 import inspect
+import re
+import struct
 import subprocess
 import sys
+import typing
 from pathlib import Path
 
+import msgspec
 import pytest
 
 import flatread as fr
 from flatread import fields
-from flatread.errors import LayoutError
+from flatread.errors import LayoutError, ReadError
+
+if typing.TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_a_module_naming_markers_alone_imports_no_polars_and_a_stage_s_first_use_does() -> None:
@@ -57,16 +64,57 @@ def test_a_reader_built_loads_no_parser_but_an_xml_stage_s_lxml() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603 (this interpreter, on this file's code)
 
 
-def test_an_xml_stage_built_without_the_xml_extra_raises_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Until 2026-11-29 the import's own ModuleNotFoundError escaped, naming lxml alone.
-    monkeypatch.setitem(sys.modules, "lxml", None)  # an import of lxml then fails, as where it is not installed
-    monkeypatch.delitem(sys.modules, "flatread._xml", raising=False)
-    for stage in (fr.Xml, fr.XmlRecords):
-        with pytest.raises(
-            LayoutError, match=rf"^{stage.__name__} reads XML through lxml: install flatread\[xml\]$"
-        ) as e:
-            stage(root="t", record="r")
-        assert isinstance(e.value.__cause__, ModuleNotFoundError)
+class _Row(msgspec.Struct, frozen=True, gc=False):
+    a: str
+
+
+class _NoRecords:
+    def records(self, lines: object, layout: object, read: object) -> list[dict[str, str]]:
+        del lines, layout, read
+        return []
+
+
+@pytest.mark.parametrize(
+    ("build", "missing", "says"),
+    [
+        (lambda: fr.Xml(root="t", record="r"), "lxml", "Xml reads XML through lxml: install flatread[xml]"),
+        (
+            lambda: fr.XmlRecords(root="t", record="r"),
+            "lxml",
+            "XmlRecords reads XML through lxml: install flatread[xml]",
+        ),
+        (fr.Html, "scrapling", "Html reads HTML through scrapling and lxml: install flatread[html]"),
+        (
+            lambda: fr.HtmlRecords("div"),
+            "lxml",
+            "HtmlRecords reads HTML through scrapling and lxml: install flatread[html]",
+        ),
+        (lambda: fr.Pdf(_NoRecords()), "pdfminer", "Pdf reads PDF through pdfminer: install flatread[pdf]"),
+    ],
+    ids=["Xml", "XmlRecords", "Html", "HtmlRecords", "Pdf"],
+)
+def test_a_stage_built_without_its_extra_raises_naming_it(
+    build: Callable[[], object], missing: str, says: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Until 2026-11-29 the import's own ModuleNotFoundError escaped, naming the module alone: an Html's or a Pdf's
+    # at the first read.
+    monkeypatch.setitem(sys.modules, missing, None)  # importlib finds no such module, as where it is not installed
+    with pytest.raises(LayoutError, match=f"^{re.escape(says)}$"):
+        build()
+
+
+@pytest.mark.parametrize(("bof", "version"), [(0x0209, "BIFF3"), (0x0409, "BIFF4")], ids=["BIFF3", "BIFF4"])
+@pytest.mark.parametrize(
+    "sheet", [fr.Sheet(), fr.Sheet(sheet=re.compile(".*"), every=True)], ids=["a sheet", "every sheet"]
+)
+def test_a_biff3_or_biff4_body_read_without_the_excel_extra_raises_naming_it(
+    bof: int, version: str, sheet: fr.Sheet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only the body says it needs xlrd, so its read is refused, where the import's ModuleNotFoundError escaped.
+    monkeypatch.setitem(sys.modules, "xlrd", None)
+    says = f"a {version} workbook reads through xlrd: install flatread[excel]"
+    with pytest.raises(ReadError, match=f"^{re.escape(says)}$"):
+        fr.Reader(_Row, sheet).rows(struct.pack("<HHHHH", bof, 6, 0, 0x10, 0))  # its BOF record, all a read looks at
 
 
 def test_every_name_extend_exports_is_its_defining_module_s() -> None:

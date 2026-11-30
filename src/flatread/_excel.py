@@ -152,8 +152,8 @@ def _sheet(
     return pl.DataFrame(text), kinds, pl.DataFrame(floats), pl.DataFrame(moments), first
 
 
-#: The BOF record opening a BIFF3 and a BIFF4 worksheet (Excel 3 and 4), which calamine cannot open.
-_BIFF_BOFS: Final = (0x0209, 0x0409)
+#: The BOF record opening a BIFF3 and a BIFF4 worksheet (Excel 3 and 4), which calamine cannot open, and its version.
+_BIFF_BOFS: Final = {0x0209: "BIFF3", 0x0409: "BIFF4"}
 
 
 def _biff_book(body: bytes) -> typing.Any:  # noqa: ANN401 (xlrd's Book, which xlrd does not type)

@@ -71,10 +71,8 @@ imports no polars, as `flatread.fields` promised. Every public signature resolve
 type a signature names from an extra (an HTML `Element`, an XML root) is an alias that loads no parser.
 `flatread.extend` exports `Element`, which an `Html` or `HtmlRecords` subclass's methods take. Building an `Xml` or
 `XmlRecords` stage loads lxml, the `xml` extra, as it did (an `XmlRecords`' reader compiles its paths by it, refusing
-one that is no XPath when it is built), and raises `LayoutError` naming the extra where it is not installed (`Xml reads
-XML through lxml: install flatread[xml]`), where the import's `ModuleNotFoundError` escaped, naming lxml alone. The
-package's docstring says so, where it said every format loads its parser only when a body of it is read, as every
-other format does.
+one that is no XPath when it is built), as the package's docstring now says, where it said every format loads its
+parser only when a body of it is read, as every other format does.
 
 **A reader declared wrong is refused when it is built.** One declared in one of these ways raises `LayoutError`,
 naming what is wrong, where it read the file wrong, raised at the first read, or let an `AttributeError` or a
@@ -119,6 +117,11 @@ naming what is wrong, where it read the file wrong, raised at the first read, or
   `heading_pattern` defaults to `None`), a `Link()` field under a format other than `Html` or `HtmlRecords`, and
   `Csv(quote=None, misquoted=True)`. `AsWritten()` on a field that is no text still reads: each of its cells is typed
   as written, no word for no value or cleaner applied.
+- A stage whose extra is not installed: building an `Xml`, `XmlRecords`, `Html`, `HtmlRecords` or `Pdf` stage raises
+  `LayoutError` naming the extra to install (`Html reads HTML through scrapling and lxml: install flatread[html]`), its
+  parser found but not loaded, where the import's `ModuleNotFoundError` escaped naming the module alone, an HTML or a
+  PDF reader's at its first read. A BIFF3 or BIFF4 workbook under `Sheet`, which only its body reveals, raises
+  `ReadError` so as it is read (`a BIFF3 workbook reads through xlrd: install flatread[excel]`).
 
 A stage holds its own copy of each collection it is built with, so a list changed after the reader is built changes
 nothing the reader reads: a sequence as a tuple, a set as a frozenset, and a mapping as a read-only copy (`Given`'s

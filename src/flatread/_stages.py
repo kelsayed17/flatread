@@ -43,6 +43,7 @@ from flatread._model import (
     Stream,
     Table,
     TableFinder,
+    _check_extra,
     _check_settings,
     _check_stage,
     _freeze,
@@ -858,10 +859,16 @@ def _nones(text: pl.Series) -> pl.Series:
 
 
 def _biff(body: bytes) -> bool:
-    """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open."""
+    """Return whether *body* is a BIFF3 or BIFF4 workbook, by the record it opens with: what calamine cannot open.
+
+    xlrd, the excel extra, reads one, a need only the body reveals: where xlrd is not installed, one raises
+    ``ReadError`` here, naming the extra.
+    """
     from flatread._excel import _BIFF_BOFS  # noqa: PLC0415 (the workbook module, loaded on a read)
 
-    return int.from_bytes(body[:2], "little") in _BIFF_BOFS
+    if (version := _BIFF_BOFS.get(int.from_bytes(body[:2], "little"))) is not None:
+        _check_extra(f"a {version} workbook reads", "excel", "xlrd", error=ReadError)
+    return version is not None
 
 
 def _stating(grid: Cells, places: Sequence[int], read: ReadContext) -> Cells:
@@ -967,6 +974,9 @@ class Pdf:
     decodes: typing.ClassVar[bool] = True
     records: Records = dataclasses.field(kw_only=False)
     layout: Layout | None = None
+
+    def __post_init__(self) -> None:
+        _check_extra(f"{type(self).__name__} reads PDF", "pdf", "pdfminer")
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
         """Return the records as a grid under the struct's labels."""

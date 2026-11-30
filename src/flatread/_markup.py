@@ -2,8 +2,7 @@
 
 Both parse the body with :func:`flatread._xml.parse_xml` (entities left unexpanded, no network, a cut body refused).
 Their grid is every record's text under the struct's labels. A name or path may write a prefix *namespaces* binds
-(``mes:Structure``). Building either loads lxml, the ``xml`` extra, or raises ``LayoutError`` naming the extra where it
-is not installed: ``XmlRecords`` compiles its paths by lxml as its reader is built.
+(``mes:Structure``).
 """
 
 import dataclasses
@@ -14,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 import polars as pl
 
 from flatread._columns import Column
-from flatread._model import Cells, ReadContext, Stream, TableFinder, _freeze
+from flatread._model import Cells, ReadContext, Stream, TableFinder, _check_extra, _freeze
 from flatread._stages import records_of
 from flatread.errors import LayoutError, ReadError
 
@@ -27,13 +26,10 @@ type Root = etree._Element  # noqa: SLF001 (lxml's element type, as lxml names i
 __all__ = ["Xml", "XmlRecords"]
 
 
-def _check_lxml(stage: str) -> None:
-    """Load lxml, the xml extra, as the XML stage *stage* is built, or raise ``LayoutError`` naming the extra."""
-    try:
-        importlib.import_module("flatread._xml")
-    except ModuleNotFoundError as e:
-        msg = f"{stage} reads XML through lxml: install flatread[xml]"
-        raise LayoutError(msg) from e
+def _load_lxml(stage: object) -> None:
+    """Load lxml, the xml extra, as the XML stage *stage* is built (an ``XmlRecords`` compiles its paths by it)."""
+    _check_extra(f"{type(stage).__name__} reads XML", "xml", "lxml")
+    importlib.import_module("flatread._xml")
 
 
 def _qualified(name: str, namespaces: Mapping[str, str]) -> str:
@@ -65,7 +61,7 @@ class Xml:
     ``{uri}local``), and each leaf's text its cell. A record of other elements, a leaf holding elements (an unexpanded
     entity is one), or text other than whitespace beside a record or a leaf raises ``UnknownLayoutError``, as does
     another root; no record raises ``ReadError``. *root* and *record* may write a prefix *namespaces* binds; one it
-    does not raises ``LayoutError`` when built, as does building one without lxml, the ``xml`` extra.
+    does not raises ``LayoutError`` when built.
     """
 
     #: A document is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
@@ -75,7 +71,7 @@ class Xml:
     namespaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        _check_lxml("Xml")
+        _load_lxml(self)
         _freeze(self)
         self._tags()
 
@@ -105,9 +101,8 @@ class XmlRecords:
     *namespaces* binds the prefixes the root and the paths write: a mapping, or a callable given each body's root
     element that returns the prefixes its paths are read with (a feed whose bodies bind a prefix to one of several
     namespaces), the root then named with no prefix. A path that is no XPath, or a root's prefix that *namespaces*
-    does not bind, raises ``LayoutError`` when the reader is built, as does building one without lxml, the ``xml``
-    extra, which compiles the paths; a path's prefix that the body's namespaces do not bind raises ``ReadError``, as it
-    is evaluated.
+    does not bind, raises ``LayoutError`` when the reader is built; a path's prefix that the body's namespaces do not
+    bind raises ``ReadError``, as it is evaluated.
     """
 
     #: A document is read in the encoding its XML declaration names: its reader takes no ``Transcoded`` source.
@@ -117,7 +112,7 @@ class XmlRecords:
     namespaces: Mapping[str, str] | Callable[[Root], Mapping[str, str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        _check_lxml("XmlRecords")
+        _load_lxml(self)
         _freeze(self)
         self._root()
 
