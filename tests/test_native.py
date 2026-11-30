@@ -862,6 +862,8 @@ def _sdmx_alike(native: tuple[object, ...], lxml: tuple[object, ...], *, cut: bo
 @example(message=(sdmx.message(sdmx.GOOD, b"\n" + b" " * 70_000, sdmx.GOOD.replace(b"S1", b"S2")), True, True, False))
 def test_read_sdmx_reads_as_lxml_read(message: tuple[bytes, bool, bool, bool]) -> None:
     body, by_series, zip_member, cut = message
+    if b"<![CDATA[" in body and etree.LIBXML_VERSION < (2, 14):
+        return  # a libxml2 before 2.14 (lxml's Windows wheels) reads a CDATA section otherwise: an empty one as none
     data = zipped(("D.xml", body, zipfile.ZIP_DEFLATED)) if zip_member else body
     native, lxml = (_sdmx_outcome(reader, data) for reader in _SDMX_READERS[by_series, zip_member])
     _sdmx_alike(native, lxml, cut=cut)
