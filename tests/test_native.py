@@ -22,6 +22,12 @@ them beside cells near them, blank ones and words for no value, each value and e
 oracle, the grid fastexcel's loads made before it, is the sheet tests' (``tests/test_hardening_sheets.py``): their
 outcomes are that grid's.
 
+``check_xls`` against ``tests.support.xls_bound``, the Python reading of an ``.xls``'s bound it ports: generated BIFF8
+workbook streams, dense in what a bound can read wrong (cells far apart, MULRK runs that wrap, STRING records before
+and after their FORMULA, DIMENSIONS records of every size and of rows that wrap, sheets placed in one another, in the
+globals and past the stream, records cut short), each in a compound document of the builder's, its words tampered
+with, under small caps: each refused alike, by the same words, or each passed.
+
 ``read_sdmx`` against ``tests.support.iterparse.Iterparsed``, ``Sdmx``'s grid as lxml's ``iterparse`` read it before
 it: generated SDMX-ML messages, read by observation and by series, bare and as a zip's member, dense in what a reader
 can read wrong (namespaces bound, rebound and missing, attributes absent, present and of no field, annotations right
@@ -37,9 +43,11 @@ import datetime as dt
 import io
 import math
 import re
+import struct
 import typing
 import zipfile
 from typing import Annotated
+from unittest import mock
 
 import msgspec
 import polars as pl
@@ -49,10 +57,11 @@ from hypothesis import strategies as st
 from lxml import etree
 
 import flatread as fr
-from flatread import _columns, _native
+from flatread import _columns, _excel, _native
 from flatread.errors import ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import AsWritten, Format
-from tests.support import sdmx
+from tests.support import sdmx, xls_bound
+from tests.support.compound import compound, with_word
 from tests.support.iterparse import Iterparsed
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import workbook
@@ -576,7 +585,7 @@ def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
 
 
 def _read(body: bytes, nulls: list[str] | None = None) -> tuple[list[pl.DataFrame], int]:
-    *frames, first = _native.Workbook(body).read("S", nulls or [], 1 << 23, 16_384)
+    *frames, first = _native.Workbook(body, 1 << 23, 1 << 30).read("S", nulls or [], 1 << 23, 16_384)
     return [pl.DataFrame(frame) for frame in frames], first
 
 
@@ -585,7 +594,7 @@ def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
     body = workbook(
         {"S": [[None, "Name", "N"], [None, "a", 1.5], [None, True, dt.datetime(2026, 1, 2, 3, 4, 5)], [None, "  ", 7]]}
     )
-    assert _native.Workbook(body).sheet_names == ["S"]
+    assert _native.Workbook(body, 1 << 23, 1 << 30).sheet_names == ["S"]
     (text, kinds, floats, moments), first = _read(body)
     assert first == 1
     assert text.rows() == [("Name", "N"), ("a", "1.5"), ("true", "2026-01-02 03:04:05"), (None, "7")]
@@ -1035,3 +1044,112 @@ def test_read_sdmx_refuses_a_read_of_no_column() -> None:
     spec |= {"annotation_text": ("", ""), "series": "", "id_attribute": "", "read": "", "columns": []}
     with pytest.raises(ValueError, match=r"^one column at least: the series' key$"):
         _native.read_sdmx(io.BytesIO(b""), spec | {"by_series": False, "loose": 1})
+
+
+# --- check_xls: an .xls's bound, held to the Python reading it ports ---
+
+
+def _biff(kind: int, data: bytes) -> bytes:
+    return struct.pack("<HH", kind, len(data)) + data
+
+
+#: A row or a column near the others, mostly, and anywhere, sometimes.
+_PLACES = st.one_of(*[st.integers(0, 6)] * 4, st.integers(0, 65_535))
+_CELLS = st.one_of(
+    st.builds(lambda row, at: _biff(0x0203, struct.pack("<HHHd", row, at, 0, 1.0)), _PLACES, _PLACES),
+    st.builds(lambda row, at: _biff(0x00FD, struct.pack("<HHHI", row, at, 0, 0)), _PLACES, _PLACES),
+    st.builds(lambda row, at: _biff(0x0006, struct.pack("<HHH", row, at, 0) + bytes(16)), _PLACES, _PLACES),
+    st.just(_biff(0x0207, struct.pack("<HB", 1, 0) + b"x")),
+    st.builds(  # a MULRK of a run its last column states, or wraps to, or does not
+        lambda row, first, stated, count: _biff(
+            0x00BD, struct.pack("<HH", row, first) + bytes(6 * count) + struct.pack("<H", stated)
+        ),
+        _PLACES,
+        _PLACES,
+        _PLACES,
+        st.integers(0, 8),
+    ),
+    st.builds(  # a DIMENSIONS of BIFF8's, BIFF5's, or of no size calamine reads
+        lambda wide, first, last, low, high: _biff(
+            0x0200, struct.pack("<IIHHH" if wide else "<HHHHH", first, last, low, high, 0)
+        ),
+        st.booleans(),
+        st.integers(0, 40),
+        st.integers(0, 40),
+        st.integers(0, 300),
+        st.integers(0, 300),
+    ),
+    st.builds(lambda size: _biff(0x0200, bytes(size)), st.integers(0, 16)),
+    st.builds(
+        lambda kind, size: _biff(kind, bytes(size)),
+        st.sampled_from([0x0203, 0x00BD, 0x0006, 0x0001]),
+        st.integers(0, 5),
+    ),
+    st.just(_biff(0x0809, bytes(16))),  # a substream nested in the sheet opens, an embedded chart's
+    st.just(_biff(0x000A, b"")),  # and closes, or the sheet ends
+)
+#: Words a tampered document holds: a sector near the first, each of the ids that end or mark a chain, and past them.
+_WORDS = st.one_of(st.integers(0, 12), st.sampled_from([0xFFFF_FFFE, 0xFFFF_FFFF, 0xFFFF_FFFD, 0xFFFF_FFFC, 129 << 16]))
+
+
+@st.composite
+def _xls_bodies(draw: st.DrawFn) -> bytes:
+    """Return a compound document of a generated BIFF8 workbook stream, as the builder lays it out, perhaps tampered."""
+    sheets = draw(st.lists(st.lists(_CELLS, max_size=8), max_size=4))
+    ends = [draw(st.integers(0, 4)) > 0 for _ in sheets]  # most sheets end with their EOF
+    parts = [
+        _biff(0x0809, bytes(16)) + b"".join(cells) + _biff(0x000A, b"") * end
+        for cells, end in zip(sheets, ends, strict=True)
+    ]
+    head = 24 + 13 * len(parts)  # a BOF, a BOUNDSHEET for each sheet, an EOF
+    places, at = [], head
+    for part in parts:  # mostly where the sheet is; in the globals, inside the sheet before, past the stream, else
+        places.append(draw(st.sampled_from([at] * 8 + [0, head - 1, max(head, at - 3), 1 << 31])))
+        at += len(part)
+    bounds = b"".join(_biff(0x0085, struct.pack("<IBBBB", place, 0, 0, 1, 0) + b"S") for place in places)
+    stream = _biff(0x0809, bytes(16)) + bounds + _biff(0x000A, b"") * (draw(st.integers(0, 4)) > 0) + b"".join(parts)
+    if draw(st.integers(0, 4)) == 0:  # cut short
+        stream = stream[: draw(st.integers(0, len(stream)))]
+    shift, name = draw(st.sampled_from([9, 9, 12])), draw(st.sampled_from(["Workbook", "wOrKbOoK", "BOOK", "Bookx"]))
+    streams = {name: stream} if shift == 9 else {name: stream, "x": b"tiny"}
+    body = compound(streams, shift=shift, difat=draw(st.booleans()) and shift == 9)
+    size, fats = 1 << shift, struct.unpack_from("<I", body, 44)[0]
+    directory = size + size * fats  # where the builder writes the directory, past the FAT's sectors
+    offsets = [26, 44, 48, 60, 62, 64, 68, 76, 80, *range(size, size + 32, 4), directory + 116, directory + 120]
+    offsets += [directory + 128 + 116, directory + 128 + 120]
+    for _ in range(draw(st.integers(0, 2))):  # a word of the header, the FAT or the directory tampered with
+        body = with_word(body, draw(st.sampled_from(offsets)), draw(_WORDS))
+    if struct.unpack_from("<I", body, 68)[0] < 0xFFFF_FFFA and draw(
+        st.booleans()
+    ):  # a DIFAT sector, naming itself next
+        last = struct.unpack_from("<I", body, 68)[0]
+        body = with_word(body, min(size + size * last + size - 4, len(body) - 4), last)
+    if draw(st.integers(0, 9)) == 0:  # the document cut short
+        body = body[: draw(st.integers(0, len(body)))]
+    return body
+
+
+def _two_squares() -> bytes:
+    """Return a compound document of a workbook of two sheets, each of 2 rows by 2 columns: 8 cells in all."""
+    square = _biff(0x0809, bytes(16)) + _biff(0x0203, bytes(14)) + _biff(0x0203, struct.pack("<HHHd", 1, 1, 0, 1.0))
+    square += _biff(0x000A, b"")
+    places = [50, 50 + len(square)]
+    bounds = b"".join(_biff(0x0085, struct.pack("<IBBBB", place, 0, 0, 1, 0) + b"S") for place in places)
+    return compound({"Workbook": _biff(0x0809, bytes(16)) + bounds + _biff(0x000A, b"") + square * 2})
+
+
+@settings(max_examples=2000, derandomize=True, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@example(_two_squares(), 7, 2)  # the sheets past the cells in all
+@example(_two_squares(), 8, 2)  # at them
+@example(compound({"Workbook": bytes(5_000)}, shift=12), 8, 2)  # a version 4 document of no mini stream
+@given(_xls_bodies(), st.one_of(st.integers(1, 60), st.integers(60, 200)), st.integers(1, 32))
+def test_check_xls_refuses_as_the_python_reading_it_ports_does(body: bytes, cells: int, columns: int) -> None:
+    """The same words for each body refused, under these caps; each body passed passed alike."""
+    with mock.patch.object(_excel, "_SPAN_MAX", cells), mock.patch.object(_excel, "_COLUMNS_MAX", columns):
+        try:
+            xls_bound.check(body)
+        except ReadError as e:
+            expected = e.args[0]
+        else:
+            expected = None
+    assert _native.check_xls(body, cells, columns) == expected

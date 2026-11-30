@@ -17,16 +17,21 @@ crate-type = ["cdylib"]
 arrow-array = { version = "60.2", features = ["ffi"] }
 arrow-buffer = "60.2"
 arrow-schema = "60.2"
-# A workbook's sheets, each read in one parse (rust/sheet.rs): 0.36.1 is fastexcel 0.21's own, and parses a sheet
-# some 15% faster than 0.38.
-calamine = ">=0.36.1"
+# A workbook's sheets, each read in one parse (rust/sheet.rs). Held exactly: rust/xls.rs and rust/xlsx.rs bound what it
+# reads by reading it as it does, so a release is timed and its reading audited before it lands, as 0.38.0's was
+# (docs/design/native-core-and-1.0-api.md, "calamine's pin").
+calamine = "=0.38.0"
 memchr = "2"
 pyo3 = { version = "0.30.1", features = ["extension-module"] }
-# An SDMX message's markup, split as it streams (rust/xml.rs): 0.42 reads UTF-8 as str, apart from calamine's 0.41
-# and its encoding feature.
+# An SDMX message's markup, split as it streams (rust/xml.rs), and an .xlsx's parts read as calamine reads them
+# (rust/xlsx.rs): calamine's own release, its encoding feature calamine's.
 quick-xml = "0.42"
 # A number cell's shortest round-trip digits (rust/sheet.rs).
 ryu = "1"
+# An .xlsx's parts found as calamine finds them, by its own zip reader and number parser (rust/xlsx.rs): zip 9.0.5 and
+# later, past the advisories on 8.x (GHSA-m665-v7pm-7grj and four more).
+atoi_simd = "0.18"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [lints.rust]
 # Three unsafe calls, each allowed where it stands with its proof: `StringViewArray::new_unchecked` in rust/csv.rs and

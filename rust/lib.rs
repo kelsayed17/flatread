@@ -9,6 +9,8 @@ mod sdmx;
 mod sheet;
 mod stream;
 mod typing;
+mod xls;
+mod xlsx;
 mod xml;
 
 use pyo3::create_exception;
@@ -49,11 +51,12 @@ struct Workbook(std::sync::Mutex<sheet::Book>);
 #[pymethods]
 impl Workbook {
     /// Open *body*, an `.xlsx` (a zip, by its first bytes) or an `.xls`; raise `ValueError`, calamine's message, for
-    /// a body that is neither.
+    /// a body that is neither. Each part calamine reads of an `.xlsx` inflates to at most *inflated* bytes, and its
+    /// shared strings number at most *strings*, or it raises `SheetError` (`rust/xlsx.rs`).
     #[new]
-    fn new(py: Python<'_>, body: &Bound<'_, PyBytes>) -> PyResult<Self> {
+    fn new(py: Python<'_>, body: &Bound<'_, PyBytes>, strings: usize, inflated: u64) -> PyResult<Self> {
         let body = body.as_bytes().to_vec();
-        let book = py.detach(|| sheet::open(body)).map_err(PyValueError::new_err)?;
+        let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
         Ok(Self(std::sync::Mutex::new(book)))
     }
 
@@ -78,16 +81,28 @@ impl Workbook {
         columns: usize,
     ) -> PyResult<(Stream, Stream, Stream, Stream, u32)> {
         let bounds = sheet::Bounds { cells, columns };
-        let read =
-            py.detach(|| sheet::read(&mut *self.0.lock()?, name, &nulls, bounds)).map_err(|failure| match failure {
-                Failure::Refused(message, row) => SheetError::new_err((message, row)),
-                Failure::Calamine(message) => PyValueError::new_err(message),
-            })?;
+        let read = py.detach(|| sheet::read(&mut *self.0.lock()?, name, &nulls, bounds)).map_err(raised)?;
         let [text, kinds, floats, moments] = read.frames.map(|batch| {
             let schema = batch.schema();
             Stream::new(vec![batch], schema)
         });
         Ok((text, kinds, floats, moments, read.first))
+    }
+}
+
+/// Why the `.xls` *body* is refused before calamine opens it, or `None` to open it (`rust/xls.rs`): calamine builds every
+/// sheet as it opens the workbook, so each sheet's span, and each DIMENSIONS record, is held to *cells* cells and
+/// *columns* columns, and the sheets to *cells* cells in all.
+#[pyfunction]
+fn check_xls(py: Python<'_>, body: &[u8], cells: usize, columns: usize) -> Option<String> {
+    py.detach(|| xls::check(body, sheet::Bounds { cells, columns }).err())
+}
+
+/// A sheet's or a workbook's refusal as `SheetError`, its message and its row; calamine's own error as `ValueError`.
+fn raised(failure: Failure) -> PyErr {
+    match failure {
+        Failure::Refused(message, row) => SheetError::new_err((message, row)),
+        Failure::Calamine(message) => PyValueError::new_err(message),
     }
 }
 
@@ -403,6 +418,7 @@ fn read_moments(
 fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(split_csv, m)?)?;
     m.add_function(wrap_pyfunction!(read_moments, m)?)?;
+    m.add_function(wrap_pyfunction!(check_xls, m)?)?;
     m.add_function(wrap_pyfunction!(reads_moments, m)?)?;
     m.add_function(wrap_pyfunction!(split_fixed, m)?)?;
     m.add_function(wrap_pyfunction!(type_plain, m)?)?;

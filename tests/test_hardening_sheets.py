@@ -25,6 +25,7 @@ import flatread as fr
 from flatread import _excel
 from flatread import extend as fx
 from flatread.errors import ReadError, UnknownLayoutError
+from tests.support import xls_bound
 from tests.support.compound import FREE, compound, with_word
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import Cell, workbook
@@ -606,7 +607,7 @@ def test_a_moment_cell_no_one_moment_in_its_fields_zone_is_refused() -> None:
 #:     book.save("booleans_and_errors.xls")
 _XLWT = (Path(__file__).parent / "support" / "booleans_and_errors.xls").read_bytes()
 #: Its workbook stream, 4,096 bytes of BIFF8 records and padding; and the records alone, under the mini cutoff.
-_STREAM = _excel._Compound(_XLWT).workbook() or b""
+_STREAM = xls_bound._Compound(_XLWT).workbook() or b""
 _RECORDS = _STREAM[: _STREAM.rfind(b"\x0a\x00\x00\x00") + 4]
 #: Documents of it laid out as :func:`tests.support.compound.compound` lays them out: the FAT sector 0, the directory
 #: sector 1 (at offset 1,024, each entry 128 bytes); with a stream ``x`` of 4 bytes, the mini FAT sector 2.
@@ -645,7 +646,7 @@ def test_an_xls_workbooks_boolean_cells_read_and_its_error_cells_are_refused() -
 )
 def test_an_xls_workbook_stream_bounded_is_the_one_calamine_reads(body: bytes) -> None:
     """Found as calamine finds it, the first of Workbook, Book, WORKBOOK and BOOK held: the stream bounded is read."""
-    assert _excel._Compound(body).workbook() in {_STREAM, _RECORDS}
+    assert xls_bound._Compound(body).workbook() in {_STREAM, _RECORDS}
     assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).rows() == [
         ("Name", "Held", "Share"),
         ("a", "true", "1.5"),
@@ -692,15 +693,19 @@ def test_a_compound_document_calamine_cannot_read_or_would_loop_in_is_refused(bo
         _grid(body)
 
 
-def test_a_compound_documents_looping_difat_or_cut_directory_is_refused() -> None:
-    """A DIFAT sector naming itself the next, and a directory chained to a last sector cut short of its 512 bytes."""
+def test_a_compound_documents_looping_difat_or_cut_directory_is_read_as_calamine_reads_it() -> None:
+    """A DIFAT sector naming itself the next, refused; a directory's last entry cut short, which calamine drops, read.
+
+    A directory of no whole entry is refused, as calamine finds no root in it.
+    """
     difat = compound({"Workbook": _STREAM}, difat=True)
     last = len(difat) // 512 - 2  # the DIFAT sector, the last; its last word names the next
     with pytest.raises(ReadError, match=rf"its DIFAT loops at sector {last}$"):
         _grid(with_word(difat, 512 + 512 * last + 508, last))
     final = len(_OWN) // 512 - 2  # the last sector, the workbook stream's
-    with pytest.raises(ReadError, match=r"its directory is no whole entries$"):
-        _grid(with_word(_OWN, 512 + 4 * 1, final)[:-10])
+    assert _grid(with_word(_OWN, 512 + 4 * 1, final)[:-10], "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
+    with pytest.raises(ReadError, match=r"its root directory is empty$"):
+        _grid(with_word(_OWN, 48, final)[: -(512 - 100)])
 
 
 # --- A BIFF3 or BIFF4 error cell, refused as an .xlsx one is ---
@@ -952,30 +957,48 @@ def test_a_mulrk_run_is_read_as_calamine_reads_it_and_one_it_refuses_places_no_m
 
 
 @pytest.mark.parametrize(
-    ("body", "why"),
+    "body",
     [
-        pytest.param(with_word(_OWN, 44, 11), None, id="as many FAT sectors as sectors"),
-        pytest.param(
-            with_word(_OWN, 44, 12),
-            "its header counts 12 FAT sectors, more than the 11 sectors it holds",
-            id="one more",
-        ),
-        pytest.param(with_word(_TINY, 64, 128), None, id="2^23 DIFAT ids"),
-        pytest.param(
-            with_word(_TINY, 64, 129), "its header has calamine reserve 8454144 DIFAT ids, past 8388608", id="past them"
-        ),
+        pytest.param(with_word(_OWN, 44, 12), id="more FAT sectors than it holds"),
+        pytest.param(with_word(_TINY, 64, 129), id="a mini FAT the DIFAT's count was misread by"),
     ],
 )
-def test_a_compound_documents_header_is_held_to_what_calamine_reserves_room_for(body: bytes, why: str | None) -> None:
-    """Room calamine reserves for FAT ids, by its count of FAT sectors, and for DIFAT ids, by offset 62's 32 bits.
+def test_a_compound_documents_header_counts_calamine_reserves_no_room_by_read(body: bytes) -> None:
+    """Room calamine 0.36.1 reserved by its count of FAT sectors and by offset 62's 32 bits, which 0.38 does not."""
+    assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
 
-    The 32 bits are half the mini FAT's first sector and half its count, which calamine reads as the DIFAT's count.
-    """
-    if why is None:
-        assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
-        return
-    with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}$"):
-        _grid(body, "S")
+
+def _bound(body: bytes) -> str | None:
+    """Return why the .xls *body* is refused before calamine opens it, or ``None``: the bound's own refusal alone."""
+    return _excel._native.check_xls(body, _excel._SPAN_MAX, _excel._COLUMNS_MAX)
+
+
+def _named(name: str) -> bytes:
+    """Return a compound document of a workbook stream named *name*: a sheet of a cell at A1, another far from it."""
+    sheet = _bof(0x0010) + _number(0, 0) + _number(65_535, 255) + _END
+    return compound({name: _globals(len(_globals(0))) + sheet})
+
+
+@pytest.mark.parametrize("name", ["Workbook", "WORKBOOK", "wOrKbOoK", "book", "BOOK"])
+def test_an_xls_workbook_stream_is_found_in_any_case_and_bounded(name: str) -> None:
+    """The Workbook stream, else the Book stream, which calamine 0.38 finds in any case: each bounded as it is read."""
+    assert (_bound(_named(name)) or "").startswith("a sheet of the workbook spans 65536 rows by 256 columns")
+
+
+def test_a_sheets_nested_substream_is_none_of_its_cells_and_its_cells_past_it_are() -> None:
+    """An embedded chart's records, between a BOF and its EOF in the sheet, which calamine 0.38 skips, reading on."""
+    far, near = _bof(0x0020) + _number(65_535, 255) + _END, _bof(0x0020) + _number(1, 1) + _END
+    inside = _book(_number(0, 0) + far + _number(3, 3))  # 0.36.1 read the chart's cell far from them, and its EOF last
+    assert _grid(inside, "S").shape == (4, 4)
+    past = _book(_number(0, 0) + near + _number(65_535, 255))  # 0.36.1 read none past the chart's EOF
+    assert (_bound(past) or "").startswith("a sheet of the workbook spans 65536 rows by 256 columns")
+
+
+def test_a_dimensions_record_of_16_bytes_is_read_as_biff8s() -> None:
+    """Read as BIFF8's 14 bytes, its last two ignored, as calamine 0.38 reads it, where 0.36.1 refused it."""
+    sixteen = _record(0x0200, struct.pack("<IIHHHH", 0, 2**23 + 1, 0, 1, 0, 0))
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 8388609 rows"):
+        _grid(_book(sixteen + _number(0, 0)), "S")
 
 
 # --- A text cell written as a number, and a word for none the strict load reads as none ---
@@ -1039,6 +1062,197 @@ def test_a_word_for_none_the_strict_load_reads_as_none_is_a_text_cell(
 def test_a_text_fields_word_for_none_and_an_empty_cell_read_as_written() -> None:
     body = workbook({"S": [["Name", "Share", "Held", "Day"], _KIND_ROW, ["NA", None, None, None]]})
     assert fr.Reader(_Kinds, fr.Sheet(sheet="S")).rows(body)[1] == _Kinds("NA", None, None, None)
+
+
+# --- An .xlsx's shared strings count, held to the cap before calamine reserves room for them ---
+
+_MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+
+
+def _strings(count: str, *, prefix: str = "", before: str = "") -> str:
+    """Return a shared strings part of no string counting *count* unique ones, its element prefixed, after *before*."""
+    return f'<?xml version="1.0"?>{before}<{prefix}sst {_MAIN} uniqueCount="{count}"></{prefix}sst>'
+
+
+def _added(parts: dict[str, str], *, folder: str | None = None) -> bytes:
+    """Return the one-cell workbook ``x`` with *parts* added, in order; with *folder*, its package's workbook there.
+
+    Under *folder*, the workbook's own parts are written there too, beside ``xl/``'s, and ``_rels/.rels`` names the
+    workbook there.
+    """
+    book, out = workbook({"S": [["x"]]}), io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(book)) as archive, zipfile.ZipFile(out, "w") as patched:
+        for name in archive.namelist():
+            part = archive.read(name)
+            if name == "_rels/.rels" and folder is not None:
+                part = part.replace(b'Target="xl/workbook.xml"', f'Target="/{folder}workbook.xml"'.encode())
+            patched.writestr(name, part)
+            if folder is not None and name.startswith("xl/"):
+                patched.writestr(folder + name.removeprefix("xl/"), part)
+        for name, part in parts.items():
+            patched.writestr(name, part)
+    return out.getvalue()
+
+
+_PAST = r"^the workbook's shared strings part counts 7 strings, past the 6 a workbook is read to$"
+
+
+@pytest.mark.parametrize(
+    ("parts", "refused"),
+    [
+        pytest.param({"xl/sharedStrings.xml": _strings("6")}, None, id="at the cap"),
+        pytest.param({"xl/sharedStrings.xml": _strings("7")}, _PAST, id="one past"),
+        pytest.param({"XL\\SHAREDSTRINGS.XML": _strings("7")}, _PAST, id="named in any case, its / a \\"),
+        pytest.param(
+            {"xl/sharedStrings.xml": _strings("1"), "XL/sharedstrings.xml": _strings("7")},
+            _PAST,
+            id="the last so named",
+        ),
+        pytest.param(
+            {"XL/sharedstrings.xml": _strings("7"), "xl/sharedStrings.xml": _strings("1")}, None, id="not the first"
+        ),
+        pytest.param({"xl/sharedStrings.xml": _strings("7", prefix="x:")}, _PAST, id="its local name"),
+        pytest.param({"xl/sharedStrings.xml": _strings("0007")}, _PAST, id="its count's leading zeros"),
+        pytest.param(
+            {"xl/sharedStrings.xml": _strings("1", before='<!-- <sst uniqueCount="7"> -->')}, None, id="a comment"
+        ),
+        pytest.param({"xl/sharedStrings.xml": _strings("+7")}, None, id="a count calamine does not read"),
+        pytest.param({"xl/sharedStrings.xml": f"<sst {_MAIN}></sst>"}, None, id="no count"),
+    ],
+)
+def test_an_xlsx_s_shared_strings_count_is_held_to_the_cap_as_calamine_finds_it(
+    parts: dict[str, str], refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Room calamine reserves for the strings the part counts, as it opens the workbook: here held to a cap of 6."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    body = _added(parts)
+    if refused is None:
+        assert _grid(body).rows() == [("x",)]
+        return
+    with pytest.raises(ReadError, match=refused):
+        _grid(body)
+
+
+def test_an_xlsx_s_shared_strings_are_those_of_the_folder_its_package_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The part calamine reads is ``{folder}sharedStrings.xml``: the folder of ``_rels/.rels``' officeDocument."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    named = {"xl/sharedStrings.xml": _strings("7"), "book/sharedStrings.xml": _strings("1")}
+    assert _grid(_added(named, folder="book/")).rows() == [("x",)]
+    named = {"xl/sharedStrings.xml": _strings("1"), "book/sharedStrings.xml": _strings("7")}
+    with pytest.raises(ReadError, match=r"^the workbook's shared strings part counts 7 strings"):
+        _grid(_added(named, folder="book/"))
+
+
+def test_an_xlsx_counting_past_the_cap_is_refused_and_a_count_calamine_fails_on_is_its_to_refuse() -> None:
+    """A count a string past 2^23 is refused before calamine reserves room for them; one unquoted calamine refuses."""
+    with pytest.raises(
+        ReadError, match=r"^the workbook's shared strings part counts 8388609 strings, past the 8388608"
+    ):
+        _grid(_added({"xl/sharedStrings.xml": _strings(str(2**23 + 1))}))
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+        _grid(_added({"xl/sharedStrings.xml": f"<sst {_MAIN} uniqueCount=7></sst>"}))
+
+
+# --- An .xlsx's parts held to the bytes they inflate to, and its shared strings to the strings they hold ---
+
+#: The parts calamine reads of the one-cell workbook as it opens it and reads its sheet, in turn: its theme, whose
+#: colors its styles read, among them.
+_READ_PARTS = [
+    "_rels/.rels",
+    "xl/sharedStrings.xml",
+    "xl/theme/theme1.xml",
+    "xl/styles.xml",
+    "xl/_rels/workbook.xml.rels",
+    "xl/workbook.xml",
+    "xl/worksheets/sheet1.xml",
+]
+_NO_STRINGS = f"<sst {_MAIN}></sst>"
+_THEME = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements/></a:theme>'
+
+
+def _rebuilt(parts: dict[str, str | bytes]) -> bytes:
+    """Return the one-cell workbook ``x`` with *parts* in place of its own, or past them, deflated as its own are."""
+    book, out = workbook({"S": [["x"]]}), io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(book)) as archive, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as patched:
+        names = archive.namelist()
+        for name in names:
+            patched.writestr(name, parts.get(name, archive.read(name)))
+        for name, part in parts.items():
+            if name not in names:
+                patched.writestr(name, part)
+    return out.getvalue()
+
+
+def _declared(body: bytes, name: str, size: int) -> bytes:
+    """Return the zip *body* declaring its member *name* *size* bytes inflated, in its local and central headers."""
+    patched = bytearray(body)
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        struct.pack_into("<I", patched, archive.getinfo(name).header_offset + 22, size)
+    at = 0
+    while (at := body.find(b"PK\x01\x02", at)) >= 0:
+        length = struct.unpack_from("<H", body, at + 28)[0]
+        if body[at + 46 : at + 46 + length] == name.encode():
+            struct.pack_into("<I", patched, at + 24, size)
+        at += 4
+    return bytes(patched)
+
+
+@pytest.mark.parametrize("name", _READ_PARTS)
+def test_each_part_calamine_reads_of_an_xlsx_is_held_to_the_bytes_it_inflates_to(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Here 10,000 bytes, as its zip declares them: a part inflating to them reads, one a byte past is refused."""
+    monkeypatch.setattr(_excel, "_INFLATED_MAX", 10_000)
+    parts: dict[str, str | bytes] = {"xl/sharedStrings.xml": _NO_STRINGS, "xl/theme/theme1.xml": _THEME}
+    with zipfile.ZipFile(io.BytesIO(_rebuilt(parts))) as archive:
+        own = archive.read(name)
+    assert _grid(_rebuilt({**parts, name: own.ljust(10_000)})).rows() == [("x",)]
+    refused = f"^the workbook's part '{name}' inflates to 10001 bytes, past the 10000 a part is read to$"
+    with pytest.raises(ReadError, match=refused):
+        _grid(_rebuilt({**parts, name: own.ljust(10_001)}))
+
+
+def test_a_part_inflating_past_the_size_its_zip_declares_is_refused_by_calamines_zip_reader() -> None:
+    """Zip 9 holds a part to the size its zip declares, failing a read past it: 100 bytes declared here, of 200,000."""
+    sheet = "xl/worksheets/sheet1.xml"
+    with zipfile.ZipFile(io.BytesIO(_rebuilt({}))) as archive:
+        own = archive.read(sheet)
+    body = _declared(_rebuilt({sheet: own.ljust(200_000)}), sheet, 100)
+    with pytest.raises(ReadError, match=r"sheet will not load: .*File is larger than its declared uncompressed size$"):
+        _grid(body)
+
+
+_HELD = r"^the workbook's shared strings part holds more than the 6 strings a workbook is read to$"
+
+
+@pytest.mark.parametrize(
+    ("strings", "refused"),
+    [
+        pytest.param(f"<sst {_MAIN}>{'<si/>' * 6}</sst>", None, id="at the cap"),
+        pytest.param(f"<sst {_MAIN}>{'<si/>' * 7}</sst>", _HELD, id="one past"),
+        pytest.param(f"<sst {_MAIN}>{'<si><t>a</t></si>' * 7}</sst>", _HELD, id="of text"),
+        pytest.param(f'<x:sst xmlns:x="{_MAIN[7:-1]}">{"<x:si/>" * 7}</x:sst>', _HELD, id="prefixed"),
+        pytest.param(f"<sst {_MAIN}>{'<si/>' * 6}<!-- <si/> --></sst>", _HELD, id="a comment's, counted too"),
+    ],
+)
+def test_the_shared_strings_an_xlsx_holds_are_held_to_the_cap_whatever_it_counts(
+    strings: str, refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each a string calamine builds as it opens the workbook, counted as its part inflates: here held to 6."""
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    body = _rebuilt({"xl/sharedStrings.xml": strings})
+    if refused is None:
+        assert _grid(body).rows() == [("x",)]
+        return
+    with pytest.raises(ReadError, match=refused):
+        _grid(body)
+
+
+def test_a_bomb_of_empty_shared_strings_is_refused_before_calamine_builds_them() -> None:
+    """2^23 and one empty strings, 42 MB inflated from some 40 KB, their part counting none of them."""
+    body = _rebuilt({"xl/sharedStrings.xml": f"<sst {_MAIN}>{'<si/>' * (2**23 + 1)}</sst>"})
+    with pytest.raises(ReadError, match=r"^the workbook's shared strings part holds more than the 8388608 strings"):
+        _grid(body)
 
 
 # --- A sparse .xlsx refused before calamine builds its grid ---
@@ -1578,7 +1792,7 @@ def test_how_often_a_read_opens_the_workbook_and_reads_a_sheet(
     """
     calls: list[str] = []
     opened = _excel._native.Workbook
-    monkeypatch.setattr(_excel._native, "Workbook", lambda body: _Counted(calls, opened(body)))
+    monkeypatch.setattr(_excel._native, "Workbook", lambda *opening: _Counted(calls, opened(*opening)))
     assert reader.rows(body)
     assert collections.Counter(calls) == {"open": opens, "read": reads}
 
