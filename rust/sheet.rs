@@ -33,7 +33,8 @@ pub struct Bounds {
     pub cells: usize,
     pub columns: usize,
     /// The workbook's bytes: a grid's rows, each of its columns counted as what a read spends on it beside its cells
-    /// ([`crate::csv::COLUMN`]), are held to the cells a CSV body of as many bytes is split into ([`crate::csv::bound`]).
+    /// ([`crate::csv::SHEET_COLUMN`]), are held to the cells a CSV body of as many bytes is split into
+    /// ([`crate::csv::bound`]).
     pub bytes: usize,
 }
 
@@ -188,11 +189,11 @@ impl<'a> Cells<'a> {
             );
             return Err(Failure::Refused(message, Some(row + 1)));
         }
-        // A few cells far apart span a grid a read spends some 13 KB a column on, and a row 70 bytes a column: 400
+        // A few cells far apart span a grid a read spends up to 35 KB a column on, and 70 bytes a row of a column: 400
         // MiB for a workbook of 2 KB. A cell past Excel's sheet is refused first, as no workbook's.
         let wide = crate::csv::bound(bytes);
-        if (rows + crate::csv::COLUMN).saturating_mul(columns) > wide {
-            let column = crate::csv::COLUMN;
+        if (rows + crate::csv::SHEET_COLUMN).saturating_mul(columns) > wide {
+            let column = crate::csv::SHEET_COLUMN;
             let message = format!(
                 "a sheet of the workbook spans {rows} rows by {columns} columns, past the {wide} cells a workbook of \
                  {bytes} bytes is read to, each column counted as {column} more"

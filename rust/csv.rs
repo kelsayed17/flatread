@@ -72,6 +72,11 @@ pub const CUT_COLUMN: usize = 1408;
 /// every column for the table's end and its notes on top of a header's read. `Noted` holds its grid as `Cut` does.
 pub const NOTED_COLUMN: usize = 1280;
 
+/// What a read spends on a sheet's filled column beside its cells, in the same cells: some 35 KB, the native reader's
+/// per-column builders some 18 of them, its four frames 3.5 and the rows' text 7 to 12, the header's finding the rest.
+/// The sheet reader holds a sheet's span to [`bound`] of the workbook's bytes with each column counted so.
+pub const SHEET_COLUMN: usize = 2176;
+
 /// A separator closing a file's lines, past their last cell.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Closing {

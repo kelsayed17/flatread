@@ -163,9 +163,9 @@ parser's own error, or its panic (polars' and calamine's are `BaseException`s), 
 decode to at most 128 MiB and its forms nest 16 deep, an SDMX message holds at most 1 MiB outside its series, an
 `.xlsx` or `.xls` sheet spans at most 2^23 cells and 16,384 columns, none past Excel's last cell, `XFD1048576`, a
 workbook's sheets 2^23 cells in all, and a CSV is at most 4 GiB. A CSV's grid, its rows padded to the widest, and a
-sheet's span each hold at most 4 cells a byte of the body (2^20 under 256 KiB), each column counted as the 512 cells (8
-KiB) a read spends on it, 1,408 under `Cut` and 1,280 under `Noted`. Past a bound the read raises `ReadError`, before
-it holds the rest. A sheet's grid holds some 70 bytes a cell as it is read (each cell's text, kind, number and moment,
+sheet's span each hold at most 4 cells a byte of the body (2^20 under 256 KiB), each column counted as what a read
+spends on it: 512 cells (8 KiB) a CSV's, 1,408 under `Cut` and 1,280 under `Noted`, and 2,176 a sheet's. Past a bound
+the read raises `ReadError`, before it holds the rest. A sheet's grid holds some 70 bytes a cell as it is read (each cell's text, kind, number and moment,
 and each row's text and number): one at the 2^23-cell bound some 550 MiB.
 
 **Exact cells.** flatread's native core, in Rust, splits a CSV as Python's `csv` module reads its lines and types its

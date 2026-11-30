@@ -24,12 +24,14 @@ class Workbook:
 
 # The bound a CSV body is split to (rust/csv.rs's bound): its rows padded to the widest and each column counted as
 # COLUMN_CELLS more, at most CELLS_A_BYTE cells a byte of the body, or FEWEST_CELLS. Cut and Noted, which spend
-# CUT_COLUMN_CELLS and NOTED_COLUMN_CELLS on a column, hold their grids to it too.
+# CUT_COLUMN_CELLS and NOTED_COLUMN_CELLS on a column, hold their grids to it too, and a sheet's span is held to it of
+# its workbook's bytes, a filled column costing SHEET_COLUMN_CELLS.
 CELLS_A_BYTE: int
 FEWEST_CELLS: int
 COLUMN_CELLS: int
 CUT_COLUMN_CELLS: int
 NOTED_COLUMN_CELLS: int
+SHEET_COLUMN_CELLS: int
 
 # Arrow record batches of one schema, read once through the PyCapsule interface (pl.DataFrame(stream)).
 class Stream:

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import msgspec
+import polars as pl
 import pytest
 from xlrd import compdoc
 
@@ -33,8 +34,6 @@ from tests.support.xlsx import Cell, workbook
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    import polars as pl
 
 
 def _raw(*rows: str) -> bytes:
@@ -797,34 +796,42 @@ def _wide(width: int) -> bytes:
 
 
 def test_a_sheet_is_held_to_what_a_read_spends_on_a_column() -> None:
-    """A few cells far apart span a grid a read spends some 13 KB a column on, before any finder reads it.
+    """A few cells far apart span a grid a read spends up to 35 KB a filled column on, before any finder reads it.
 
-    A 2 KB workbook spanning 16,384 columns over 2 rows took 208 MiB under ``Header``, 421 MiB under ``Cut``. Its rows,
-    each column counted as 512 cells more, are held to 4 cells a byte of the workbook (2^20 for less), as a CSV's are,
-    as its cells are read: 2,040 columns over 2 rows read, 2,041 do not, no grid of them built.
+    A 2 KB workbook spanning 16,384 columns over 2 rows took 212 MiB under ``Header``, 426 MiB under ``Cut``. Its rows,
+    each column counted as 2,176 cells more, are held to 4 cells a byte of the workbook (2^20 for less), as a CSV's
+    are, as its cells are read: 481 columns over 2 rows read, 482 do not, no grid of them built.
     """
     with pytest.raises(RaggedRowError, match=r"^row 2 holds a cell right of the header's last"):
-        fr.Reader(_Note, fr.Sheet()).rows(_wide(2040))
-    body = _wide(2041)
+        fr.Reader(_Note, fr.Sheet()).rows(_wide(481))
+    body = _wide(482)
     message = (
-        rf"^a sheet of the workbook spans 2 rows by 2041 columns, past the 1048576 cells a workbook of {len(body)}"
-        r" bytes is read to, each column counted as 512 more$"
+        rf"^a sheet of the workbook spans 2 rows by 482 columns, past the 1048576 cells a workbook of {len(body)}"
+        r" bytes is read to, each column counted as 2176 more$"
     )
     for table in (fr.Header(), fr.Cut()):
         with pytest.raises(ReadError, match=message):
             fr.Reader(_Note, fr.Sheet(), table=table).rows(body)
 
 
-def test_a_sheet_s_grid_is_held_to_what_a_cut_spends_on_a_column() -> None:
-    """A cut spends some 22 KB a column on a sheet's grid, as on a CSV's: 743 columns over 2 rows it cuts, 744 it does
-    not, naming the row that holds the grid's last column.
+def test_a_document_s_grid_is_held_to_what_a_cut_spends_on_a_column() -> None:
+    """A cut spends some 24 KB a column, which it holds a grid of cells to as it holds a text grid: a document's (a
+    sheet's span is held to more as it is read). 743 columns over 2 rows it cuts, 744 it does not, naming the row
+    holding the grid's last column.
     """
+
+    def grid(width: int) -> fx.Cells:
+        cells = {str(at): ["Note" if at == 0 else None, "x" if at in {0, width - 1} else None] for at in range(width)}
+        text = pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String))
+        return fx.Cells(text=text, raw=pl.Series("raw", ["Note", "x"]), numbers=pl.Series("number", [1, 2]))
+
+    read = fx.ReadContext(body=b"", columns={})
     with pytest.raises(ReadError, match=r"^row 2 holds a cell past the header \['Note'\]"):
-        fr.Reader(_Note, fr.Sheet(), table=fr.Cut()).rows(_wide(743))
-    body = _wide(744)
-    message = rf"^row 2 widens the grid past the 1048576 cells a cut reads of a body of {len(body)} bytes$"
-    with pytest.raises(ReadError, match=message) as raised:
-        fr.Reader(_Note, fr.Sheet(), table=fr.Cut()).rows(body)
+        fr.Cut().find(grid(743), read)
+    with pytest.raises(
+        ReadError, match=r"^row 2 widens the grid past the 1048576 cells a cut reads of a body of 0 bytes$"
+    ) as raised:
+        fr.Cut().find(grid(744), read)
     assert raised.value.row == 2
 
 
@@ -1403,7 +1410,7 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
         ),
         pytest.param(
             _data(f"<row>{'<c><v>1</v></c>' * 16_385}</row>"),
-            "1 rows by 2045 columns, past the 1048576 cells a workbook",
+            "1 rows by 482 columns, past the 1048576 cells a workbook",
             id="a long row",
         ),
         pytest.param(

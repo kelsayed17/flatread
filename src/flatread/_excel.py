@@ -136,8 +136,8 @@ def _sheet(
     native core writes as each kind's place among them. An error cell a word of *null_values* names
     holds nothing; any other, a date cell on Excel's day 60 or of no date, a span past :data:`_SPAN_MAX` cells or
     :data:`_COLUMNS_MAX` columns, or whose rows, each column counted as what a read spends on it, pass the cells a CSV
-    body of the workbook's bytes splits into (``_native.COLUMN_CELLS``, ``CELLS_A_BYTE``, ``FEWEST_CELLS``), a cell
-    past Excel's last row or column (``XFD1048576``), and the sheets read of *workbook* spanning past
+    body of the workbook's bytes splits into (``_native.SHEET_COLUMN_CELLS``, ``CELLS_A_BYTE``, ``FEWEST_CELLS``), a
+    cell past Excel's last row or column (``XFD1048576``), and the sheets read of *workbook* spanning past
     :data:`_SPAN_MAX` cells in all (a workbook read sheet by sheet) raise ReadError, as does a sheet calamine will not
     load.
     """

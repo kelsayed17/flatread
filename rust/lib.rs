@@ -73,8 +73,8 @@ impl Workbook {
     /// Read the sheet *name*: its text, kinds (a byte a cell, its kind's place among text, number, bool and moment),
     /// floats and moments, each an Arrow stream of the columns `0`, `1`, ..., and the place of its first column on the
     /// sheet (`A` is 0). *nulls* are the reader's words for none, which an error cell may be; a sheet holds at most
-    /// *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as 512 cells more, at
-    /// most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`), and the sheets read of the
+    /// *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as 2,176 cells more,
+    /// at most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`), and the sheets read of the
     /// workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a span past those bounds, and
     /// `ValueError`, calamine's message, for a sheet that will not load.
     fn read(
@@ -460,6 +460,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("COLUMN_CELLS", csv::COLUMN)?;
     m.add("CUT_COLUMN_CELLS", csv::CUT_COLUMN)?;
     m.add("NOTED_COLUMN_CELLS", csv::NOTED_COLUMN)?;
+    m.add("SHEET_COLUMN_CELLS", csv::SHEET_COLUMN)?;
     sdmx::register(m)?;
     Ok(())
 }
