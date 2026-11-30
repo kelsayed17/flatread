@@ -1,11 +1,11 @@
 //! A workbook's sheets read by calamine, each in one parse: every cell's kind, text and value, as Arrow columns.
 //!
 //! An `.xlsx` sheet is streamed cell by cell (calamine's `worksheet_cells_reader`), so a sheet declaring a huge span
-//! allocates nothing for it: only the cells it holds are kept, and a span of them past its [`Bounds`] is refused as it
-//! is found. Each part calamine reads of an `.xlsx`, as it opens it and as it reads a sheet, is held to the bytes it
-//! inflates to before calamine reads it, and its shared strings to their count (`rust/xlsx.rs`). An `.xls` workbook
-//! (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells at once: flatread bounds its sheets before
-//! (`rust/xls.rs`).
+//! allocates nothing for it: only the cells it holds are kept, and a span of them past its [`Bounds`], or a cell past
+//! Excel's last row or column, is refused as it is found. Each part calamine reads of an `.xlsx`, as it opens it and
+//! as it reads a sheet, is held to the bytes it inflates to before calamine reads it, and its shared strings to their
+//! count (`rust/xlsx.rs`). An `.xls` workbook (BIFF5 and BIFF8) is built by calamine as it opens, every sheet's cells
+//! at once: flatread bounds its sheets before (`rust/xls.rs`).
 //!
 //! A sheet's grid is its rows from the first, to its last holding a cell, and its columns from the first holding one
 //! to the last: each cell a text, a number, a boolean or a moment (a date or time cell, on Excel's serial days), its
@@ -47,6 +47,10 @@ const LAST_MS: f64 = 253_402_300_799_999.0;
 const DAY_60: i64 = 60 - EPOCH_DAYS;
 /// The bound below which a whole number's text is its `i64`'s.
 const EXACT_INT: f64 = 9_007_199_254_740_992.0;
+/// Excel's sheet, 1,048,576 rows by 16,384 columns (`XFD1048576`): no workbook holds a cell past it, and one calamine
+/// places past it, its reference's arithmetic wrapping at 2^32, would size the grid's columns by its place.
+const EXCEL_ROWS: u32 = 1 << 20;
+const EXCEL_COLUMNS: u32 = 1 << 14;
 
 /// A workbook open in calamine; an `.xlsx` beside its body, its sheets paired with their parts as calamine pairs them,
 /// and how far its parts are read, each sheet's checked before calamine reads it.
@@ -155,6 +159,13 @@ impl<'a> Cells<'a> {
             // A cell written over and over: more writings than the span holds cells.
             let message = format!("a sheet of the workbook writes more than the {cells} cells a sheet is read to");
             return Err(Failure::Refused(message, None));
+        }
+        if row >= EXCEL_ROWS || at >= EXCEL_COLUMNS {
+            let message = format!(
+                "the cell {} lies past Excel's sheet of 1048576 rows by 16384 columns, where no workbook holds one",
+                address(row, at)
+            );
+            return Err(Failure::Refused(message, Some(row + 1)));
         }
         (self.rows, self.first, self.last) = (rows, first, last);
         self.held += 1;

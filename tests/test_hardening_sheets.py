@@ -1321,6 +1321,28 @@ def test_a_sheet_spanning_past_the_cap_is_refused_before_a_load(sheet: str, span
 
 
 @pytest.mark.parametrize(
+    ("cell", "row", "past"),
+    [
+        ("XFD1", 1, False),
+        ("XFE1", 1, True),
+        ("UVXWK1", 1, True),  # column 10,000,000, by which the grid's columns were sized: 380 MiB
+        ("A1048576", 1_048_576, False),
+        ("A1048577", 1_048_577, True),
+    ],
+)
+def test_a_cell_past_excels_last_row_or_column_is_refused(cell: str, row: int, *, past: bool) -> None:
+    """No workbook holds a cell past ``XFD1048576``, the last of Excel's 1,048,576 rows by 16,384 columns."""
+    body = _parts(_data(f'<row r="{row}"><c r="{cell}"><v>1</v></c></row>'))
+    if not past:
+        assert _grid(body).shape == (row, 1)
+        return
+    message = f"^the cell {cell} lies past Excel's sheet of 1048576 rows by 16384 columns, where no workbook holds one$"
+    with pytest.raises(ReadError, match=message) as raised:
+        _grid(body)
+    assert raised.value.row == row
+
+
+@pytest.mark.parametrize(
     "sheet",
     [
         pytest.param(

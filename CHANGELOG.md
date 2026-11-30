@@ -326,6 +326,11 @@ the body. A sheet reads as it did, but for these:
   read each part and record as it does, and a compound document's header no longer has calamine reserve room by its
   counts, so a header counting past what it holds is read. Its `.xlsx` read is some 20% slower than 0.36.1's: 50,000
   rows in 41 ms where they took 34.
+- **A cell past Excel's last row or column is refused**, naming it: past `XFD1048576`, the last of 1,048,576 rows by
+  16,384 columns, where no workbook holds one. The grid sized its columns by a cell's place, the span bound reading
+  only how far apart its cells lay: a 1.7 KB `.xlsx` of one cell at `UVXWK1`, column 10,000,000, took 380 MiB, and
+  one near 2^32, where calamine's reference arithmetic wraps, would have taken some 137 GB. A cell at `A8388608`
+  made a grid of 8 million rows, 789 MiB; it is refused at once.
 
 **`Sdmx` reads in the native core, with no extra installed.** An SDMX-ML message is read in Rust as it streams in
 (quick-xml, held to what libxml2's strict parser refuses), each check made where lxml's `iterparse` made it: the same

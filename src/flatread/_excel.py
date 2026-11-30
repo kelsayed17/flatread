@@ -126,8 +126,9 @@ def _sheet(
 
     Each is a frame of the columns ``0``, ``1``, ..., the sheet's from its first column holding a cell (its place, ``A``
     0) to its last, and of its rows from row 1 to the last holding one. An error cell a word of *null_values* names
-    holds nothing; any other, a date cell on Excel's day 60 or of no date, and a span past :data:`_SPAN_MAX` cells or
-    :data:`_COLUMNS_MAX` columns raise ReadError, as does a sheet calamine will not load.
+    holds nothing; any other, a date cell on Excel's day 60 or of no date, a span past :data:`_SPAN_MAX` cells or
+    :data:`_COLUMNS_MAX` columns, and a cell past Excel's last row or column (``XFD1048576``) raise ReadError, as does a
+    sheet calamine will not load.
     """
     try:
         text, kinds, floats, moments, first = workbook.read(name, sorted(null_values), _SPAN_MAX, _COLUMNS_MAX)
