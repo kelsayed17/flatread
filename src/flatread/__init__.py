@@ -11,8 +11,8 @@ column; a reader declared wrong raises :class:`~flatread.errors.LayoutError` whe
   :class:`Joined`, :class:`Span`, :class:`Cell`, :class:`Link`, :class:`NonFinite`, :class:`NumberText`,
   :class:`Carried`, :class:`Numbered` (a field no cell holds, each row's number), :class:`Spilled` (an unquoted file's
   text field that may hold its separator), :class:`Annotation` (an SDMX series' field read from its annotation of a
-  type); a text field's pattern is msgspec's own ``Meta(pattern=...)``, which every read checks, in polars' (Rust)
-  regex dialect;
+  type); a text field's pattern is msgspec's own ``Meta(pattern=...)``, which every read searches for as msgspec
+  does, with Python's ``re``;
 * sources: :class:`Zip`, :class:`Transcoded`; and beside the reader, :func:`stream_zip`, one member of a zip too large
   to hold, its bytes yielded as an async download arrives;
 * formats: :class:`Csv`, :class:`Fixed`, :class:`Sheet`, :class:`Text`, :class:`Pdf` (laid out by a

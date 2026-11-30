@@ -161,7 +161,7 @@ header's cells stripped (`Header(strip=True)`, for `_strip`), a headerless table
 so a long table numbered by the file reads as 7.x's `LongFile` with `_numbered` does (`row: Annotated[int,
 Numbered(of="file")]` beside `shape=Long(keys=...)`). On `claude/flatread-next-csv-variants`: one table of a file of
 several (the `Sectioned(pattern, at=, count=)` finder, for `SectionedCsv`: table *at* of *count*, each opening where a
-row's raw text opens with the pattern, its rows numbered by the file), and a text field that takes a wide row's surplus
+row's raw text fullmatches the pattern, its rows numbered by the file), and a text field that takes a wide row's surplus
 cells (the `Spilled` marker, for `SpilledCsv`: joined back by the finder that cuts the table below its header line).
 On `claude/flatread-next-sdmx`: SDMX-CSV's strict `OBS_VALUE` check (`NonFinite(nan="NaN", inf="INF",
 minus_inf="-INF")`, for `SdmxCsv._check`: each of the file's words read as its value, any other text read as NaN or an

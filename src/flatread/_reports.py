@@ -15,7 +15,7 @@ from collections.abc import Sequence
 import polars as pl
 import polars.selectors as cs
 
-from flatread._columns import _BLANK, _NUL, Column, _check_ending, _count, _lines, _polars_lines, _polars_regex
+from flatread._columns import _BLANK, _NUL, Column, _check_ending, _count, _find_all, _lines, _polars_lines, _whole
 from flatread._model import Grid, Lines, Parser, ReadContext, Stream, Table, TableFinder, _check_settings, _freeze
 from flatread.errors import (
     EmptyBodyError,
@@ -175,11 +175,11 @@ class Report:
             if grid.blank_rows == "refuse":
                 raise _refused(int(numbers.filter(blank)[0]))
             lines, numbers = lines.filter(~blank), numbers.filter(~blank)
-        groups = {
-            at: lines.str.extract_groups(regex) for at, regex in enumerate(regexes) if not at or kinds[at].groupindex
-        }
+        wholes = [_whole(regex) for regex in regexes]
+        named = [at for at, kind in enumerate(kinds) if not at or kind.groupindex]  # the row's, and those that state
+        groups = {at: lines.str.extract_groups(wholes[at]) for at in named}
         # A row is a line whose row group "1", its whole match, holds; any other's kind is the first it fullmatches.
-        hits = [groups[0].struct.field("1").is_not_null(), *(lines.str.contains(regex) for regex in regexes[1:])]
+        hits = [groups[0].struct.field("1").is_not_null(), *(lines.str.contains(whole) for whole in wholes[1:])]
         kind = pl.select(pl.coalesce(pl.when(hit).then(at) for at, hit in enumerate(hits))).to_series()
         if (unread := kind.is_null().arg_true()).len():
             raise _unread(int(numbers[unread[0]]), lines[unread[0]])
@@ -325,9 +325,9 @@ class Keyed:
     value, a run of one cell per value field for each key. *cell*
     finds each value cell (a run of characters other than spaces, by default) and each key, unless *key_cell* finds
     those; a row holds one run per key, or raises, naming it. Rows come record by record, a record's keys in its
-    header's order. polars' regex engine finds the cells, so each pattern is one it reads (no look-around), its flags
-    among ``IGNORECASE``, ``MULTILINE``, ``DOTALL`` and ``VERBOSE``; another raises ``LayoutError`` when built, as does
-    a *key* that is no field the cells hold, or the last of them, when the reader is built.
+    header's order. Each pattern finds what Python's ``finditer`` finds, its every match (in polars' engine where it
+    reads the pattern as Python's does). A *key* that is no field the cells hold, or the last of them, raises
+    ``LayoutError`` when the reader is built.
     """
 
     cell: re.Pattern[str] = re.compile(r"\S+")
@@ -335,10 +335,7 @@ class Keyed:
     key: str | None = None
 
     def __post_init__(self) -> None:
-        _check_settings(self)  # its patterns, before polars reads them
-        _polars_regex(self.cell, "cell")
-        if self.key_cell is not None:
-            _polars_regex(self.key_cell, "key_cell")
+        _check_settings(self)  # its patterns compiled from str
 
     def check(self, columns: Sequence[Column], table: TableFinder) -> None:
         """Raise ``LayoutError`` for a key field that is none of *columns*, or one with no value field after it."""
@@ -361,13 +358,12 @@ class Keyed:
         if table.kinds is not None:
             msg = "a keyed report reads text lines, not a sheet's cells"
             raise LayoutError(msg)
-        cells_found = _polars_regex(self.cell, "cell")
-        keys_found = cells_found if self.key_cell is None else _polars_regex(self.key_cell, "key_cell")
+        keyed, cells = self.cell if self.key_cell is None else self.key_cell, table.cells
+        found = cells.with_columns(
+            _find_all(keyed, cells.get_column(key.label)), _find_all(self.cell, cells.get_column(first.label))
+        )
         # Each column by its label as written (cs.by_name): polars reads `*` and `^a$` as patterns.
         key_cells, first_cells = cs.by_name(key.label), cs.by_name(first.label)
-        found = table.cells.with_columns(
-            key_cells.str.extract_all(keys_found), first_cells.str.extract_all(cells_found)
-        )
         width = 1 + len(rest)
         wanted = found.select(key_cells.list.len().fill_null(0) * width).to_series()
         held = found.select(first_cells.list.len().fill_null(0)).to_series()

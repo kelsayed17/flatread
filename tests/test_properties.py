@@ -25,7 +25,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import flatread as fr
-from flatread._columns import _polars_fullmatch
+from flatread._columns import _ASSERTIONS, _translated, _whole
 from flatread.errors import ReadError
 from flatread.fields import Label
 from tests.support.xlsx import workbook
@@ -337,7 +337,7 @@ def test_polars_reads_each_line_of_a_report_as_python_does(
     lines: list[str], blank_rows: Literal["refuse", "drop", "keep"], *, preamble: bool, empty: bool
 ) -> None:
     # Each line's kind and groups, a blank line and one of no kind included: the rows read, or the error raised.
-    assert all(found is not None and found[1] is None for found in map(_polars_fullmatch, _PATTERNS))
+    assert all(found is not None and found[1] is None for found in map(_translated, _PATTERNS))
     body = "\n".join(lines).encode() + b"\n"
     for report in (fr.Report, _Seen):
         table = report(_ROW, header_lines=_HEADER_LINES, framing=_FRAMING, last_line=_LAST_LINE, preamble=preamble)
@@ -369,21 +369,27 @@ _REGEX = st.recursive(
 
 @_SETTINGS
 @given(regexes=st.lists(_REGEX.map("(?P<whole>{})".format), min_size=4, max_size=8), data=st.data())
-def test_polars_fullmatches_a_line_where_python_does_groups_and_all(regexes: list[str], data: st.DataObject) -> None:
+def test_polars_reads_a_pattern_where_python_does_groups_and_all(regexes: list[str], data: st.DataObject) -> None:
+    # A fullmatch and its groups, a search, and every match where none is of no text (then polars' engine finds apart).
     for regex in regexes:
         with warnings.catch_warnings(action="ignore", category=FutureWarning):  # [[ and && in a class: literals
             try:
                 pattern = re.compile(regex)
             except re.error:  # two groups of one name, a repeat of nothing
                 continue
-            if (found := _polars_fullmatch(pattern)) is None:
+            if (found := _translated(pattern)) is None:
                 continue
-            lines = st.from_regex(pattern, fullmatch=True) | st.text("ab -,.{}]é\x1c\n", max_size=6)
+            around = st.from_regex(pattern, fullmatch=True) | st.from_regex(pattern)
+            lines = around | st.text("ab -,.{}]é\x1c\n", max_size=6)
             drawn = pl.Series(data.draw(st.lists(lines, min_size=4, max_size=8)), dtype=pl.String)
         written, unsafe = found
         drawn = drawn if unsafe is None else drawn.filter(~drawn.str.contains(unsafe))
-        groups = drawn.str.extract_groups(written).to_list()
-        for line, hit, got in zip(drawn, drawn.str.contains(written), groups, strict=True):
+        groups = drawn.str.extract_groups(_whole(written)).to_list()
+        for line, hit, got in zip(drawn, drawn.str.contains(_whole(written)), groups, strict=True):
             match = pattern.fullmatch(line)
             assert hit == (match is not None), (regex, line)
             assert match is None or {name: got[name] for name in pattern.groupindex} == match.groupdict(), (regex, line)
+        assert drawn.str.contains(written).to_list() == [pattern.search(line) is not None for line in drawn], regex
+        if pattern.fullmatch("") is None and _ASSERTIONS.search(written) is None:
+            every = [[match.group() for match in pattern.finditer(line)] for line in drawn]
+            assert drawn.str.extract_all(written).to_list() == every, regex
