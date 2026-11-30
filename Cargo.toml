@@ -35,7 +35,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [lints.rust]
 # Three unsafe calls, each allowed where it stands with its proof: `StringViewArray::new_unchecked` in rust/csv.rs and
-# rust/typing.rs, and `RecordBatchStreamReader::from_raw` in rust/stream.rs.
+# rust/typing.rs, and `ArrayStreamReader::from_raw` in rust/stream.rs.
 unsafe_code = "deny"
 
 [lints.clippy]

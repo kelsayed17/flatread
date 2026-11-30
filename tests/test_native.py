@@ -42,6 +42,7 @@ import csv
 import datetime as dt
 import io
 import math
+import os
 import re
 import struct
 import typing
@@ -136,10 +137,10 @@ def _closed_reference(
 
 
 def _native_split(
-    text: str, separator: str, quote: str | None, *, strict: bool, closing: str | None = None
+    text: str, separator: str, quote: str | None, *, strict: bool, closing: str | None = None, piece: int | None = None
 ) -> tuple[object, ...]:
     try:
-        table = pl.DataFrame(_native.split_csv(text.encode(), separator, quote, strict, closing))
+        table = pl.DataFrame(_native.split_csv(text.encode(), separator, quote, strict, closing, piece=piece))
     except _native.SplitError as e:
         message, row, why = e.args
         return message, row, why
@@ -189,6 +190,106 @@ def test_split_csv_closes_each_row_as_its_line_closes(
     text, separator, quote = body
     native = _native_split(text, separator, quote, strict=strict, closing=closing)
     assert native == _closed_reference(text, separator, quote, strict=strict, closing=closing)
+
+
+def _split_frame(
+    body: bytes, separator: str, quote: str | None, *, strict: bool, closing: str | None, piece: int | None = None
+) -> pl.DataFrame | tuple[object, ...]:
+    """Return the frame `split_csv` splits *body* into, cut in pieces of *piece* bytes, or the args of its refusal."""
+    try:
+        return pl.DataFrame(_native.split_csv(body, separator, quote, strict, closing, piece=piece))
+    except _native.SplitError as e:
+        return e.args
+
+
+def _same_split(cut: pl.DataFrame | tuple[object, ...], whole: pl.DataFrame | tuple[object, ...]) -> bool:
+    """Whether two splits are one: the same columns of the same cells, or the same refusal."""
+    if isinstance(cut, tuple) and isinstance(whole, tuple):
+        return cut == whole
+    frames = isinstance(cut, pl.DataFrame) and isinstance(whole, pl.DataFrame)
+    return frames and cut.schema == whole.schema and cut.equals(whole)
+
+
+@_SETTINGS
+@given(_bodies(), st.booleans(), st.sampled_from([None, "always", "sometimes"]), st.integers(1, 16))
+@example(body=('a"b,"c\nd"\nx,y\n', ",", '"'), strict=True, closing=None, piece=1)
+@example(body=('a,"b\n\n\nc"\nd\n', ",", '"'), strict=False, closing=None, piece=1)
+@example(body=('x,"\n"\n"\n",y\n', ",", '"'), strict=True, closing=None, piece=1)
+@example(body=('A,\n"x\ny",\nz\n', ",", '"'), strict=True, closing="always", piece=1)
+@example(body=('a\n"b\nc\n', ",", '"'), strict=True, closing=None, piece=1)
+def test_split_csv_in_pieces_splits_as_split_whole(
+    body: tuple[str, str, str | None],
+    strict: bool,  # noqa: FBT001
+    closing: str | None,
+    piece: int,
+) -> None:
+    """Cut in pieces of *piece* bytes or more, each after a LF (every line its own piece for 1), a body splits as it
+    does whole, and as ``csv`` reads it: the same rows numbered by the same lines, of as many columns, or the same
+    refusal. A cut inside a quoted cell (``a"b,"c`` LF ``d"``, its LF quoted after two quotes) is split again on.
+    """
+    text, separator, quote = body
+    whole = _split_frame(text.encode(), separator, quote, strict=strict, closing=closing)
+    assert _same_split(
+        _split_frame(text.encode(), separator, quote, strict=strict, closing=closing, piece=piece), whole
+    )
+    if closing is None:
+        reference = _reference(text, separator, quote, strict=strict)
+    else:
+        reference = _closed_reference(text, separator, quote, strict=strict, closing=closing)
+    assert _native_split(text, separator, quote, strict=strict, closing=closing, piece=piece) == reference
+
+
+def _row(row: int) -> bytes:
+    """Return a row of a kind a cut may fall in: a quoted cell over lines, a doubled quote, a quote in an unquoted cell,
+    a CRLF, a lone CR, a blank line.
+    """
+    kinds = [
+        b"%d,plain,1.5\n",
+        b'%d,"two\nlines",2\n',
+        b'%d,"a ""quoted"" word",3\r\n',
+        b"%d,5'10\",4\n",
+        b'%d,"\n\n\n",5\n',
+        b"%d,lone\rcr,6\n",
+    ]
+    return b"\n" if row % 97 == 0 else kinds[row % len(kinds)] % row
+
+
+_ROWS = b"n,text,value\n" + b"".join(map(_row, range(1, 80_000)))
+
+
+@pytest.mark.parametrize(
+    ("body", "strict", "closing"),
+    [
+        (_ROWS, True, None),
+        (_ROWS, False, None),
+        (_ROWS[:1_000_000] + b'x,"y"z\n' + _ROWS[1_000_000:], True, None),
+        (_ROWS + b'"left open\n', True, None),
+        (b"a,b,\n" * 200_000 + b"a,b\n" + b"a,b,\n" * 100_000, True, "always"),
+        (b"a\n" * 600_000 + b"," * 300_000 + b"\n", True, None),
+    ],
+    ids=["rows", "loose", "misquoted", "cut", "unclosed", "too wide"],
+)
+def test_split_csv_splits_a_body_of_a_mib_or_more_a_piece_a_core_as_split_whole(
+    body: bytes,
+    strict: bool,  # noqa: FBT001
+    closing: str | None,
+) -> None:
+    """A body of 1 MiB or more is split in a piece a core, on threads, each a batch: as split whole, its refusal too.
+
+    Its rows are of every kind a cut may fall in, two in five of its line breaks inside quoted cells. A refusal is the
+    first piece's to refuse from a row's start, numbered by its line in the body; a grid past its bound is refused by
+    the body split whole.
+    """
+    whole = _split_frame(body, ",", '"', strict=strict, closing=closing, piece=len(body))
+    cut = _split_frame(body, ",", '"', strict=strict, closing=closing)
+    assert _same_split(cut, whole)
+    if isinstance(cut, pl.DataFrame) and (os.process_cpu_count() or 1) > 1:
+        assert cut.n_chunks() > 1
+
+
+def test_split_csv_refuses_a_piece_of_no_bytes() -> None:
+    with pytest.raises(ValueError, match=r"^a piece holds a byte or more$"):
+        _native.split_csv(b"a", ",", '"', True, piece=0)  # noqa: FBT003
 
 
 def test_split_csv_refuses_a_separator_of_two_characters() -> None:
@@ -344,6 +445,15 @@ def test_type_plain_keeps_a_column_split_into_chunks_and_types_each_chunk() -> N
     frame = pl.concat([pl.DataFrame({"0": ["1", None]}), pl.DataFrame({"0": ["3"]})], rechunk=False)
     stream, refused = _native.type_plain(frame, [("n", "int", False)], [], True)  # noqa: FBT003
     assert (pl.DataFrame(stream)["n"].to_list(), refused) == ([1, None, 3], [])
+
+
+def test_type_plain_types_a_frame_whose_columns_are_chunked_apart() -> None:
+    # A column of two chunks beside one of one: no batch holds a chunk of each, so the frame is typed rechunked.
+    frame = pl.concat([pl.DataFrame({"0": ["1", None]}), pl.DataFrame({"0": ["3"]})], rechunk=False)
+    frame = frame.with_columns(pl.Series("1", ["x", "y", "z"]))
+    assert frame.n_chunks("all") == [2, 1]
+    stream, refused = _native.type_plain(frame, [("n", "int", False), ("t", "str", False)], [], True)  # noqa: FBT003
+    assert (pl.DataFrame(stream).rows(), refused) == ([(1, "x"), (None, "y"), (3, "z")], [])
 
 
 def test_type_plain_types_a_table_past_its_threads_threshold_as_polars_typed() -> None:

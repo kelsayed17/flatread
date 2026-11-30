@@ -69,8 +69,11 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 
 ### Native core (`rust/lib.rs` → `flatread._native`)
 
-- `split_csv(body, separator, quote, strict)` returns one Arrow record batch: the cell columns `0..w` (Utf8View, an
-  empty cell null, a short row padded with nulls), and `width`, `raw` and `number` per row. A row is what
+- `split_csv(body, separator, quote, strict)` returns an Arrow record batch a piece: the cell columns `0..w` (Utf8View,
+  an empty cell null, a short row padded with nulls), and `width`, `raw` and `number` per row. A body of 1 MiB or more
+  is cut in a piece a core, each after a LF and split on its own thread as though a row starts there; a row a cut fell
+  inside (a quoted cell over lines) is split again on, to the next row's start the pieces' splits share, so the rows
+  are the whole body's. A row is what
   `csv.reader` reads from the body's lines split at LF: CRLF ends a line, and a lone CR is cell text. A quoted cell
   may span lines, and a doubled quote is one quote. In strict mode, a character after a closing quote other than the
   separator or a line end raises; in loose mode (`misquoted`), it is text, and a quoted cell open at the end runs to

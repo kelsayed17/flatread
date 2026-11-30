@@ -168,7 +168,7 @@ before it holds the rest. A sheet's grid holds some 70 bytes a cell as it is rea
 moment, and each row's text and number): one at the 2^23-cell bound some 550 MiB.
 
 **Exact cells.** flatread's native core, in Rust, splits a CSV as Python's `csv` module reads its lines and types its
-plain columns, a thread a core. A number padded with whitespace (`" 5"`) is refused unless a `Padded` cleaner strips
+plain columns, each a thread a core. A number padded with whitespace (`" 5"`) is refused unless a `Padded` cleaner strips
 it, and a float that underflows (`1e-400`) is refused, where polars' own parser reads `5` and `0.0`. A sheet's cell is
 read by the kind its workbook stored: a number written as text (`"2"`) is no number unless the field is `NumberText()`,
 and a number cell is no text unless the field is `AsWritten()`. An `.xlsb` or `.ods` is not read.

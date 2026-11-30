@@ -483,6 +483,17 @@ sheet's span and an SDMX message's header are bounded:
   `Cut`. Both are now refused in under 0.1 s, holding under 20 MB. A file of rows as wide as each other holds at most a
   cell a byte, and the 126 CSV files measured for the bound pad to at most 0.23.
 
+**A CSV is split a thread a core.** A body of 1 MiB or more is cut in a piece a core, each after a LF, and split on
+its own thread as though a row starts there. Each cut is checked once the pieces are split: a row a cut fell inside (a
+quoted cell over lines) is split again on, to the next row's start the pieces' splits share, so the rows, their line
+numbers and a refusal are the body's split whole, as `tests/test_native.py` holds them, cut at every line's end too.
+Quote parity cannot place the cuts: a quote inside an unquoted cell is its text, so `a"b,"c` LF `d"` quotes its LF
+after two quotes. Each piece's batch reaches the native typing as it lies, where polars copied a frame's columns into
+one chunk each as it handed them over. The benchmark's 3 MB body splits in 1.2 ms where it took 5.8, and reads to its
+frame in 3.4 ms where it took 7.5; a 31 MB one splits in 10.5 ms where it took 57.7 (polars' own threaded read of it
+takes 12.4), and reads in 22.8 ms where it took 69.7. A body whose every row holds a quoted cell over two lines splits
+as fast: 49 MB in 18 ms where it took 76.
+
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs
 from `pyproject.toml`'s version, releases nothing.

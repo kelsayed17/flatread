@@ -116,16 +116,18 @@ fn raised(failure: Failure) -> PyErr {
 
 /// Split *body*, UTF-8 text, into its rows of cells as `csv.reader` reads its lines split at LF.
 ///
-/// Returns an Arrow stream of one batch: the cell columns `0`, `1`, ... (an empty cell null, a row narrower than the
-/// widest padded with nulls), then `width` (each row's cells, a blank line's 1), `raw` (its text, less its line break)
-/// and `number` (its first line, from 1). *closing* is a separator closing the lines, past their last cell, whose
-/// empty cell is no cell: `always` (every line's, refusing a row without it or a quoted cell spanning lines),
-/// `sometimes` (a row's where its line ends with it), or `None`. Raises `SplitError` for a body `csv` refuses under
-/// *strict*, or *closing* refuses, a body whose grid, its rows padded to the widest, would pass its bound
-/// (`csv::bound`), or one past 4 GiB, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and `ValueError` for a
-/// separator or quote that is not one character, or another *closing*.
+/// Returns an Arrow stream of a batch a piece the body is split in (`rust/csv.rs`), each the cell columns `0`, `1`, ...
+/// (an empty cell null, a row narrower than the widest padded with nulls), then `width` (each row's cells, a blank
+/// line's 1), `raw` (its text, less its line break) and `number` (its first line, from 1). A body of 1 MiB or more is
+/// split in a piece a core; *piece*, a test's, cuts every body in pieces of that many bytes or more. *closing* is a
+/// separator closing the lines, past their last cell, whose empty cell is no cell: `always` (every line's, refusing a
+/// row without it or a quoted cell spanning lines), `sometimes` (a row's where its line ends with it), or `None`.
+/// Raises `SplitError` for a body `csv` refuses under *strict*, or *closing* refuses, a body whose grid, its rows
+/// padded to the widest, would pass its bound (`csv::bound`), or one past 4 GiB, `UnicodeDecodeError` for a body not
+/// UTF-8 (as `bytes.decode` raises it), and `ValueError` for a separator or quote that is not one character, or another
+/// *closing*.
 #[pyfunction]
-#[pyo3(signature = (body, separator, quote, strict, closing = None))]
+#[pyo3(signature = (body, separator, quote, strict, closing = None, *, piece = None))]
 fn split_csv(
     py: Python<'_>,
     body: &Bound<'_, PyBytes>,
@@ -133,9 +135,13 @@ fn split_csv(
     quote: Option<&str>,
     strict: bool,
     closing: Option<&str>,
+    piece: Option<usize>,
 ) -> PyResult<Stream> {
     if separator.chars().count() != 1 || quote.is_some_and(|q| q.chars().count() != 1) {
         return Err(PyValueError::new_err("the separator and the quote are each one character"));
+    }
+    if piece == Some(0) {
+        return Err(PyValueError::new_err("a piece holds a byte or more"));
     }
     let closing = match closing {
         None => csv::Closing::Never,
@@ -156,10 +162,10 @@ fn split_csv(
         body.call_method1("decode", ("utf-8",))?;
         return Err(PyValueError::new_err("the body is not UTF-8"));
     };
-    match py.detach(|| csv::split(text, separator, quote, strict, closing)) {
-        Ok(batch) => {
-            let schema = batch.schema();
-            Ok(Stream::new(vec![batch], schema))
+    match py.detach(|| csv::split(text, separator, quote, strict, closing, piece)) {
+        Ok(batches) => {
+            let schema = batches[0].schema();
+            Ok(Stream::new(batches, schema))
         }
         Err(Refusal::Expected { row }) => {
             let quote = quote.unwrap_or("\"");
