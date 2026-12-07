@@ -1,9 +1,12 @@
 """A compound document built in a test: the container an ``.xls`` workbook's streams are in.
 
 Laid out in order: the FAT's sectors, the directory's, the mini FAT's, the mini stream's, then each stream's own. A
-document of fewer sectors than its FAT sector holds ids has its FAT in sector 0 and its directory in sector 1.
+document of fewer sectors than its FAT sector holds ids has its FAT in sector 0 and its directory in sector 1. The
+directory's entries are in the order given, their tree the root's child and each one's right sibling in turn, ordered
+as the format orders names, shorter first and then by their upper case (MS-CFB 2.6.4), as cfb checks them.
 """
 
+import itertools
 import struct
 import typing
 
@@ -41,7 +44,8 @@ def compound(streams: Mapping[str, bytes], *, shift: int = 9, difat: bool = Fals
 
     A stream of 4,096 bytes or more is in sectors of its own; a smaller one is in the mini stream, the root's, in mini
     sectors of 64 bytes. ``shift=9`` makes a version 3 document, of 512-byte sectors, and ``shift=12`` a version 4 one,
-    of 4,096-byte sectors. With *difat*, the FAT's sectors are listed in a DIFAT sector, the last, not in the header.
+    of 4,096-byte sectors. With *difat*, the header's DIFAT is chained to a DIFAT sector, the last, its ids free: the
+    FAT's sectors are the header's first ids, as the format lists them, so no FAT sector lies past the header's 109.
     """
     size, ids = 1 << shift, (1 << shift) // 4
     mini_data, mini_fat, starts = b"", [], {}
@@ -73,6 +77,9 @@ def compound(streams: Mapping[str, bytes], *, shift: int = 9, difat: bool = Fals
             table[first[name] + k] = first[name] + k + 1 if k + 1 < len(sectors) else END
     if difat:
         table[at] = DIFAT
+    # The right siblings in the format's order of names: shorter first, then by their upper case.
+    tree = sorted(range(1, len(names) + 1), key=lambda n: (len(names[n - 1].encode("utf-16-le")), names[n - 1].upper()))
+    right = dict(itertools.pairwise(tree))
     entries = [
         _entry(
             "Root Entry",
@@ -80,12 +87,12 @@ def compound(streams: Mapping[str, bytes], *, shift: int = 9, difat: bool = Fals
             first.get("mini stream", END),
             len(mini_data),
             FREE,
-            1 if names else FREE,
+            tree[0] if names else FREE,
         )
     ]
     for n, name in enumerate(names, 1):
         start = starts[name] if name in starts else first[name]
-        entries.append(_entry(name, 2, start, len(streams[name]), n + 1 if n < len(names) else FREE, FREE))
+        entries.append(_entry(name, 2, start, len(streams[name]), right.get(n, FREE), FREE))
     parts[0] = ("directory", _padded(b"".join(entries), size))
     header = bytearray(512)
     header[:8] = _SIGNATURE
@@ -105,11 +112,11 @@ def compound(streams: Mapping[str, bytes], *, shift: int = 9, difat: bool = Fals
         at if difat else END,
         1 if difat else 0,
     )
-    struct.pack_into("<109I", header, 76, *([FREE] * 109 if difat else listed))
+    struct.pack_into("<109I", header, 76, *listed)
     sectors = [struct.pack(f"<{ids}I", *table[at : at + ids]) for at in range(0, fats * ids, ids)]
     sectors += [sector for _, run in parts for sector in run]
     if difat:
-        sectors.append(struct.pack(f"<{ids}I", *range(fats), *[FREE] * (ids - fats - 1), END))
+        sectors.append(struct.pack(f"<{ids}I", *[FREE] * (ids - 1), END))
     return bytes(header).ljust(size, b"\0") + b"".join(sectors)
 
 

@@ -3,11 +3,10 @@
 An ``.xlsx`` and an ``.xls`` (BIFF5 and BIFF8) are read by calamine, in Rust (``rust/sheet.rs``): each cell's kind, text
 and value at once. An ``.xlsx`` sheet is bounded as it is read, cell by cell. An ``.xls`` is bounded before it opens, by
 its BIFF records, in the native core (``rust/xls.rs``): calamine's ``Xls`` builds every sheet's dense range as it opens
-the workbook (``parse_workbook``, ``Range::from_sparse``, with no limit), so the bound reads the very stream and records
-calamine reads, its compound document read as calamine's ``cfb`` module reads it. xlrd's reader finds its stream
-otherwise, case-insensitively and through the directory's tree: of a document holding a ``Book`` and a ``WORKBOOK``, it
-bounded the ``WORKBOOK``, where calamine builds the ``Book``. The Python reading the native core ports is the tests'
-oracle (``tests/support/xls_bound.py``). Neither needs an extra: xlrd, the ``excel`` extra, is imported only where a
+the workbook (``parse_workbook``, ``Range::from_sparse``, held only to 100 million cells), copying a shared string into
+each cell naming it, so the bound reads the very stream and records calamine reads, its compound document read by the
+cfb crate calamine reads it with. The Python reading of the walk the native core ports is the tests' oracle
+(``tests/support/xls_bound.py``). Neither needs an extra: xlrd, the ``excel`` extra, is imported only where a
 BIFF3 or BIFF4 workbook is read (:func:`_biff_book`, :func:`_biff_text`).
 """
 
@@ -48,8 +47,8 @@ def _whole(numbers: pl.Series) -> pl.Series:
 #: The most cells a sheet may span, its rows by its columns, and the most columns, as ``rust/sheet.rs`` holds an
 #: ``.xlsx`` sheet's cells to: calamine builds an ``.xls`` sheet's whole span as one dense grid as it opens the
 #: workbook, about 33 bytes a cell and more a column (a 200 KB ``.xls`` with one cell moved to row 65,536 and column 256
-#: took 860 MB), so a span past them, a DIMENSIONS record declaring one, or an ``.xls``'s sheets spanning past
-#: :data:`_SPAN_MAX` cells in all, is refused before it opens. 2^23 cells is 1,048,576 rows by 8 columns, 4,000 times
+#: took 860 MB), so a span past them, or an ``.xls``'s sheets spanning past :data:`_SPAN_MAX` cells in all, is refused
+#: before it opens. 2^23 cells is 1,048,576 rows by 8 columns, 4,000 times
 #: the largest real sheet among the tests' (2,006 cells); 16,384 columns is Excel's own limit.
 _SPAN_MAX: Final = 2**23
 _COLUMNS_MAX: Final = 16_384
@@ -99,14 +98,14 @@ def _workbook(body: bytes) -> _native.Workbook:
     """Return the workbook *body*, open, or raise ReadError for a body that is no workbook or spans too far.
 
     An Excel 97 or 95 workbook's sheets are bounded first, by their BIFF records, in the native core (``rust/xls.rs``),
-    since calamine builds every sheet as it opens the workbook: each sheet's span and DIMENSIONS to :data:`_SPAN_MAX`
-    cells and :data:`_COLUMNS_MAX` columns, and its sheets to :data:`_SPAN_MAX` cells in all. An ``.xlsx`` is a zip,
+    since calamine builds every sheet as it opens the workbook: each sheet's span to :data:`_SPAN_MAX` cells and
+    :data:`_COLUMNS_MAX` columns, its sheets to :data:`_SPAN_MAX` cells in all, and the text its shared strings and
+    shared formulas make, copied into each cell naming one, to 256 bytes a byte of it. An ``.xlsx`` is a zip,
     checked first (:func:`_check_xlsx`), whose sheets are each bounded as they are read; and each part calamine reads
     of it, as it opens it and as it reads a sheet, is held to :data:`flatread._zip._INFLATED_MAX` bytes, the size its
-    zip declares, to which zip 9 holds calamine's read of it, and its shared strings to :data:`_SPAN_MAX`, as their part
-    counts them and as it holds them, in the native core (``rust/xlsx.rs``): calamine reserves room for the count, 24
-    bytes a string, unchecked (a 2 KB body counting 4 billion had it reserve 96 GB), and builds each string it holds,
-    counted as they inflate where the part's declared size could hold more. A body that is neither is calamine's to
+    zip declares, to which zip 9 holds calamine's read of it, and its shared strings to :data:`_SPAN_MAX` as it holds
+    them, in the native core (``rust/xlsx.rs``): calamine builds each string it holds, counted as they inflate where
+    the part's declared size could hold more. A body that is neither is calamine's to
     read or refuse; an empty one, or one of whitespace alone, raises EmptyBodyError, as every format's does.
     """
     if not body.strip():
