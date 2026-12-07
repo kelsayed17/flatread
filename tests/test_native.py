@@ -42,6 +42,7 @@ import csv
 import datetime as dt
 import io
 import math
+import os
 import re
 import struct
 import typing
@@ -58,6 +59,7 @@ from lxml import etree
 
 import flatread as fr
 from flatread import _columns, _excel, _native
+from flatread._stages import _raw
 from flatread.errors import ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import AsWritten, Format
 from tests.support import sdmx, xls_bound
@@ -136,10 +138,10 @@ def _closed_reference(
 
 
 def _native_split(
-    text: str, separator: str, quote: str | None, *, strict: bool, closing: str | None = None
+    text: str, separator: str, quote: str | None, *, strict: bool, closing: str | None = None, piece: int | None = None
 ) -> tuple[object, ...]:
     try:
-        table = pl.DataFrame(_native.split_csv(text.encode(), separator, quote, strict, closing))
+        table = pl.DataFrame(_native.split_csv(text.encode(), separator, quote, strict, closing, piece=piece))
     except _native.SplitError as e:
         message, row, why = e.args
         return message, row, why
@@ -191,6 +193,106 @@ def test_split_csv_closes_each_row_as_its_line_closes(
     assert native == _closed_reference(text, separator, quote, strict=strict, closing=closing)
 
 
+def _split_frame(
+    body: bytes, separator: str, quote: str | None, *, strict: bool, closing: str | None, piece: int | None = None
+) -> pl.DataFrame | tuple[object, ...]:
+    """Return the frame `split_csv` splits *body* into, cut in pieces of *piece* bytes, or the args of its refusal."""
+    try:
+        return pl.DataFrame(_native.split_csv(body, separator, quote, strict, closing, piece=piece))
+    except _native.SplitError as e:
+        return e.args
+
+
+def _same_split(cut: pl.DataFrame | tuple[object, ...], whole: pl.DataFrame | tuple[object, ...]) -> bool:
+    """Whether two splits are one: the same columns of the same cells, or the same refusal."""
+    if isinstance(cut, tuple) and isinstance(whole, tuple):
+        return cut == whole
+    frames = isinstance(cut, pl.DataFrame) and isinstance(whole, pl.DataFrame)
+    return frames and cut.schema == whole.schema and cut.equals(whole)
+
+
+@_SETTINGS
+@given(_bodies(), st.booleans(), st.sampled_from([None, "always", "sometimes"]), st.integers(1, 16))
+@example(body=('a"b,"c\nd"\nx,y\n', ",", '"'), strict=True, closing=None, piece=1)
+@example(body=('a,"b\n\n\nc"\nd\n', ",", '"'), strict=False, closing=None, piece=1)
+@example(body=('x,"\n"\n"\n",y\n', ",", '"'), strict=True, closing=None, piece=1)
+@example(body=('A,\n"x\ny",\nz\n', ",", '"'), strict=True, closing="always", piece=1)
+@example(body=('a\n"b\nc\n', ",", '"'), strict=True, closing=None, piece=1)
+def test_split_csv_in_pieces_splits_as_split_whole(
+    body: tuple[str, str, str | None],
+    strict: bool,  # noqa: FBT001
+    closing: str | None,
+    piece: int,
+) -> None:
+    """Cut in pieces of *piece* bytes or more, each after a LF (every line its own piece for 1), a body splits as it
+    does whole, and as ``csv`` reads it: the same rows numbered by the same lines, of as many columns, or the same
+    refusal. A cut inside a quoted cell (``a"b,"c`` LF ``d"``, its LF quoted after two quotes) is split again on.
+    """
+    text, separator, quote = body
+    whole = _split_frame(text.encode(), separator, quote, strict=strict, closing=closing)
+    assert _same_split(
+        _split_frame(text.encode(), separator, quote, strict=strict, closing=closing, piece=piece), whole
+    )
+    if closing is None:
+        reference = _reference(text, separator, quote, strict=strict)
+    else:
+        reference = _closed_reference(text, separator, quote, strict=strict, closing=closing)
+    assert _native_split(text, separator, quote, strict=strict, closing=closing, piece=piece) == reference
+
+
+def _row(row: int) -> bytes:
+    """Return a row of a kind a cut may fall in: a quoted cell over lines, a doubled quote, a quote in an unquoted cell,
+    a CRLF, a lone CR, a blank line.
+    """
+    kinds = [
+        b"%d,plain,1.5\n",
+        b'%d,"two\nlines",2\n',
+        b'%d,"a ""quoted"" word",3\r\n',
+        b"%d,5'10\",4\n",
+        b'%d,"\n\n\n",5\n',
+        b"%d,lone\rcr,6\n",
+    ]
+    return b"\n" if row % 97 == 0 else kinds[row % len(kinds)] % row
+
+
+_ROWS = b"n,text,value\n" + b"".join(map(_row, range(1, 80_000)))
+
+
+@pytest.mark.parametrize(
+    ("body", "strict", "closing"),
+    [
+        (_ROWS, True, None),
+        (_ROWS, False, None),
+        (_ROWS[:1_000_000] + b'x,"y"z\n' + _ROWS[1_000_000:], True, None),
+        (_ROWS + b'"left open\n', True, None),
+        (b"a,b,\n" * 200_000 + b"a,b\n" + b"a,b,\n" * 100_000, True, "always"),
+        (b"a\n" * 600_000 + b"," * 300_000 + b"\n", True, None),
+    ],
+    ids=["rows", "loose", "misquoted", "cut", "unclosed", "too wide"],
+)
+def test_split_csv_splits_a_body_of_a_mib_or_more_a_piece_a_core_as_split_whole(
+    body: bytes,
+    strict: bool,  # noqa: FBT001
+    closing: str | None,
+) -> None:
+    """A body of 1 MiB or more is split in a piece a core, on threads, each a batch: as split whole, its refusal too.
+
+    Its rows are of every kind a cut may fall in, two in five of its line breaks inside quoted cells. A refusal is the
+    first piece's to refuse from a row's start, numbered by its line in the body; a grid past its bound is refused by
+    the body split whole.
+    """
+    whole = _split_frame(body, ",", '"', strict=strict, closing=closing, piece=len(body))
+    cut = _split_frame(body, ",", '"', strict=strict, closing=closing)
+    assert _same_split(cut, whole)
+    if isinstance(cut, pl.DataFrame) and (os.process_cpu_count() or 1) > 1:
+        assert cut.n_chunks() > 1
+
+
+def test_split_csv_refuses_a_piece_of_no_bytes() -> None:
+    with pytest.raises(ValueError, match=r"^a piece holds a byte or more$"):
+        _native.split_csv(b"a", ",", '"', True, piece=0)  # noqa: FBT003
+
+
 def test_split_csv_refuses_a_separator_of_two_characters() -> None:
     with pytest.raises(ValueError, match="one character"):
         _native.split_csv(b"a", ",,", '"', True)  # noqa: FBT003
@@ -204,6 +306,55 @@ def test_split_csv_refuses_a_closing_of_another_word() -> None:
 def test_split_csv_refuses_a_body_not_utf8() -> None:
     with pytest.raises(UnicodeDecodeError, match="can't decode byte 0xff in position 0"):
         _native.split_csv(b"\xff", ",", '"', True)  # noqa: FBT003
+
+
+def test_the_bound_s_figures_are_the_native_core_s() -> None:
+    """The bound a body is split to, which ``Cut`` and ``Noted`` hold their grids to beside the splitter, reads its
+    figures here.
+    """
+    figures = (_native.CELLS_A_BYTE, _native.FEWEST_CELLS, _native.COLUMN_CELLS)
+    charges = (_native.CUT_COLUMN_CELLS, _native.NOTED_COLUMN_CELLS, _native.SHEET_COLUMN_CELLS)
+    text = (_native.TEXT_A_BYTE, _native.FEWEST_TEXT)
+    assert (*figures, *charges, *text) == (4, 1 << 20, 512, 1408, 1280, 704, 256, 1 << 24)
+
+
+def _padded(rows: int, width: int) -> bytes:
+    """Return a header, a row of *width* empty cells and short rows, *rows* in all: a grid its rows pad to *width*."""
+    return b"a\n" + b"," * (width - 1) + b"\n" + b"x\n" * (rows - 2)
+
+
+@pytest.mark.parametrize(
+    ("body", "past", "row"),
+    [
+        # Under 256 KiB, 2^20 cells: 512 rows and 512 for the columns, by 1024; a row more, or a column.
+        (_padded(512, 1024), [_padded(513, 1024), _padded(512, 1025)], 2),
+        # 4 a byte past it: (200,000 + 512) x 7 cells, under 4 x 400,005 bytes; a column more passes 4 x 400,006.
+        (_padded(200_000, 7), [_padded(200_000, 8)], 2),
+        # A row of commas alone, a cell a byte: (1 + 512) x 2,044 cells, under 2^20; a column more passes it.
+        (b"," * 2_043 + b"\n", [b"," * 2_044 + b"\n"], 1),
+    ],
+    ids=["ragged", "4 a byte", "one wide row"],
+)
+def test_split_csv_splits_a_grid_to_its_bound_and_refuses_the_row_widening_it_past(
+    body: bytes, past: list[bytes], row: int
+) -> None:
+    """The grid, its rows padded to the widest and each column 512 cells more (what a read spends on a column), holds
+    at most 4 cells a byte of the body, and 2^20 for one under 256 KiB. The widest row is refused once the grid would
+    pass them, before it pads.
+    """
+    rows, width = body.count(b"\n"), body.split(b"\n")[row - 1].count(b",") + 1
+    frame = pl.DataFrame(_native.split_csv(body, ",", '"', True))  # noqa: FBT003
+    assert (frame.height, frame.width - 3) == (rows, width)
+    assert (rows + 512) * width <= max(1 << 20, 4 * len(body))
+    for wider in past:
+        with pytest.raises(_native.SplitError) as raised:
+            _native.split_csv(wider, ",", '"', True)  # noqa: FBT003
+        cells = max(1 << 20, 4 * len(wider))
+        assert raised.value.args == (
+            f"widens the grid past the {cells} cells a body of {len(wider)} bytes is split into",
+            row,
+            "wide",
+        )
 
 
 def _by_lines(text: str) -> list[str]:
@@ -306,6 +457,15 @@ def test_type_plain_keeps_a_column_split_into_chunks_and_types_each_chunk() -> N
     frame = pl.concat([pl.DataFrame({"0": ["1", None]}), pl.DataFrame({"0": ["3"]})], rechunk=False)
     stream, refused = _native.type_plain(frame, [("n", "int", False)], [], True)  # noqa: FBT003
     assert (pl.DataFrame(stream)["n"].to_list(), refused) == ([1, None, 3], [])
+
+
+def test_type_plain_types_a_frame_whose_columns_are_chunked_apart() -> None:
+    # A column of two chunks beside one of one: no batch holds a chunk of each, so the frame is typed rechunked.
+    frame = pl.concat([pl.DataFrame({"0": ["1", None]}), pl.DataFrame({"0": ["3"]})], rechunk=False)
+    frame = frame.with_columns(pl.Series("1", ["x", "y", "z"]))
+    assert frame.n_chunks("all") == [2, 1]
+    stream, refused = _native.type_plain(frame, [("n", "int", False), ("t", "str", False)], [], True)  # noqa: FBT003
+    assert (pl.DataFrame(stream).rows(), refused) == ([(1, "x"), (None, "y"), (3, "z")], [])
 
 
 def test_type_plain_types_a_table_past_its_threads_threshold_as_polars_typed() -> None:
@@ -585,8 +745,13 @@ def test_read_moments_leaves_a_leap_second_and_a_zone_to_polars() -> None:
 
 
 def _read(body: bytes, nulls: list[str] | None = None) -> tuple[list[pl.DataFrame], int]:
-    *frames, first = _native.Workbook(body, 1 << 23, 1 << 30).read("S", nulls or [], 1 << 23, 16_384)
-    return [pl.DataFrame(frame) for frame in frames], first
+    """Return the sheet ``S`` of *body* as the native core reads it: its text, kinds, floats and moments, each a frame
+    of its columns (the core's one column of them, one after another, cut), and its first column's place.
+    """
+    cells, raw, first, width = _native.Workbook(body, 1 << 23, 1 << 30).read("S", nulls or [], 1 << 23, 16_384)
+    grid, rows = pl.DataFrame(cells), pl.DataFrame(raw).height
+    frames = [pl.DataFrame([column.slice(at * rows, rows).alias(str(at)) for at in range(width)]) for column in grid]
+    return frames, first
 
 
 def test_a_workbook_reads_each_cells_kind_text_and_value_at_once() -> None:
@@ -641,6 +806,44 @@ def test_a_workbooks_refusals_name_the_cell_and_carry_its_row() -> None:
     with pytest.raises(_native.SheetError) as caught:
         _read(day_60)
     assert caught.value.args == ("the cell A2 is Excel's day 60, 1900-02-29, which no calendar has", 2)
+
+
+def test_a_workbooks_sheets_text_is_held_in_all_as_they_are_read() -> None:
+    """The text its sheets hold is counted across them, as the cells they span are: a sheet of half the 16 MiB a small
+    workbook's sheets hold reads twice, and a third time not.
+    """
+    rows = "".join(f'<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>' for r in range(1, 513))
+    main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    parts = {
+        "xl/worksheets/sheet1.xml": f"<worksheet {main}><sheetData>{rows}</sheetData></worksheet>",
+        "xl/sharedStrings.xml": f"<sst {main}><si><t>{'a' * 8_192}</t></si></sst>",
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(workbook({"S": [["x"]]}))) as source, zipfile.ZipFile(out, "w") as archive:
+        for name in source.namelist():
+            archive.writestr(name, parts.pop(name, None) or source.read(name))
+        for name, part in parts.items():
+            archive.writestr(name, part)
+    body = out.getvalue()
+    book = _native.Workbook(body, 1 << 23, 1 << 30)
+    for _ in range(2):
+        book.read("S", [], 1 << 23, 16_384)
+    with pytest.raises(_native.SheetError) as caught:
+        book.read("S", [], 1 << 23, 16_384)
+    message, row = caught.value.args
+    assert (message.startswith("the cell A1 holds text past the 16777216 bytes"), row) == (True, 1)
+
+
+def test_a_sheets_rows_raw_text_is_its_cells_holding_a_kind_joined_by_tabs() -> None:
+    """Each row's raw text, the native core's, is what ``_raw`` joins of the frames: a cell of spaces alone or an error
+    cell a word for none names is empty in it, and its tabs end at its last cell holding a kind, a cell's own too.
+    """
+    rows = [[None, "Name", "N", None], [None, "  ", 7, "x\t"], [None] * 4, [None, "a", None, None], [None, None, 2.5]]
+    erred = swapped(workbook({"S": rows}), FIRST_SHEET, b"<v>2.5</v>", b"<v>#N/A</v>")
+    erred = swapped(erred, FIRST_SHEET, b'<c r="C5">', b'<c r="C5" t="e">')
+    text, kinds, _, _, raw, first = _excel._sheet(_excel._workbook(erred), "S", ["#N/A"])
+    assert (first, raw.name, raw.to_list()) == (1, "raw", ["Name\tN", "\t7\tx", "", "a", ""])
+    assert raw.equals(_raw(text, kinds))
 
 
 class _SdmxObservation(msgspec.Struct, frozen=True, gc=False):
@@ -1271,8 +1474,8 @@ def test_check_xls_decodes_a_shared_string_by_its_code_page_as_calamine_does(cod
     """
     globals_ = _biff(0x0042, struct.pack("<H", codepage))
     body, _ = _naming(_ASCII, 1, globals_)
-    text, *_ = _native.Workbook(body, 1 << 23, 1 << 30).read("S", [], 1 << 23, 16_384)
-    assert len(pl.DataFrame(text)["0"][0].encode()) == length
+    (text, *_), _ = _read(body)
+    assert len(text["0"][0].encode()) == length
     cells = _TEXT // (2 * length)
     assert _native.check_xls(_naming(_ASCII, cells, globals_)[0], 1 << 23, 16_384) is None
     assert _native.check_xls(_naming(_ASCII, cells + 1, globals_)[0], 1 << 23, 16_384) is not None

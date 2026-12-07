@@ -12,6 +12,7 @@ import math
 import pickle
 import re
 import struct
+import sys
 import typing
 import zipfile
 import zlib
@@ -22,6 +23,7 @@ import polars as pl
 import pytest
 
 import flatread as fr
+from flatread import _native
 from flatread import extend as fx
 from flatread._zip import _zip64_sizes
 from flatread.errors import (
@@ -323,6 +325,126 @@ def test_a_quote_left_open_at_the_end_was_cut(body: bytes, row: int) -> None:
     """Bodies polars' CSV reader panicked on: split as ``csv`` splits them, a cell open to their end."""
     with pytest.raises(TruncatedFileError, match=rf"^row {row}: unexpected end of data$"):
         fr.Reader(_Row, fr.Csv()).rows(body)
+
+
+class _Letter(msgspec.Struct, frozen=True, gc=False):
+    letter: Annotated[str, fr.Span(0, 1)]
+
+
+_PAST_4_GIB = r"^the body is 4294967296 bytes, past the 4294967295 \(4 GiB\) a body is split to$"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows commits the 4 GiB that bytes(2**32) asks for")
+def test_a_body_past_4_gib_is_refused_unread() -> None:
+    """A split's views reach their text at a 32-bit offset: a longer body is refused before it is read, not panicked on.
+
+    ``bytes(2**32)`` is zeros the OS lends a page at a time as they are touched, and the refusals touch none.
+    """
+    body = bytes(2**32)
+    with pytest.raises(_native.SplitError) as raised:
+        _native.split_csv(body, ",", '"', True)  # noqa: FBT003 (the native signature)
+    assert raised.value.args[1:] == (None, "long")
+    with pytest.raises(ReadError, match=_PAST_4_GIB):
+        _PAIRS.rows(body)
+    with pytest.raises(ReadError, match=_PAST_4_GIB):  # holding a NUL, its lines are split natively
+        fr.Reader(_Letter, fr.Fixed(), table=fr.Headerless()).rows(body)
+
+
+def test_the_refusal_of_a_body_past_4_gib_is_a_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both callers of the native splitter raise its refusal as ``ReadError``: on Windows too, the refusal stood in."""
+    message = "the body is 4294967296 bytes, past the 4294967295 (4 GiB) a body is split to"
+
+    def refused(*args: object) -> typing.NoReturn:
+        del args
+        raise _native.SplitError(message, None, "long")
+
+    monkeypatch.setattr(_native, "split_csv", refused)
+    with pytest.raises(ReadError, match=_PAST_4_GIB) as raised:
+        _PAIRS.rows(b"Name,Value\na,1\n")
+    assert type(raised.value) is ReadError
+    with pytest.raises(ReadError, match=_PAST_4_GIB) as raised:
+        fr.Reader(_Letter, fr.Fixed(), table=fr.Headerless()).rows(b"a\x00\n")
+    assert type(raised.value) is ReadError
+
+
+class _A(msgspec.Struct, frozen=True, gc=False):
+    a: Annotated[str | None, Label("a")]
+
+
+def test_a_ragged_csv_is_padded_to_its_bound_and_refused_past_it() -> None:
+    """A header, a row of 1023 commas and short rows: its 2^20 cells split, and a row more is refused before it pads.
+
+    Its rows padded to the widest, each column counted as 512 cells more, a CSV holds at most 4 cells a byte of it
+    (2^20 under 256 KiB). A row of 10,000 commas over 10,000 short rows, 29 KiB, held 1.7 GB before the finder refused
+    the wide row.
+    """
+    at = b"a\n" + b"," * 1023 + b"\n" + b"x\n" * 510
+    with pytest.raises(RaggedRowError, match=r"^row 2 has 1024 fields, not the header's 1$"):
+        fr.Reader(_A, fr.Csv()).rows(at)
+    for table in (fr.Header(), fr.Cut()):
+        with pytest.raises(
+            ReadError, match=r"^row 2 widens the grid past the 1048576 cells a body of 2048 bytes is split into$"
+        ) as raised:
+            fr.Reader(_A, fr.Csv(), table=table).rows(at + b"x\n")
+        assert type(raised.value) is ReadError
+        assert raised.value.row == 2
+
+
+def test_a_cut_holds_a_text_grid_to_what_it_spends_on_a_column() -> None:
+    """A cut spends some 22 KB on a column, three times what a header's read does: it counts 1,408 cells a column.
+
+    A grid of 743 columns over 3 rows reads; one of 744, which the splitter takes (``Header`` refuses its ragged row),
+    is past 2^20 cells for a cut and refused, naming its widest row.
+    """
+    assert fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(b"a\n" + b"," * 742 + b"\nx\n") == [_A("x")]
+    wider = b"a\n" + b"," * 743 + b"\nx\n"
+    with pytest.raises(RaggedRowError, match=r"^row 2 has 744 fields, not the header's 1$"):
+        fr.Reader(_A, fr.Csv()).rows(wider)
+    with pytest.raises(
+        ReadError, match=r"^row 2 widens the grid past the 1048576 cells a cut reads of a body of 748 bytes$"
+    ) as raised:
+        fr.Reader(_A, fr.Csv(), table=fr.Cut()).rows(wider)
+    assert type(raised.value) is ReadError
+    assert raised.value.row == 2
+
+
+def _noted(width: int) -> bytes:
+    return b"a\n" + b"," * (width - 1) + b"\nx\nSource: none\n"
+
+
+def test_a_noted_table_holds_a_text_grid_to_what_it_spends_on_a_column() -> None:
+    """A noted table passes over every column for its end and its notes, some 20 KB a column: 1,280 cells a column.
+
+    A grid of 816 columns over 4 rows is read (a header and no rows, here); one of 817 is refused, naming its widest
+    row.
+    """
+    with pytest.raises(EmptyBodyError, match=r"^the body is a header and no rows$"):
+        fr.Reader(_A, fr.Csv(), table=fr.Noted()).rows(_noted(816))
+    message = r"^row 2 widens the grid past the 1048576 cells a noted table reads of a body of 834 bytes$"
+    with pytest.raises(ReadError, match=message) as raised:
+        fr.Reader(_A, fr.Csv(), table=fr.Noted()).rows(_noted(817))
+    assert raised.value.row == 2
+
+
+@pytest.mark.parametrize(
+    ("body", "cells"),
+    [
+        (b"," * 24_999 + b"\n", 1 << 20),  # 24 KiB: read to its frame at a peak of 127 MiB, 580 MiB under Cut
+        (b"," * 99_999 + b"\n", 1 << 20),  # 98 KiB: 331 MiB, 2 GB under Cut
+        (b"," * 379_999 + b"\n" + b"x" * 619_999 + b"\n", 4_000_000),  # 1 MB: 957 MiB
+    ],
+    ids=["25,000", "100,000", "380,000"],
+)
+def test_a_csv_of_a_row_of_commas_is_refused_before_its_columns_are_built(body: bytes, cells: int) -> None:
+    """A row of commas, a column a byte, each column some 8 KB of a read: refused before its columns are built.
+
+    Each column counts as 512 cells, so the row widens the grid past the body's bound as its 2,045th column opens
+    (its 7,798th in the 1 MB body), the frame unbuilt.
+    """
+    message = rf"^row 1 widens the grid past the {cells} cells a body of {len(body)} bytes is split into$"
+    for table in (fr.Header(), fr.Cut()):
+        with pytest.raises(ReadError, match=message):
+            fr.Reader(_A, fr.Csv(), table=table).rows(body)
 
 
 class _Panicking:

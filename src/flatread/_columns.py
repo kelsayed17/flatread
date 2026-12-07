@@ -415,7 +415,8 @@ def _lines(body: bytes) -> pl.Series:
 
     A line ends at LF or CRLF, and a CR closing the body ends its last line; a blank line is an empty line. polars'
     reader splits a body holding no NUL on one (a thread a core, the fastest), and the native splitter one that holds
-    one: they split alike. No line is made a Python string, as ``decode`` and ``split`` would make each one.
+    one: they split alike, but for a body past 4 GiB, which the native splitter refuses (``ReadError``). No line is
+    made a Python string, as ``decode`` and ``split`` would make each one.
     """
     if _NUL.encode() not in body:
         try:
@@ -431,6 +432,8 @@ def _lines(body: bytes) -> pl.Series:
     except UnicodeDecodeError as e:
         msg = f"the body is not UTF-8: {e}"
         raise EncodingError(msg) from e
+    except _native.SplitError as e:  # a body past the 4 GiB a split reaches, refused unread
+        raise ReadError(e.args[0]) from e
     if body.endswith(b"\r"):  # a CR the splitter reads as the last line's text
         lines = pl.concat([lines.head(-1), lines.tail(1).str.strip_suffix("\r")])
     return lines
@@ -673,10 +676,11 @@ def _polars_moments(
         _read_period(cells, written_as, end=written.end) if period else _strptime(cells, dtype, written_as)
         for written_as, period in zip(formats, periods, strict=True)
     ]
-    # A period's pattern matches only its exact text; any other cell must be what strftime writes for its value, and
-    # polars reads the year 0 and years past 9999 (+10000), which no date of Python's is in.
+    # A period's pattern matches only its exact text, its year's four digits 0000 too; any other cell must be what
+    # strftime writes for its value, and polars reads the year 0 and years past 9999 (+10000): no date of Python's is
+    # in either.
     exact = [
-        values.is_not_null()
+        (values.is_not_null() & values.dt.year().is_between(dt.MINYEAR, dt.MAXYEAR)).fill_null(value=False)
         if period
         else (
             values.is_not_null()

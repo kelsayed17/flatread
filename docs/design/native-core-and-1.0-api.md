@@ -69,8 +69,11 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
 
 ### Native core (`rust/lib.rs` → `flatread._native`)
 
-- `split_csv(body, separator, quote, strict)` returns one Arrow record batch: the cell columns `0..w` (Utf8View, an
-  empty cell null, a short row padded with nulls), and `width`, `raw` and `number` per row. A row is what
+- `split_csv(body, separator, quote, strict)` returns an Arrow record batch a piece: the cell columns `0..w` (Utf8View,
+  an empty cell null, a short row padded with nulls), and `width`, `raw` and `number` per row. A body of 1 MiB or more
+  is cut in a piece a core, each after a LF and split on its own thread as though a row starts there; a row a cut fell
+  inside (a quoted cell over lines) is split again on, to the next row's start the pieces' splits share, so the rows
+  are the whole body's. A row is what
   `csv.reader` reads from the body's lines split at LF: CRLF ends a line, and a lone CR is cell text. A quoted cell
   may span lines, and a doubled quote is one quote. In strict mode, a character after a closing quote other than the
   separator or a line end raises; in loose mode (`misquoted`), it is text, and a quoted cell open at the end runs to
@@ -89,7 +92,9 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   is polars' to read.
 - `Workbook(body)`, an `.xlsx` or an `.xls` (BIFF5, BIFF8) open in calamine, and its `read(name, nulls, cells,
   columns)`: one parse of a sheet into its grid's text, kinds (a byte a cell, read as an Enum of the `Kind` values),
-  floats and moments, each an Arrow batch of its columns, from row 1 and the first column holding a cell. An `.xlsx`
+  floats and moments, from row 1 and the first column holding a cell, one Arrow batch of its columns one after another
+  (each frame's columns are slices of it: an Arrow column of its own cost a column a kilobyte and more), and each
+  row's raw text, its cells holding a kind joined by tabs to the last. An `.xlsx`
   sheet is streamed cell by cell (`worksheet_cells_reader`), so a span it declares allocates nothing and one its cells
   make past *cells* cells or *columns* columns (Python's caps, 2^23 and 16,384) is refused as it is found; an `.xls`
   is bounded before calamine builds it, by the records calamine reads of the stream cfb reads it: each sheet's cells

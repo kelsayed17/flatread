@@ -1,9 +1,11 @@
 //! Record batches across the Arrow `PyCapsule` interface, with no copy and no polars crate: [`Stream`] hands batches
 //! to polars (`pl.DataFrame(stream)`), [`import`] takes a frame's batches from it.
 
-use arrow_array::ffi_stream::{FFI_ArrowArrayStream, RecordBatchStreamReader};
-use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
-use arrow_schema::SchemaRef;
+use std::sync::Arc;
+
+use arrow_array::ffi_stream::{ArrayStreamReader, FFI_ArrowArrayStream};
+use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchIterator, RecordBatchOptions};
+use arrow_schema::{Schema, SchemaRef};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
@@ -36,19 +38,37 @@ impl Stream {
     }
 }
 
-/// The record batches of *frame*, any object exporting `__arrow_c_stream__` (a polars `DataFrame`), and their schema.
+/// The record batches of *frame*, a polars `DataFrame`, and their schema: a batch a chunk, where its columns are
+/// chunked alike, as a frame read from a stream of batches is (a CSV split in pieces), and one batch of each column
+/// rechunked otherwise. A frame's own `__arrow_c_stream__` would copy each column into one chunk first; a column's
+/// exports its chunks as they lie.
 pub fn import(frame: &Bound<'_, PyAny>) -> PyResult<(Vec<RecordBatch>, SchemaRef)> {
-    let capsule = frame.call_method0("__arrow_c_stream__")?.cast_into::<PyCapsule>()?;
-    let pointer = capsule.pointer_checked(Some(NAME))?;
-    // SAFETY: the capsule is an `arrow_array_stream`, its pointer (checked non-null) the `ArrowArrayStream` its
-    // exporter made, as the PyCapsule interface specifies; `from_raw` moves the stream out, leaving the released,
-    // empty one the capsule's destructor then skips.
-    #[allow(unsafe_code)]
-    let reader = unsafe { RecordBatchStreamReader::from_raw(pointer.as_ptr().cast()) }
-        .map_err(|e| PyValueError::new_err(format!("the frame's Arrow stream: {e}")))?;
-    let schema = reader.schema();
-    let batches = reader
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| PyValueError::new_err(format!("the frame's Arrow stream: {e}")))?;
+    let failed = |e: arrow_schema::ArrowError| PyValueError::new_err(format!("the frame's Arrow stream: {e}"));
+    let (mut fields, mut columns) = (Vec::new(), Vec::new());
+    for column in frame.call_method0("get_columns")?.try_iter()? {
+        let capsule = column?.call_method0("__arrow_c_stream__")?.cast_into::<PyCapsule>()?;
+        let pointer = capsule.pointer_checked(Some(NAME))?;
+        // SAFETY: the capsule is an `arrow_array_stream`, its pointer (checked non-null) the `ArrowArrayStream` its
+        // exporter made, as the PyCapsule interface specifies; `from_raw` moves the stream out, leaving the released,
+        // empty one the capsule's destructor then skips.
+        #[allow(unsafe_code)]
+        let reader = unsafe { ArrayStreamReader::from_raw(pointer.as_ptr().cast()) }.map_err(failed)?;
+        fields.push(Arc::clone(arrow_array::ArrayReader::field(&reader)));
+        columns.push(reader.collect::<Result<Vec<ArrayRef>, _>>().map_err(failed)?);
+    }
+    let lengths: Vec<usize> = columns.first().map(|chunks| chunks.iter().map(Array::len).collect()).unwrap_or_default();
+    if columns.iter().any(|chunks| !chunks.iter().map(Array::len).eq(lengths.iter().copied())) {
+        return import(&frame.call_method0("rechunk")?);
+    }
+    let schema = Arc::new(Schema::new(fields));
+    let batches = lengths
+        .iter()
+        .enumerate()
+        .map(|(at, &rows)| {
+            let options = RecordBatchOptions::new().with_row_count(Some(rows));
+            let chunks = columns.iter().map(|chunks| Arc::clone(&chunks[at])).collect();
+            RecordBatch::try_new_with_options(Arc::clone(&schema), chunks, &options).map_err(failed)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     Ok((batches, schema))
 }

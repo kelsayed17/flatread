@@ -14,7 +14,7 @@ import itertools
 import typing
 from typing import Final
 
-from flatread import _excel
+from flatread import _excel, _native
 from flatread.errors import ReadError
 
 #: The BIFF records calamine reads as it opens a workbook: the globals' BOUNDSHEETs, each placing a sheet in the stream,
@@ -39,9 +39,6 @@ _ARRAY: Final = 0x0221
 _BIFF_CELLS: Final = frozenset({_FORMULA, _MULRK, 0x00D6, 0x0203, 0x0204, 0x0205, 0x027E})
 #: The columns past which calamine looks a shared formula's range up for each cell it covers by a scan of them all.
 _WIDE: Final = 64
-#: The bytes of text a workbook's sheets hold at most for each of its bytes, and however few its bytes.
-_TEXT_A_BYTE: Final = 256
-_FEWEST_TEXT: Final = 1 << 24
 #: An Excel 97 workbook's code page, UTF-16's.
 _UTF_16: Final = 1200
 
@@ -108,7 +105,7 @@ def check(stream: bytes, size: int) -> None:
             break
     places.sort()
     total = text = 0
-    most = max(_FEWEST_TEXT, _TEXT_A_BYTE * size)
+    most = max(_native.FEWEST_TEXT, _native.TEXT_A_BYTE * size)  # the native core's own figures
     for place, stop in itertools.pairwise([*places, len(stream)]):
         if place < at:  # at: where the globals end
             _overlap()

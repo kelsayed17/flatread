@@ -33,7 +33,8 @@ create_exception!(
     SplitError,
     PyValueError,
     "A body `csv` refuses: args are the message, the first line of the row refused (from 1), and why: `cut` inside a \
-     quoted cell, `misquoted`, or `unclosed` by its closing separator."
+     quoted cell, `misquoted`, `unclosed` by its closing separator, or `wide`, a row widening the grid past the body's \
+     bound; or `long`, a body past 4 GiB, its row `None`."
 );
 
 create_exception!(
@@ -47,7 +48,7 @@ create_exception!(
 /// A workbook open in calamine (`rust/sheet.rs`), read a sheet at a time: an `.xlsx`, or an `.xls` (BIFF5 or BIFF8),
 /// beside the cells the sheets read of it span.
 #[pyclass(module = "flatread._native", frozen)]
-struct Workbook(std::sync::Mutex<(sheet::Book, usize)>);
+struct Workbook(std::sync::Mutex<(sheet::Book, usize, usize)>, usize);
 
 #[pymethods]
 impl Workbook {
@@ -57,8 +58,9 @@ impl Workbook {
     #[new]
     fn new(py: Python<'_>, body: &Bound<'_, PyBytes>, strings: usize, inflated: u64) -> PyResult<Self> {
         let body: Arc<[u8]> = Arc::from(body.as_bytes()); // the one copy of it the workbook keeps
+        let bytes = body.len();
         let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
-        Ok(Self(std::sync::Mutex::new((book, 0))))
+        Ok(Self(std::sync::Mutex::new((book, 0, 0)), bytes))
     }
 
     /// The workbook's sheets' names, in order.
@@ -68,12 +70,15 @@ impl Workbook {
         Ok(book.0.sheet_names())
     }
 
-    /// Read the sheet *name*: its text, kinds (a byte a cell, its kind's place among text, number, bool and moment),
-    /// floats and moments, each an Arrow stream of the columns `0`, `1`, ..., and the place of its first column on the
-    /// sheet (`A` is 0). *nulls* are the reader's words for none, which an error cell may be; a sheet holds at most
-    /// *cells* cells, its rows by its columns, and *columns* columns, and the sheets read of the workbook *cells* cells
-    /// in all. Raises `SheetError` for a cell no reading takes or a span past those bounds, and `ValueError`,
-    /// calamine's message, for a sheet that will not load.
+    /// Read the sheet *name*: its cells, an Arrow stream of their `text`, `kind` (a byte, its kind's place among text,
+    /// number, bool and moment), `float` and `moment`, its columns' one after another, each its rows'; each row's text
+    /// (`raw`, its cells holding a kind joined by tabs to the last), a stream; the place of its first column on the sheet
+    /// (`A` is 0); and its columns. *nulls* are the reader's words for none, which an error cell may be; a sheet holds
+    /// at most *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as
+    /// `SHEET_COLUMN_CELLS` more, at most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`),
+    /// and the sheets read of the workbook *cells* cells in all, and their text, each cell's counted twice, at most
+    /// `TEXT_A_BYTE` bytes a byte of the workbook (`FEWEST_TEXT` for less). Raises `SheetError` for a cell no reading
+    /// takes or a span or text past those bounds, and `ValueError`, calamine's message, for a sheet that will not load.
     fn read(
         &self,
         py: Python<'_>,
@@ -81,19 +86,19 @@ impl Workbook {
         nulls: Vec<String>,
         cells: usize,
         columns: usize,
-    ) -> PyResult<(Stream, Stream, Stream, Stream, u32)> {
-        let bounds = sheet::Bounds { cells, columns };
+    ) -> PyResult<(Stream, Stream, u32, usize)> {
+        let bounds = sheet::Bounds { cells, columns, bytes: self.1 };
         let read = py
             .detach(|| {
-                let (book, spanned) = &mut *self.0.lock()?;
-                sheet::read(book, name, &nulls, bounds, spanned)
+                let (book, spanned, text) = &mut *self.0.lock()?;
+                sheet::read(book, name, &nulls, bounds, spanned, text)
             })
             .map_err(raised)?;
-        let [text, kinds, floats, moments] = read.frames.map(|batch| {
+        let [cells, raw] = [read.cells, read.raw].map(|batch| {
             let schema = batch.schema();
             Stream::new(vec![batch], schema)
         });
-        Ok((text, kinds, floats, moments, read.first))
+        Ok((cells, raw, read.first, read.columns))
     }
 }
 
@@ -102,7 +107,7 @@ impl Workbook {
 /// sheets to *cells* cells in all, and the text their shared strings and shared formulas make to 256 bytes a byte.
 #[pyfunction]
 fn check_xls(py: Python<'_>, body: &[u8], cells: usize, columns: usize) -> Option<String> {
-    py.detach(|| xls::check(body, sheet::Bounds { cells, columns }).err())
+    py.detach(|| xls::check(body, sheet::Bounds { cells, columns, bytes: body.len() }).err())
 }
 
 /// A sheet's or a workbook's refusal as `SheetError`, its message and its row; calamine's own error as `ValueError`.
@@ -115,15 +120,18 @@ fn raised(failure: Failure) -> PyErr {
 
 /// Split *body*, UTF-8 text, into its rows of cells as `csv.reader` reads its lines split at LF.
 ///
-/// Returns an Arrow stream of one batch: the cell columns `0`, `1`, ... (an empty cell null, a row narrower than the
-/// widest padded with nulls), then `width` (each row's cells, a blank line's 1), `raw` (its text, less its line break)
-/// and `number` (its first line, from 1). *closing* is a separator closing the lines, past their last cell, whose
-/// empty cell is no cell: `always` (every line's, refusing a row without it or a quoted cell spanning lines),
-/// `sometimes` (a row's where its line ends with it), or `None`. Raises `SplitError` for a body `csv` refuses under
-/// *strict*, or *closing* refuses, `UnicodeDecodeError` for a body not UTF-8 (as `bytes.decode` raises it), and
-/// `ValueError` for a separator or quote that is not one character, or another *closing*.
+/// Returns an Arrow stream of a batch a piece the body is split in (`rust/csv.rs`), each the cell columns `0`, `1`, ...
+/// (an empty cell null, a row narrower than the widest padded with nulls), then `width` (each row's cells, a blank
+/// line's 1), `raw` (its text, less its line break) and `number` (its first line, from 1). A body of 1 MiB or more is
+/// split in a piece a core; *piece*, a test's, cuts every body in pieces of that many bytes or more. *closing* is a
+/// separator closing the lines, past their last cell, whose empty cell is no cell: `always` (every line's, refusing a
+/// row without it or a quoted cell spanning lines), `sometimes` (a row's where its line ends with it), or `None`.
+/// Raises `SplitError` for a body `csv` refuses under *strict*, or *closing* refuses, a body whose grid, its rows
+/// padded to the widest, would pass its bound (`csv::bound`), or one past 4 GiB, `UnicodeDecodeError` for a body not
+/// UTF-8 (as `bytes.decode` raises it), and `ValueError` for a separator or quote that is not one character, or another
+/// *closing*.
 #[pyfunction]
-#[pyo3(signature = (body, separator, quote, strict, closing = None))]
+#[pyo3(signature = (body, separator, quote, strict, closing = None, *, piece = None))]
 fn split_csv(
     py: Python<'_>,
     body: &Bound<'_, PyBytes>,
@@ -131,9 +139,13 @@ fn split_csv(
     quote: Option<&str>,
     strict: bool,
     closing: Option<&str>,
+    piece: Option<usize>,
 ) -> PyResult<Stream> {
     if separator.chars().count() != 1 || quote.is_some_and(|q| q.chars().count() != 1) {
         return Err(PyValueError::new_err("the separator and the quote are each one character"));
+    }
+    if piece == Some(0) {
+        return Err(PyValueError::new_err("a piece holds a byte or more"));
     }
     let closing = match closing {
         None => csv::Closing::Never,
@@ -143,15 +155,21 @@ fn split_csv(
             return Err(PyValueError::new_err(format!("a closing separator is always or sometimes, not {other}")));
         }
     };
-    let Ok(text) = std::str::from_utf8(body.as_bytes()) else {
+    let bytes = body.as_bytes();
+    if u32::try_from(bytes.len()).is_err() {
+        // A view reaches its cell's text at a 32-bit offset: refused before the UTF-8 check reads the body.
+        let message = format!("the body is {} bytes, past the {} (4 GiB) a body is split to", bytes.len(), u32::MAX);
+        return Err(SplitError::new_err((message, None::<i64>, "long")));
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
         // Python's own decoder raises the error, naming the byte as `bytes.decode` names it.
         body.call_method1("decode", ("utf-8",))?;
         return Err(PyValueError::new_err("the body is not UTF-8"));
     };
-    match py.detach(|| csv::split(text, separator, quote, strict, closing)) {
-        Ok(batch) => {
-            let schema = batch.schema();
-            Ok(Stream::new(vec![batch], schema))
+    match py.detach(|| csv::split(text, separator, quote, strict, closing, piece)) {
+        Ok(batches) => {
+            let schema = batches[0].schema();
+            Ok(Stream::new(batches, schema))
         }
         Err(Refusal::Expected { row }) => {
             let quote = quote.unwrap_or("\"");
@@ -160,6 +178,11 @@ fn split_csv(
         Err(Refusal::Cut { row }) => Err(SplitError::new_err(("unexpected end of data", row, "cut"))),
         Err(Refusal::Unclosed { row }) => {
             Err(SplitError::new_err(("does not end with its closing separator", row, "unclosed")))
+        }
+        Err(Refusal::Wide { row }) => {
+            let (bytes, cells) = (text.len(), csv::bound(text.len()));
+            let message = format!("widens the grid past the {cells} cells a body of {bytes} bytes is split into");
+            Err(SplitError::new_err((message, row, "wide")))
         }
     }
 }
@@ -433,6 +456,16 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Workbook>()?;
     m.add("SheetError", m.py().get_type::<SheetError>())?;
     m.add("SplitError", m.py().get_type::<SplitError>())?;
+    // The bound a body is split to (`csv::bound`), which a finder spending more on a column holds its grid to too.
+    m.add("CELLS_A_BYTE", csv::CELLS_A_BYTE)?;
+    m.add("FEWEST_CELLS", csv::FEWEST_CELLS)?;
+    m.add("COLUMN_CELLS", csv::COLUMN)?;
+    m.add("CUT_COLUMN_CELLS", csv::CUT_COLUMN)?;
+    m.add("NOTED_COLUMN_CELLS", csv::NOTED_COLUMN)?;
+    m.add("SHEET_COLUMN_CELLS", csv::SHEET_COLUMN)?;
+    // The text a workbook's sheets hold (`csv::text_bound`), each cell's counted twice.
+    m.add("TEXT_A_BYTE", csv::TEXT_A_BYTE)?;
+    m.add("FEWEST_TEXT", csv::FEWEST_TEXT)?;
     sdmx::register(m)?;
     Ok(())
 }

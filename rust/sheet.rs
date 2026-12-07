@@ -20,7 +20,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use arrow_array::builder::{Float64Builder, StringViewBuilder, TimestampMicrosecondBuilder, UInt8Builder};
-use arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use calamine::{Data, DataRef, Reader, Xls, Xlsx};
 
@@ -32,6 +32,10 @@ use crate::xlsx::{self, Limits};
 pub struct Bounds {
     pub cells: usize,
     pub columns: usize,
+    /// The workbook's bytes: a grid's rows, each of its columns counted as what a read spends on it beside its cells
+    /// ([`crate::csv::SHEET_COLUMN`]), are held to the cells a CSV body of as many bytes is split into
+    /// ([`crate::csv::bound`]).
+    pub bytes: usize,
 }
 
 /// Milliseconds in a day, and the days from Excel's day 0, 1899-12-30, to the Unix epoch.
@@ -109,6 +113,28 @@ enum Value<'a> {
     Blank,
 }
 
+impl Value<'_> {
+    /// The bytes of the cell's text as the grid writes it, at most: a number's whole digits and its sign (a byte more,
+    /// for `log10`'s rounding), 2 for a zero and 24 for any other (a fraction's most, plain or scientific).
+    fn text_len(&self) -> usize {
+        match self {
+            Value::Text(text) => text.len(),
+            Value::Number(number) if *number == 0.0 => 2,
+            Value::Number(number) if number.fract() == 0.0 => digits(*number) + 2,
+            Value::Number(_) => 24,
+            Value::Bool(_) => 5,
+            Value::Moment(_) => 23,
+            Value::Blank => 0,
+        }
+    }
+}
+
+/// The digits of the whole number *number*, not 0, or one fewer where `log10` rounds a power of ten's down.
+#[expect(clippy::cast_sign_loss, reason = "a whole number not 0 is 1 or more apart from 0: its log10 is 0 or more")]
+fn digits(number: f64) -> usize {
+    number.abs().log10() as usize + 1
+}
+
 /// The cells of one column of the sheet, each by its row from 0, in the order the sheet writes them.
 #[derive(Default)]
 struct Column<'a> {
@@ -118,7 +144,8 @@ struct Column<'a> {
     ordered: bool,
 }
 
-/// The cells of a sheet, column by column, as they are found, and the cells the workbook's sheets read before it span.
+/// The cells of a sheet, column by column, as they are found, and the cells the workbook's sheets read before it span
+/// and the text they hold, this sheet's cells' with them (`text`, each cell's counted twice, [`crate::csv::text_bound`]).
 struct Cells<'a> {
     columns: Vec<Column<'a>>,
     rows: usize,
@@ -129,6 +156,7 @@ struct Cells<'a> {
     is_1904: bool,
     bounds: Bounds,
     spanned: usize,
+    text: usize,
 }
 
 /// The name Excel gives the cell at *row* and column *at* (both from 0): `A1`.
@@ -144,8 +172,9 @@ fn address(row: u32, at: u32) -> String {
 }
 
 impl<'a> Cells<'a> {
-    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds, spanned: usize) -> Self {
-        Self { columns: Vec::new(), rows: 0, first: usize::MAX, last: 0, held: 0, nulls, is_1904, bounds, spanned }
+    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds, spanned: usize, text: usize) -> Self {
+        let (columns, first) = (Vec::new(), usize::MAX);
+        Self { columns, rows: 0, first, last: 0, held: 0, nulls, is_1904, bounds, spanned, text }
     }
 
     /// The cells the sheet's grid spans: its rows by its columns.
@@ -158,7 +187,7 @@ impl<'a> Cells<'a> {
         let (rows, first, last) =
             (self.rows.max(row as usize + 1), self.first.min(at as usize), self.last.max(at as usize));
         let columns = last - first + 1;
-        let Bounds { cells, columns: most } = self.bounds;
+        let Bounds { cells, columns: most, bytes } = self.bounds;
         if columns > most || rows * columns > cells {
             let message = format!(
                 "a sheet of the workbook spans {rows} rows by {columns} columns, past the {cells} cells and {most} \
@@ -185,7 +214,30 @@ impl<'a> Cells<'a> {
             );
             return Err(Failure::Refused(message, Some(row + 1)));
         }
-        (self.rows, self.first, self.last) = (rows, first, last);
+        // A few cells far apart span a grid a read spends some 11 KB a column on beside its cells: some 170 MiB for a
+        // workbook of 2 KB spanning 16,384 columns. A cell past Excel's sheet is refused first, as no workbook's.
+        let wide = crate::csv::bound(bytes);
+        if (rows + crate::csv::SHEET_COLUMN).saturating_mul(columns) > wide {
+            let column = crate::csv::SHEET_COLUMN;
+            let message = format!(
+                "a sheet of the workbook spans {rows} rows by {columns} columns, past the {wide} cells a workbook of \
+                 {bytes} bytes is read to, each column counted as {column} more"
+            );
+            return Err(Failure::Refused(message, None));
+        }
+        // A cell's text is held twice, in its column and its row's raw text, and a shared string, held once, is the text
+        // of every cell naming it: counted before the cell is kept, so a sheet past the bound builds no grid of it.
+        let text = self.text + 2 * value.text_len();
+        let most = crate::csv::text_bound(bytes);
+        if text > most {
+            let message = format!(
+                "the cell {} holds text past the {most} bytes the sheets of a workbook of {bytes} bytes are read to, \
+                 each cell's counted twice (its row's raw text copies it)",
+                address(row, at)
+            );
+            return Err(Failure::Refused(message, Some(row + 1)));
+        }
+        (self.rows, self.first, self.last, self.text) = (rows, first, last, text);
         self.held += 1;
         if self.columns.len() <= at as usize {
             self.columns.resize_with(at as usize + 1, || Column { cells: Vec::new(), ordered: true });
@@ -364,15 +416,20 @@ fn integer(number: i64) -> f64 {
     number as f64
 }
 
-/// The grid of a sheet read: its text, kinds (each cell's a byte, [`TEXT`] to [`MOMENT`]), floats and moments, each a
-/// batch of the columns `0`, `1`, ..., and the place of its first column on the sheet (`A` is 0).
+/// The grid of a sheet read: its cells, column after column from its first, each column's rows from row 1 to its last
+/// (`cells`: each cell's `text`, `kind`, a byte, [`TEXT`] to [`MOMENT`], `float` and `moment`, one batch `columns`
+/// times the rows long, so a column costs no arrays of its own), each row's text (`raw`: its cells holding a kind,
+/// joined by tabs to the last), and the place of its first column on the sheet (`A` is 0).
 pub struct Grid {
-    pub frames: [RecordBatch; 4],
+    pub cells: RecordBatch,
+    pub raw: RecordBatch,
     pub first: u32,
+    pub columns: usize,
 }
 
 /// Read the sheet *name* of *book* into its grid, within *bounds*, and add the cells it spans to *spanned*, the cells
-/// its sheets read before span, which with it are held to `bounds.cells`; *nulls* are the reader's words for none,
+/// its sheets read before span, which with it are held to `bounds.cells`, and the text it holds to *text*, theirs,
+/// which with it is held to [`crate::csv::text_bound`] of `bounds.bytes`; *nulls* are the reader's words for none,
 /// which an error cell may be.
 pub fn read(
     book: &mut Book,
@@ -380,13 +437,14 @@ pub fn read(
     nulls: &[String],
     bounds: Bounds,
     spanned: &mut usize,
+    text: &mut usize,
 ) -> Result<Grid, Failure> {
     match book {
         Book::Xlsx { book, opened, limits } => {
             xlsx::sheet(opened, name, *limits).map_err(|message| Failure::Refused(message, None))?;
             let is_1904 = book.has_1904_epoch();
             let mut reader = book.worksheet_cells_reader(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned, *text);
             while let Some(cell) = reader.next_cell()? {
                 let (row, at) = cell.get_position();
                 let value = match cell.get_value() {
@@ -403,13 +461,13 @@ pub fn read(
                 };
                 cells.keep(row, at, value)?;
             }
-            *spanned += cells.span();
+            (*spanned, *text) = (*spanned + cells.span(), cells.text);
             Ok(cells.grid())
         }
         Book::Xls(book) => {
             let is_1904 = book.has_1904_epoch();
             let range = book.worksheet_range(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned, *text);
             let (top, left) = range.start().unwrap_or((0, 0));
             for (row, at, data) in range.used_cells() {
                 let (row, at) = (top + row as u32, left + at as u32);
@@ -426,19 +484,24 @@ pub fn read(
                 };
                 cells.keep(row, at, value)?;
             }
-            *spanned += cells.span();
+            (*spanned, *text) = (*spanned + cells.span(), cells.text);
             Ok(cells.grid())
         }
     }
 }
 
 impl Cells<'_> {
-    /// The grid of the cells kept: each column from the first holding a cell, each of the rows to the last.
+    /// The grid of the cells kept: each column from the first holding a cell, each of the rows to the last, one after
+    /// another in the same four arrays. A column's own builders cost it up to 18 KB beside its cells: a string view
+    /// builder takes a block of 16 KiB for its first text past 12 bytes.
     fn grid(mut self) -> Grid {
         let rows = self.rows;
         let (first, count) = if self.held == 0 { (0, 0) } else { (self.first, self.last - self.first + 1) };
-        let mut builders: Vec<(StringViewBuilder, UInt8Builder, Float64Builder, TimestampMicrosecondBuilder)> =
-            Vec::with_capacity(count);
+        let cells = rows * count;
+        let mut texts = StringViewBuilder::with_capacity(cells);
+        let mut kinds = UInt8Builder::with_capacity(cells);
+        let mut floats = Float64Builder::with_capacity(cells);
+        let mut moments = TimestampMicrosecondBuilder::with_capacity(cells);
         let (mut digits, mut text) = (ryu::Buffer::new(), String::new());
         for at in first..first + count {
             let mut column = std::mem::take(self.columns.get_mut(at).unwrap_or(&mut Column::default()));
@@ -454,10 +517,6 @@ impl Cells<'_> {
                 }
                 column.cells = kept;
             }
-            let mut texts = StringViewBuilder::with_capacity(rows);
-            let mut kinds = UInt8Builder::with_capacity(rows);
-            let mut floats = Float64Builder::with_capacity(rows);
-            let mut moments = TimestampMicrosecondBuilder::with_capacity(rows);
             let mut filled = 0;
             for (row, value) in column.cells {
                 for _ in filled..row as usize {
@@ -503,32 +562,36 @@ impl Cells<'_> {
             kinds.append_nulls(rows - filled);
             floats.append_nulls(rows - filled);
             moments.append_nulls(rows - filled);
-            builders.push((texts, kinds, floats, moments));
         }
-        let frame = |dtype: DataType, arrays: Vec<ArrayRef>| {
-            let fields: Vec<_> = (0..count).map(|at| Field::new(at.to_string(), dtype.clone(), true)).collect();
-            let options = RecordBatchOptions::new().with_row_count(Some(rows));
-            RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), arrays, &options)
-                .expect("each column is of the frame's type and its rows")
-        };
-        let mut texts = Vec::with_capacity(count);
-        let mut kinds = Vec::with_capacity(count);
-        let mut floats = Vec::with_capacity(count);
-        let mut moments = Vec::with_capacity(count);
-        for (mut text, mut kind, mut float, mut moment) in builders {
-            texts.push(Arc::new(text.finish()) as ArrayRef);
-            kinds.push(Arc::new(kind.finish()) as ArrayRef);
-            floats.push(Arc::new(float.finish()) as ArrayRef);
-            moments.push(Arc::new(moment.finish()) as ArrayRef);
+        let (texts, kinds) = (texts.finish(), kinds.finish());
+        // A row's text, as its rules read it: a cell of no kind (spaces alone, or none) is empty.
+        let mut raw = StringViewBuilder::with_capacity(rows);
+        for row in 0..rows {
+            text.clear();
+            for cell in (row..cells).step_by(rows) {
+                if kinds.is_valid(cell) {
+                    text.push_str(texts.value(cell));
+                }
+                text.push('\t');
+            }
+            raw.append_value(text.trim_end_matches('\t'));
         }
+        let moment = DataType::Timestamp(TimeUnit::Microsecond, None);
+        let fields =
+            [("text", DataType::Utf8View), ("kind", DataType::UInt8), ("float", DataType::Float64), ("moment", moment)];
+        let fields: Vec<_> = fields.into_iter().map(|(name, dtype)| Field::new(name, dtype, true)).collect();
+        let arrays: Vec<ArrayRef> =
+            vec![Arc::new(texts), Arc::new(kinds), Arc::new(floats.finish()), Arc::new(moments.finish())];
+        let raw: ArrayRef = Arc::new(raw.finish());
         Grid {
-            frames: [
-                frame(DataType::Utf8View, texts),
-                frame(DataType::UInt8, kinds),
-                frame(DataType::Float64, floats),
-                frame(DataType::Timestamp(TimeUnit::Microsecond, None), moments),
-            ],
+            cells: RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).expect("each array of its field's type"),
+            raw: RecordBatch::try_new(
+                Arc::new(Schema::new(vec![Field::new("raw", DataType::Utf8View, false)])),
+                vec![raw],
+            )
+            .expect("an array of its field's type"),
             first: first as u32,
+            columns: count,
         }
     }
 }

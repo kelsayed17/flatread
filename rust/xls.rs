@@ -43,17 +43,12 @@ fn is_cell(kind: u16) -> bool {
 /// The columns past which calamine looks a shared formula's range up for each cell it covers by a scan of them all.
 const WIDE: u32 = 64;
 
-/// The bytes of text a workbook's sheets hold at most for each of its bytes, and however few its bytes, 16 MiB:
-/// flatread's `TEXT_A_BYTE` and `FEWEST_TEXT`, the bound a sheet's cells' text is read to.
-const TEXT_A_BYTE: usize = 256;
-const FEWEST_TEXT: usize = 1 << 24;
-
 /// Refuse the `.xls` *body* whose sheets calamine would build past *bounds*: a span past `bounds.cells` cells or
-/// `bounds.columns` columns, or sheets spanning past `bounds.cells` cells in all; text past `TEXT_A_BYTE` bytes a
-/// byte of the body (`FEWEST_TEXT` for less), each cell naming a shared string its text twice and each cell of a shared
-/// formula the formula's bytes and the wide ranges calamine scans for it; one whose records overlap each other's or the
-/// globals', which calamine would read twice; and a compound document whose DIFAT lists a FAT sector twice, which cfb
-/// reads each time. `Ok` for a body whose workbook stream calamine cannot read, calamine's to refuse.
+/// `bounds.columns` columns, or sheets spanning past `bounds.cells` cells in all; text past the bound a sheet's cells'
+/// text is read to ([`crate::csv::text_bound`] of the body's bytes), each cell naming a shared string its text twice
+/// and each cell of a shared formula the formula's bytes and the wide ranges calamine scans for it; one whose records
+/// overlap each other's or the globals', which calamine would read twice; and a compound document whose DIFAT lists a
+/// FAT sector twice, which cfb reads each time. `Ok` for a body whose workbook stream calamine cannot read, calamine's to refuse.
 pub fn check(body: &[u8], bounds: Bounds) -> Result<(), String> {
     listed_once(body)?;
     let Some(stream) = workbook(body) else {
@@ -80,7 +75,7 @@ pub fn check(body: &[u8], bounds: Bounds) -> Result<(), String> {
     }
     places.sort_unstable();
     let (mut total, mut text): (u128, u128) = (0, 0);
-    let most = body.len().saturating_mul(TEXT_A_BYTE).max(FEWEST_TEXT);
+    let most = crate::csv::text_bound(body.len());
     for (index, &place) in places.iter().enumerate() {
         let stop = places.get(index + 1).copied().unwrap_or(end as u64);
         if place < at as u64 {

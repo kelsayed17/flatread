@@ -132,12 +132,20 @@ def _split(
     A quoted cell open at the body's end was cut (``TruncatedFileError``, where *strict*); any other quote out of place
     is a malformed row, and a body not UTF-8 raises ``EncodingError``. Each names the refused row by its first line. A
     separator closing a line (*closing*, :class:`Csv`'s) is dropped with its empty cell, and a line it does not close
-    under ``"always"`` raises ``RaggedRowError``, naming it.
+    under ``"always"`` raises ``RaggedRowError``, naming it. A row so wide that the grid, its rows padded to it and each
+    column counted as 512 cells more (what a read spends on a column), would hold more than 4 cells a byte of the body
+    (2^20 for a body under 256 KiB) raises ``ReadError``, naming it, before the rows are padded; a body past 4 GiB
+    raises it unread.
     """
     try:
         table = pl.DataFrame(_native.split_csv(body, separator, quote, strict, closing))
     except _native.SplitError as e:
         message, row, why = e.args
+        if why == "long":
+            raise ReadError(message) from e
+        if why == "wide":
+            msg = f"row {row} {message}"
+            raise ReadError(msg, row=row) from e
         if why == "unclosed":
             msg = f"line {row} {message} {separator!r}"
             raise RaggedRowError(msg, row=row) from e
@@ -775,13 +783,13 @@ class Sheet:
         if _biff(body):
             return self._biff_grid(body, read)
         workbook = _workbook(body) if (shared := self._shared(body)) is None else shared
-        text, kinds, floats, moments, first = _sheet(workbook, self._name(workbook.sheet_names), read.null_values)
+        text, kinds, floats, moments, raw, first = _sheet(workbook, self._name(workbook.sheet_names), read.null_values)
         places = list(range(first, first + text.width))
         if not text.width:
             return _stating(Cells(text=text, raw=_unraw(text.height), numbers=_numbered(text.height)), places, read)
         cells = Cells(
             text=text,
-            raw=_raw(text, kinds),
+            raw=raw,
             numbers=_numbered(text.height),
             kinds=kinds,
             floats=floats,
@@ -1336,7 +1344,12 @@ def _blanks(table: Table, blank_rows: typing.Literal["refuse", "drop", "keep"]) 
     """Return a grid's *table* with its empty rows as *blank_rows* says: refused (naming the first), dropped or kept."""
     if blank_rows == "keep" or not table.cells.width:
         return table
-    empty = _held(table).select(pl.all_horizontal(pl.all().is_null())).to_series()
+    held = _held(table)
+    # A column holding a value in every row leaves none empty, as most tables' first does: that spares a wide table's
+    # reduction across its columns, some 3.7 KB a column.
+    if any(not column.null_count() for column in held.iter_columns()):
+        return table
+    empty = held.select(pl.all_horizontal(pl.all().is_null())).to_series()
     if not (at := empty.arg_true()).len():
         return table
     if blank_rows == "refuse":
@@ -1378,10 +1391,15 @@ def _laid(rows: Lines, width: int, whose: str) -> Lines:
 
 def _named(grid: Cells, kept: Sequence[str], labels: Sequence[str]) -> Table:
     """Return *grid*'s columns *kept* as a table, each frame's columns named *labels*."""
-    names = dict(zip(kept, labels, strict=True))
 
     def named(frame: pl.DataFrame | None) -> pl.DataFrame | None:
-        return None if frame is None else frame.select(kept).rename(names)
+        if frame is None:
+            return None
+        # Renamed in place on a copy sharing its columns: a select and a rename cost a wide grid's column some 1.8 KB
+        # a frame, and ten times the time.
+        frame = frame.clone() if list(kept) == frame.columns else frame.select(kept)
+        frame.columns = list(labels)
+        return frame
 
     return Table(
         typing.cast("pl.DataFrame", named(grid.text)),
@@ -1597,7 +1615,8 @@ class Noted:
     of empty values is still a row). Below it only the first column holds anything, the
     notes; a cell past it there is a row the table lost, and raises, naming its row. The table is read as
     :class:`Header` reads one, a *header* rule reading its header, and with *strip* each header cell stripped of its
-    whitespace.
+    whitespace. The grid is held to the splitter's bound with each column counted as what a noted table spends on it,
+    1,280 cells where a split counts 512: a wider one raises ``ReadError``, naming the row that widens it.
     """
 
     header_row: int = 1
@@ -1626,7 +1645,12 @@ class Noted:
         _check_blank_rows(stages.format, "a Noted table ends at its first empty row")
 
     def find(self, grid: Grid, read: ReadContext) -> Table:
-        """Return the table above the notes, refusing a cell past the first column among them."""
+        """Return the table above the notes, refusing a cell past the first column among them.
+
+        The grid is held to the splitter's bound with each column counted as what a noted table spends on it,
+        ``NOTED_COLUMN_CELLS`` cells (:func:`_bounded`): it passes over every column for the table's end and its notes.
+        """
+        _bounded(grid, read, _native.NOTED_COLUMN_CELLS, "a noted table")
         if not grid.height:
             msg = f"the body has 0 rows, and its header is row {self.header_row}"
             raise UnknownLayoutError(msg)
@@ -2001,7 +2025,9 @@ class Cut:
     cuts the grid's columns to those, ``past`` ``None`` the grid's end (a second table beside it); *full_rows* refuses
     a text file's row narrower than its widest but a blank line. One finder for a CSV's grid and a sheet's, which keeps
     its cells' kinds; a *header* rule reads the header, as under every finder. With *strip*, each header cell is read
-    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped).
+    stripped of its whitespace, as :class:`Header` reads it (the rows *above* head their columns stripped). The grid,
+    a text file's or a sheet's, is held to the splitter's bound with each column counted as what a cut spends on it,
+    1,408 cells where a split counts 512: a wider one raises ``ReadError``, naming the row that widens it.
     """
 
     header_row: int = 1
@@ -2051,6 +2077,7 @@ class Cut:
         The cut's rules (its header, its ends, its rows) read a cell of spaces, or of a word for no value, as empty;
         the engine reads it by its field, which ``AsWritten()`` keeps as written.
         """
+        _bounded(grid, read, _native.CUT_COLUMN_CELLS, "a cut")
         cells = self._cells(grid)
         first, past = self.band
         cells = cells.selected(cells.cells.columns[first:past])
@@ -2225,7 +2252,8 @@ class Found:
         rows = below.with_frames(
             [None if f is None else f.filter(keep) for f in below.frames()], below.numbers.filter(keep)
         )
-        placed = {name: below.cells.columns[place] for place, name in enumerate(names) if name is not None}
+        columns_of = below.cells.columns  # once: polars builds the list anew each time it is asked
+        placed = {name: columns_of[place] for place, name in enumerate(names) if name is not None}
         labels = list(placed) if self.open else [column.label for column in columns]
         laid = _laid_out(rows, {column: label for label, column in placed.items()}, labels)
         if self.section_field is None:
@@ -2328,6 +2356,31 @@ def _sliced(table: Table, at: int, length: int | None = None) -> Table:
     """Return *table*'s rows from *at*, *length* of them (``None``: to its end), in every frame."""
     frames = [None if f is None else f.slice(at, length) for f in table.frames()]
     return table.with_frames(frames, table.numbers.slice(at, length))
+
+
+def _bounded(grid: Grid, read: ReadContext, column: int, finder: str) -> None:
+    """Raise ``ReadError`` for a grid wider than the splitter's bound holds a finder spending *column* cells a column.
+
+    The bound is ``rust/csv.rs``'s: the grid's rows, each column counted as *column* cells more, at most
+    ``CELLS_A_BYTE`` cells a byte of the body, or of a text grid's text where that is more (a zip's member inflates
+    past its zip; a grid of one's own may write no raw text), and ``FEWEST_CELLS`` for less. The error names the row
+    the grid is widened by, a text grid's first row as wide as its widest, a sheet's first holding a cell of its last
+    column, and the *finder* (``"a cut"``).
+    """
+    frame = grid.cells if isinstance(grid, Lines) else grid.text
+    text = typing.cast("int", grid.raw.str.len_bytes().sum()) + grid.height if isinstance(grid, Lines) else 0
+    size = max(text, len(read.body))  # a text grid's text is its rows' and a line break each
+    cells = max(_native.FEWEST_CELLS, _native.CELLS_A_BYTE * size)
+    if (frame.height + column) * frame.width <= cells:
+        return
+    if isinstance(grid, Lines):
+        at = typing.cast("int", grid.widths.arg_max())
+    else:
+        held = frame[frame.columns[-1]].is_not_null().arg_true()
+        at = int(held[0]) if held.len() else 0
+    row = int(grid.numbers[at])
+    msg = f"row {row} widens the grid past the {cells} cells {finder} reads of a body of {size} bytes"
+    raise ReadError(msg, row=row)
 
 
 def _laid_empty(read: ReadContext) -> Table:

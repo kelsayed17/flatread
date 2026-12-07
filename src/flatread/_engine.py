@@ -196,11 +196,13 @@ class Engine[RowT: msgspec.Struct]:
             msg = f"the header {[_shown(c) for c in table.cells.columns]} is not {[_shown(c) for c in expected]}"
             raise UnknownLayoutError(msg)
         numbers = table.numbers
-        # A column a format read typed (a CSV's numbers, by polars' parser) is its values.
+        # A column a format read typed (a CSV's numbers, by polars' parser) is its values. The schema is read once:
+        # polars builds it, and the columns' list, anew each time it is asked, and a struct may hold a field a column.
+        schema = table.cells.schema
         fused = {
             column.field: table.cells[column.label].alias(column.field)
             for column in self.held
-            if column.label in table.cells.columns and table.cells.schema[column.label] != pl.String
+            if column.label in schema and schema[column.label] != pl.String
         }
         if table.kinds is None and not cleaners:
             fused |= self._fused(table, fused)
@@ -258,10 +260,11 @@ class Engine[RowT: msgspec.Struct]:
         (``rust/typing.rs``); a column a cell of which is not its type is left out, for :meth:`_typed` to raise on,
         naming the cell. A column of *done*'s fields a format has typed already; a carried one is filled first.
         """
+        labels = set(table.cells.columns)  # once, as frame reads the schema
         plain = [
             column
             for column in self.held
-            if column.label in table.cells.columns
+            if column.label in labels
             and column.written is None
             and column.flag is None
             and column.scalar in _SCALARS
@@ -289,7 +292,8 @@ class Engine[RowT: msgspec.Struct]:
                 or _spaced(table.cells[column.label]).any()
             )
         }
-        return {column.field: typed[column.field] for column in plain if column.field not in {*refused, *misworded}}
+        dropped = {*refused, *misworded}
+        return {column.field: typed[column.field] for column in plain if column.field not in dropped}
 
     def _blanked(self, column: Column, text: pl.Series, cleaners: Sequence[Cleaner]) -> pl.Series:
         """Return *column*'s text cells, a blank one no value, cleaned, and one of the null words no value.

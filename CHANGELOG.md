@@ -196,6 +196,9 @@ of these; a body read before to the right rows reads to the same rows:
   observation's row and column. Each error whose message names a row or a record sets `ReadError.row`, and `label` where
   it names one: the CSV tokenizer's (the row by its first line), `Html`'s and `HtmlRecords`' text runs, `HtmlRecords`'
   elements and headings, an HTML table's ragged row, and `Xml`'s and `XmlRecords`' records.
+- **A period of the year 0** (`0000` under `Format("%Y")`, `0000Q1` under `%YQ%q`) is refused, naming its cell, as a
+  date of the year 0 is, read in the native core or in polars: a period's year is its four digits, and no date of
+  Python's is in the year 0, so the frame read `0000-01-01` and the rows raised a bare `ValueError`.
 
 **One way to say each thing.** A second review of 1.0 found one idea spelled several ways, and rules some stages
 kept and their peers did not. Each is one now; a reader that spelled it another way changes so:
@@ -396,6 +399,29 @@ the body. A sheet reads as it did, but for these:
   said, unchecked: a 2 KB workbook counting 4 billion reserved 96 GB), its zip's central directory is held to the
   file's own size by the zip crate, its relationships, styles, workbook and defined names grow only by what they hold,
   and its sheet's cells are streamed, the sheet's `dimension` reserving nothing.
+- **A sheet's span is held to what a read spends on a column**, as a CSV's grid is, as each cell is read: its rows, each
+  column counted as 704 cells more, the 11 KiB a read spends on a filled sheet column (its grid some 4 KB of it, the
+  header's finding and a long table's stacking the rest), at most 4 cells a byte of the workbook (2^20 for one under
+  256 KiB). A few cells far apart span a grid a read spends that on before any finder reads it: a 2 KB workbook of two
+  cells 16,384 columns apart took 212 MiB under `Header` and 426 MiB under `Cut`, and is now refused as its cells are
+  read, holding under 1 MiB. The 33 sheets of the 17 publishers' workbooks measured take at most 2.5% of the bound. A
+  sheet of 2,000 numeric columns reads from 21 rows (50 rows of them, 0.9 MB, take 43% of the bound and read in 51
+  MiB), and one of 16,384 columns over 100 rows (15 MB) takes 23%.
+- **A workbook's sheets hold at most 256 bytes of text a byte of it**, 16 MiB under 64 KiB, counted as each cell is
+  read and refused naming the cell that passes it, before the grid holds it: each cell's text twice (its column's and
+  its row's raw text), a number's at most. A shared string is held once and is the text of every cell naming it: a
+  105 KB workbook naming one of 10,000 characters 20,000 times took 386 MiB, and is now refused at its cell A1343,
+  holding under 1 MiB. Over 30 workbooks measured the text is at most 3.2 bytes a byte (a publisher's, counted so), and
+  a sheet repeating one note of 1,000 characters on each of 50,000 rows 118. An `.xls`'s shared strings are held to
+  the same bound before calamine opens it, which copies them into each cell (below).
+- **A sheet's grid costs a column what its cells hold.** The native reader built each column's text, kinds, numbers
+  and moments in builders of its own, a string view builder taking a block of 16 KiB for a column's first text past
+  12 bytes, and polars took in each as an Arrow column of its own: a column of text cost some 18 KB, and 33 KB with
+  the four frames and the rows' text, before a finder read a cell. The sheet's cells are now read into one Arrow
+  column each, which the frames' columns are slices of, beside the rows' text, built in the native core: a filled
+  column's grid costs some 4 KB, and a read under `Header` some 11 KB where it took 36 (a 3-row sheet of 3,000 text
+  columns read in 68 ms where it took 179). A header's columns are named in place, and a table's empty rows sought
+  only where no column holds a value in every row.
 - **An `.xlsx`'s parts are held to the bytes they inflate to, and its shared strings to the strings they hold.**
   Each part calamine reads, as it opens the workbook (its relationships, shared strings, theme, styles and workbook
   part) and as it reads a sheet (the sheet's own), is refused past 1 GiB, the cap flatread holds a zip's member to, as
@@ -481,6 +507,36 @@ observations in 285 ms where it took 1.2 s. Where a read differs:
   character as `EncodingError`.
 - **The 1 MiB a message may hold outside its series** is counted to the byte, where lxml's reads of 32 KiB counted it
   a read at a time.
+
+**A CSV's split is bounded by its body.** The native splitter refuses a body it could not split within bounds, as a
+sheet's span and an SDMX message's header are bounded:
+
+- **A body past 4 GiB** (4,294,967,295 bytes) raises `ReadError` before it is read, where the splitter's assertion
+  panicked, raised as `the body made the reader's Rust code panic`: a cell's view reaches its text at a 32-bit offset.
+  A `Text` or `Fixed` body holding a NUL, which the native splitter splits into its lines, is refused alike.
+- **A grid holds at most 4 cells a byte of its body** (2^20 for a body under 256 KiB), its rows padded to the widest and
+  each column counted as 512 cells, the 8 KiB a read spends on a column beside its cells (the splitter's builders,
+  polars' frame, a header's finding and typing), and as 1,408 under `Cut` and 1,280 under `Noted`, which spend some 24
+  and 20 KB on one; under `Titled`, `Preamble`, `Sectioned` and `Headerless` a read spends 9 to 10 KB, and under `Found`
+  13. The row that widens it past is refused (`ReadError`, naming it) before the rows are padded to it, where every row
+  was padded to the widest row's width: a header, a row of 10,000 commas and 10,000 short rows (29 KiB) held 1.7 GB
+  before the finder refused the wide row, and 100 KiB of them would have held 20 GB; a row of 100,000 commas alone built
+  a 330 MB frame, and 2 GB under `Cut`; and a 1 MB body of 380,000 columns built a 1 GB frame. Each is now refused in
+  under 0.1 s, holding under 10 MB. A file of rows as wide as each other holds at most a cell a byte; of 6,793 text
+  files read as CSV, none takes more than 6% of the bound, or 13% under `Cut`'s count, and a wide panel of daily prices
+  (5,661 columns over 102 rows) takes 9%. A short, wide file reads to the bound: under 256 KiB, 2,044 columns in one row
+  (744 under `Cut`), and past it a table of 3-byte cells of 47 rows or more, however wide (128 under `Cut`).
+
+**A CSV is split a thread a core.** A body of 1 MiB or more is cut in a piece a core, each after a LF, and split on
+its own thread as though a row starts there. Each cut is checked once the pieces are split: a row a cut fell inside (a
+quoted cell over lines) is split again on, to the next row's start the pieces' splits share, so the rows, their line
+numbers and a refusal are the body's split whole, as `tests/test_native.py` holds them, cut at every line's end too.
+Quote parity cannot place the cuts: a quote inside an unquoted cell is its text, so `a"b,"c` LF `d"` quotes its LF
+after two quotes. Each piece's batch reaches the native typing as it lies, where polars copied a frame's columns into
+one chunk each as it handed them over. The benchmark's 3 MB body splits in 1.2 ms where it took 5.8, and reads to its
+frame in 3.4 ms where it took 7.5; a 31 MB one splits in 10.5 ms where it took 57.7 (polars' own threaded read of it
+takes 12.4), and reads in 22.8 ms where it took 69.7. A body whose every row holds a quoted cell over two lines splits
+as fast: 49 MB in 18 ms where it took 76.
 
 A tag's GitHub release now carries a wheel for each platform and the sdist (`.github/workflows/release.yml`), each
 smoke-tested where it was built, so installing flatread needs no Rust toolchain. A tag off `main`, or one that differs

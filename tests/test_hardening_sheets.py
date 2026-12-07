@@ -18,22 +18,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import msgspec
+import polars as pl
 import pytest
 from xlrd import compdoc
 
 import flatread as fr
-from flatread import _excel
+from flatread import _excel, _native
 from flatread import extend as fx
 from flatread._model import _KIND
-from flatread.errors import ReadError, UnknownLayoutError
+from flatread.errors import RaggedRowError, ReadError, UnknownLayoutError
+from tests.support import workbooks
 from tests.support.compound import FREE, compound, with_word
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import Cell, workbook
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    import polars as pl
+    from collections.abc import Callable, Sequence
 
 
 def _raw(*rows: str) -> bytes:
@@ -817,6 +817,93 @@ def test_a_sheet_is_held_to_the_caps_its_reader_bounds_it_by(
         _grid(body)
 
 
+def _wide(width: int) -> bytes:
+    """Return a workbook of a header over a row holding a cell in its *width*th column, the cells between empty."""
+    letters, at = "", width
+    while at:
+        at, rest = divmod(at - 1, 26)
+        letters = chr(ord("A") + rest) + letters
+    return workbooks.cell(workbook({"S": [["Note"], ["x"]]}), f"{letters}2", b"far")
+
+
+def test_a_sheet_is_held_to_what_a_read_spends_on_a_column() -> None:
+    """A few cells far apart span a grid a read spends some 11 KB a filled column on, before any finder reads it.
+
+    A 2 KB workbook spanning 16,384 columns over 2 rows took 212 MiB under ``Header``, 426 MiB under ``Cut``. Its rows,
+    each column counted as 704 cells more, are held to 4 cells a byte of the workbook (2^20 for less), as a CSV's
+    are, as its cells are read: 1,485 columns over 2 rows read, 1,486 do not, no grid of them built.
+    """
+    with pytest.raises(RaggedRowError, match=r"^row 2 holds a cell right of the header's last"):
+        fr.Reader(_Note, fr.Sheet()).rows(_wide(1485))
+    body = _wide(1486)
+    message = (
+        rf"^a sheet of the workbook spans 2 rows by 1486 columns, past the 1048576 cells a workbook of {len(body)}"
+        r" bytes is read to, each column counted as 704 more$"
+    )
+    for table in (fr.Header(), fr.Cut()):
+        with pytest.raises(ReadError, match=message):
+            fr.Reader(_Note, fr.Sheet(), table=table).rows(body)
+
+
+def test_a_document_s_grid_is_held_to_what_a_cut_spends_on_a_column() -> None:
+    """A cut spends some 24 KB a column, which it holds a grid of cells to as it holds a text grid: a document's (a
+    sheet's span is held to more as it is read). 743 columns over 2 rows it cuts, 744 it does not, naming the row
+    holding the grid's last column.
+    """
+
+    def grid(width: int) -> fx.Cells:
+        cells = {str(at): ["Note" if at == 0 else None, "x" if at in {0, width - 1} else None] for at in range(width)}
+        text = pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String))
+        return fx.Cells(text=text, raw=pl.Series("raw", ["Note", "x"]), numbers=pl.Series("number", [1, 2]))
+
+    read = fx.ReadContext(body=b"", columns={})
+    with pytest.raises(ReadError, match=r"^row 2 holds a cell past the header \['Note'\]"):
+        fr.Cut().find(grid(743), read)
+    with pytest.raises(
+        ReadError, match=r"^row 2 widens the grid past the 1048576 cells a cut reads of a body of 0 bytes$"
+    ) as raised:
+        fr.Cut().find(grid(744), read)
+    assert raised.value.row == 2
+
+
+def _naming(strings: Sequence[str], names: Sequence[int]) -> bytes:
+    """Return a workbook whose shared strings are *strings* and whose cells ``A1``, ``A2``, ... name each of *names*."""
+    rows = "".join(f'<row r="{r}"><c r="A{r}" t="s"><v>{at}</v></c></row>' for r, at in enumerate(names, 1))
+    sis = "".join(f"<si><t>{text}</t></si>" for text in strings)
+    return _rebuilt({"xl/worksheets/sheet1.xml": _data(rows), "xl/sharedStrings.xml": f"<sst {_MAIN}>{sis}</sst>"})
+
+
+def _past_text(cell: str, body: bytes) -> str:
+    most = max(_native.FEWEST_TEXT, _native.TEXT_A_BYTE * len(body))
+    return (
+        rf"^the cell {cell} holds text past the {most} bytes the sheets of a workbook of {len(body)} bytes are read to,"
+        r" each cell's counted twice \(its row's raw text copies it\)$"
+    )
+
+
+def test_a_sheets_text_is_held_to_what_its_workbook_reads_to_as_its_cells_are_read() -> None:
+    """A shared string, held once, is the text of every cell naming it, each held twice, in its column and its row's
+    raw text: a small workbook's at most 16 MiB, so 1,024 cells naming one of 8,192 characters read, and the last
+    naming one a character longer does not, no grid of them built.
+    """
+    strings = ["a" * 8_192, "a" * 8_193]
+    assert _grid(_naming(strings, [0] * 1_024)).height == 1_024
+    body = _naming(strings, [0] * 1_023 + [1])
+    with pytest.raises(ReadError, match=_past_text("A1024", body)) as raised:
+        _grid(body)
+    assert raised.value.row == 1_024
+
+
+def test_a_small_workbook_naming_a_long_string_on_every_row_is_refused_before_it_holds_it() -> None:
+    """105 KB naming one string of 10,000 characters 20,000 times took 384 MiB: refused at the cell its text passes
+    256 bytes a byte of the workbook, its 16 MiB floor past.
+    """
+    body = _naming(["a" * 10_000], [0] * 20_000)
+    most = max(_native.FEWEST_TEXT, _native.TEXT_A_BYTE * len(body))
+    with pytest.raises(ReadError, match=_past_text(f"A{most // 20_000 + 1}", body)):
+        _grid(body)
+
+
 def test_a_sheet_writing_more_cells_than_the_cap_or_an_xls_past_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cell written over and over, more writings than the span holds cells; and an .xls's span: at the cap, read."""
     monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
@@ -1123,6 +1210,17 @@ def test_a_cell_of_spaces_keeps_its_text_and_is_empty_to_a_row_s_rules() -> None
     assert fr.Reader(_Spaced, fr.Sheet(), table=fr.Titled([re.compile("Prices")])).rows(titled) == [_Spaced("a", "  ")]
 
 
+class _Pair(msgspec.Struct, frozen=True, gc=False):
+    left: Annotated[str | None, fr.Label("Left")]
+    right: Annotated[str | None, fr.Label("Right"), fr.AsWritten()]  # read by the finder, not Sheet.typed
+
+
+def test_a_table_whose_every_column_lacks_a_cell_holds_no_empty_row_for_it() -> None:
+    """No column holds a value in every row, and every row holds one in some column: the finder reads each row."""
+    body = workbook({"S": [["Left", "Right"], ["a", None], [None, "b"]]})
+    assert fr.Reader(_Pair, fr.Sheet()).rows(body) == [_Pair("a", None), _Pair(None, "b")]
+
+
 # --- An .xlsx's shared strings count, held to the cap before calamine reserves room for them ---
 
 _MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
@@ -1358,9 +1456,22 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
             id="past Z and far down",
         ),
         pytest.param(_data(_A1, '<row r="2"><c s=">" r="J1000000"><v>1</v></c></row>'), "1000000", id="> in a value"),
-        pytest.param(_data(_A1, f'<row r="900000">{_TEN}</row>'), "900000 rows by 10", id="cells without r"),
-        pytest.param(_data(_A1, '<row r="899999"/>', f"<row>{_TEN}</row>"), "900000 rows by 10", id="row after r"),
-        pytest.param(_data(f"<row>{'<c><v>1</v></c>' * 16_385}</row>"), "1 rows by 16385 columns", id="a long row"),
+        # Held first to what a read spends on a column: 704 cells each, at 4 cells a byte of the workbook (2^20 here).
+        pytest.param(
+            _data(_A1, f'<row r="900000">{_TEN}</row>'),
+            "900000 rows by 2 columns, past the 1048576 cells a workbook",
+            id="cells without r",
+        ),
+        pytest.param(
+            _data(_A1, '<row r="899999"/>', f"<row>{_TEN}</row>"),
+            "900000 rows by 2 columns, past the 1048576 cells a workbook",
+            id="row after r",
+        ),
+        pytest.param(
+            _data(f"<row>{'<c><v>1</v></c>' * 16_385}</row>"),
+            "1 rows by 1488 columns, past the 1048576 cells a workbook",
+            id="a long row",
+        ),
         pytest.param(
             '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>'
             '<x:row r="1"><x:c r="A1"><x:v>1</x:v></x:c><x:c r="J1000000"><x:v>1</x:v></x:c></x:row>'
@@ -1389,10 +1500,18 @@ def test_a_sheet_spanning_past_the_cap_is_refused_before_a_load(sheet: str, span
 def test_a_cell_past_excels_last_row_or_column_is_refused(cell: str, row: int, *, past: bool) -> None:
     """No workbook holds a cell past ``XFD1048576``, the last of Excel's 1,048,576 rows by 16,384 columns.
 
-    calamine 0.39 refuses one as it reads its reference, before the grid could size its columns by it.
+    calamine 0.39 refuses one as it reads its reference, before the grid could size its columns by it. A cell on the
+    last row spans every row: its workbook holds 300 KB beside the sheet, so the span is within the bound a sheet's
+    rows and columns are held to against the workbook's bytes.
     """
     body = _parts(_data(f'<row r="{row}"><c r="{cell}"><v>1</v></c></row>'))
     if not past:
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(body)) as archive, zipfile.ZipFile(out, "w") as padded:
+            for member in archive.namelist():
+                padded.writestr(member, archive.read(member), compress_type=zipfile.ZIP_DEFLATED)
+            padded.writestr("xl/media/padding.bin", bytes(300_000))  # stored, so 300 KB of it: read by nothing
+        body = out.getvalue()
         assert _grid(body).shape == (row, 1)
         return
     past_what = "row" if cell.startswith("A") else "column"
