@@ -102,9 +102,9 @@ impl Workbook {
     }
 }
 
-/// Why the `.xls` *body* is refused before calamine opens it, or `None` to open it (`rust/xls.rs`): calamine builds every
-/// sheet as it opens the workbook, so each sheet's span, and each DIMENSIONS record, is held to *cells* cells and
-/// *columns* columns, and the sheets to *cells* cells in all.
+/// Why the `.xls` *body* is refused before calamine opens it, or `None` to open it (`rust/xls.rs`): calamine builds
+/// every sheet as it opens the workbook, so each sheet's span is held to *cells* cells and *columns* columns, the
+/// sheets to *cells* cells in all, and the text their shared strings and shared formulas make to 256 bytes a byte.
 #[pyfunction]
 fn check_xls(py: Python<'_>, body: &[u8], cells: usize, columns: usize) -> Option<String> {
     py.detach(|| xls::check(body, sheet::Bounds { cells, columns, bytes: body.len() }).err())

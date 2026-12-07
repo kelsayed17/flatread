@@ -389,12 +389,16 @@ the body. A sheet reads as it did, but for these:
   longer refused for an empty cell far past its others.
 - **An `.xls` is bounded by the records calamine reads.** Each sheet is read for its bound from the place its
   BOUNDSHEET record gives, where the records were read in turn, which missed a sheet placed inside another record, and
-  a MULRK's run and a formula's STRING are placed as calamine places them. A DIMENSIONS record declaring past 2^23
-  cells or 16,384 columns, which calamine reserves room for before it reads a cell, is refused, as are sheets spanning
-  past 2^23 cells in all (calamine builds every one as it opens the workbook), and sheets whose records overlap.
-  Each let a small crafted file make calamine reserve or build gigabytes. The bound is read in the native core, word
-  for word the Python it ports, which a hypothesis test holds it to: a million-cell sheet's in 5 ms, where Python's
-  took 220, and a sheet's read end to end in 64 ms where it took 283.
+  a MULRK's run and a formula's STRING are placed as calamine places them. Sheets spanning past 2^23 cells in all
+  (calamine builds every one as it opens the workbook) are refused, as are sheets whose records overlap. Each let a
+  small crafted file make calamine build gigabytes. The workbook stream is read by cfb, as calamine 0.39 reads it, and
+  walked in the native core, word for word the Python it ports, which a hypothesis test holds it to: a million-cell
+  sheet's in 6 ms, where Python's took 220, and a sheet's read end to end in 53 ms where it took 283.
+- **Nothing calamine reads as it opens an `.xlsx` reserves room by a count the file states.** Its shared strings
+  part's `uniqueCount` has calamine 0.39 reserve room for 8,192 strings at most (0.38 reserved room for as many as it
+  said, unchecked: a 2 KB workbook counting 4 billion reserved 96 GB), its zip's central directory is held to the
+  file's own size by the zip crate, its relationships, styles, workbook and defined names grow only by what they hold,
+  and its sheet's cells are streamed, the sheet's `dimension` reserving nothing.
 - **A sheet's span is held to what a read spends on a column**, as a CSV's grid is, as each cell is read: its rows, each
   column counted as 704 cells more, the 11 KiB a read spends on a filled sheet column (its grid some 4 KB of it, the
   header's finding and a long table's stacking the rest), at most 4 cells a byte of the workbook (2^20 for one under
@@ -408,9 +412,8 @@ the body. A sheet reads as it did, but for these:
   its row's raw text), a number's at most. A shared string is held once and is the text of every cell naming it: a
   105 KB workbook naming one of 10,000 characters 20,000 times took 386 MiB, and is now refused at its cell A1343,
   holding under 1 MiB. Over 30 workbooks measured the text is at most 3.2 bytes a byte (a publisher's, counted so), and
-  a sheet repeating one note of 1,000 characters on each of 50,000 rows 118. calamine copies an `.xls`'s shared
-  strings to each cell naming them as it opens the workbook, and again as a sheet is read: its read is refused as an
-  `.xlsx`'s, after those copies (a 293 KB one's 159 MiB each).
+  a sheet repeating one note of 1,000 characters on each of 50,000 rows 118. An `.xls`'s shared strings are held to
+  the same bound before calamine opens it, which copies them into each cell (below).
 - **A sheet's grid costs a column what its cells hold.** The native reader built each column's text, kinds, numbers
   and moments in builders of its own, a string view builder taking a block of 16 KiB for a column's first text past
   12 bytes, and polars took in each as an Arrow column of its own: a column of text cost some 18 KB, and 33 KB with
@@ -419,45 +422,54 @@ the body. A sheet reads as it did, but for these:
   column's grid costs some 4 KB, and a read under `Header` some 11 KB where it took 36 (a 3-row sheet of 3,000 text
   columns read in 68 ms where it took 179). A header's columns are named in place, and a table's empty rows sought
   only where no column holds a value in every row.
-- **An `.xlsx` counting past 2^23 shared strings is refused** before calamine opens it. calamine reserves room for as
-  many strings as its shared strings part's `uniqueCount` says, 24 bytes each, unchecked, before it reads one: a 2 KB
-  workbook counting 4 billion had it reserve 96 GB. The part is the one calamine reads, found as calamine finds it, by
-  its own zip and XML readers in the native core: `sharedStrings.xml` in the folder of the workbook `_rels/.rels`
-  names, through calamine's zip path lookup.
-- **Nothing else calamine reads as it opens an `.xlsx` reserves room by a count the file states.** Its zip's central
-  directory is held to the file's own size by the zip crate, its relationships, styles, workbook and defined names grow
-  only by what they hold, and its sheet's cells are streamed, the sheet's `dimension` reserving nothing.
 - **An `.xlsx`'s parts are held to the bytes they inflate to, and its shared strings to the strings they hold.**
   Each part calamine reads, as it opens the workbook (its relationships, shared strings, theme, styles and workbook
   part) and as it reads a sheet (the sheet's own), is refused past 1 GiB, the cap flatread holds a zip's member to, as
   its zip declares it, before calamine reads it: zip 9 holds calamine's read of it to that size. The shared strings
   are refused past 2^23, counted as they inflate where their size could hold more, so a bomb of empty strings
   (`<si/>`, some 200 million to the megabyte of file) is refused before calamine builds them.
-- **calamine 0.38.0 and zip 9.7.3** replace 0.36.1 and 8.6.0, which RustSec's advisories cover: eight on zip 8.6.0,
+- **calamine 0.39.0 and zip 9.9.0** replace 0.36.1 and 8.6.0, which RustSec's advisories cover: eight on zip 8.6.0,
   each fixed in zip 9.0.0 or 9.0.5, among them the five GitHub's carry (GHSA-m665-v7pm-7grj, critical, and four more),
-  and one on calamine before 0.38.0, RUSTSEC-2026-0436 (its compound document reader's panic on a directory entry cut
-  short, and its unbounded DIFAT, both of which flatread's bound refused). zip 8 inflated a deflated part to its end,
-  whatever size its zip declared: a 16 KB workbook whose shared strings part declared 100 bytes inflated it to 10 MB,
-  2 million strings, each built; zip 9 fails a read past the declared size. Of an `.xlsx`, calamine 0.38 refuses a
-  boolean cell of a value other than 0, 1, true or false (`ReadError`), where any value but 0 read as true; decodes a
-  formula's string value's `_xHHHH_` escapes; reads a 1904 workbook's dates in 1904's days where its `extLst` holds
-  Excel 2013's `x15:workbookPr`, where they read four years and a day early; and reads the workbook part `_rels/.rels`
-  names, whatever its name, and the theme's colors, as it opens a workbook. Of an `.xls`, it finds the `Workbook` or
-  `Book` stream in any case; skips an embedded chart's records inside a sheet, reading the sheet's own past them;
-  reads a sheet whose DIMENSIONS record is 16 bytes, as some writers pad it, where it refused it; and decodes a BIFF5
-  workbook's text in a multibyte code page (Shift JIS, GBK, Big5), where it garbled it. The bounds before calamine
-  read each part and record as it does, and a compound document's header no longer has calamine reserve room by its
-  counts, so a header counting past what it holds is read. Its `.xlsx` read is some 20% slower than 0.36.1's: 50,000
-  rows in 41 ms where they took 34.
-- **A cell past Excel's last row or column is refused**, naming it: past `XFD1048576`, the last of 1,048,576 rows by
-  16,384 columns, where no workbook holds one. The grid sized its columns by a cell's place, the span bound reading
-  only how far apart its cells lay: a 1.7 KB `.xlsx` of one cell at `UVXWK1`, column 10,000,000, took 380 MiB, and
-  one near 2^32, where calamine's reference arithmetic wraps, would have taken some 137 GB. A cell at `A8388608`
-  made a grid of 8 million rows, 789 MiB; it is refused at once.
+  one on calamine before 0.38.0, RUSTSEC-2026-0436 (its compound document reader's panic on a directory entry cut
+  short, and its unbounded DIFAT, both of which flatread's bound refused), and one on calamine before 0.39.0,
+  RUSTSEC-2026-0628 (its `.xls`, `.xlsb` and `.ods` readers' panics and unbounded allocations). Rust 1.89 builds the
+  native core. zip 8 inflated a deflated part to its end, whatever size its zip declared: a 16 KB workbook whose
+  shared strings part declared 100 bytes inflated it to 10 MB, 2 million strings, each built; zip 9 fails a read past
+  the declared size. Of an `.xlsx`, calamine 0.38 refuses a boolean cell of a value other than 0, 1, true or false
+  (`ReadError`), where any value but 0 read as true; decodes a formula's string value's `_xHHHH_` escapes; reads a
+  1904 workbook's dates in 1904's days where its `extLst` holds Excel 2013's `x15:workbookPr`, where they read four
+  years and a day early; reads the workbook part `_rels/.rels` names, whatever its name, and the theme's colors, as it
+  opens a workbook; refuses a zip naming a part twice or whose local header differs from its central one; and reads an
+  error cell of a newer error (`#SPILL!`, `#CALC!`) or of one it does not know as that error, refused naming its cell
+  unless a word for none names it, where it refused the sheet. Of an `.xls`, it reads the compound document by the cfb
+  crate, which refuses a document out of the format's order where calamine's own reader read it, and reads some it
+  refused; finds the `Workbook` or `Book` stream in any case; skips an embedded chart's records inside a sheet,
+  reading the sheet's own past them; reads a sheet whose DIMENSIONS record is 16 bytes, as some writers pad it, where
+  it refused it; and decodes a BIFF5 workbook's text in a multibyte code page (Shift JIS, GBK, Big5), where it garbled
+  it; and reserves room for 8,192 cells at most by a sheet's DIMENSIONS, so a sheet declaring past 2^23 cells is read,
+  where it was refused. The bounds before calamine read each part and record as it does, and a compound document's
+  header no longer has calamine reserve room by its counts, so a header counting past what it holds is read. Its
+  `.xlsx` read is some 20% slower than 0.36.1's: 50,000 rows in 41 ms where they took 34; an `.xls` opens in 15 ms
+  where 0.38 took 24.
+- **A cell past Excel's last row or column is refused**: past `XFD1048576`, the last of 1,048,576 rows by 16,384
+  columns, where no workbook holds one (an `.xlsx`'s by calamine 0.39, "column number overflow"). The grid sized its
+  columns by a cell's place, the span bound reading only how far apart its cells lay: a 1.7 KB `.xlsx` of one cell at
+  `UVXWK1`, column 10,000,000, took 380 MiB, and one near 2^32, where calamine's reference arithmetic wraps, would
+  have taken some 137 GB. A cell at `A8388608` made a grid of 8 million rows, 789 MiB; it is refused at once.
 - **An `.xls` whose DIFAT lists a FAT sector twice is refused.** calamine reads a FAT sector each time the DIFAT lists
   it, as the bound read it: a 264 KiB document listing one sector 65,581 times built a FAT of 269 MB, 282 MiB in all
   before the bound refused the chain it looped in, and a 520 KiB one took 540 MiB; each is refused at once, in 26 MiB.
-  A compound document lists each of its FAT's sectors once.
+  A compound document lists each of its FAT's sectors once. cfb, which calamine 0.39 reads one by, reads a FAT sector
+  as often too, so the bound still refuses one listed twice, the zeros some writers pad a DIFAT with dropped first, as
+  cfb drops them.
+- **An `.xls`'s shared strings and shared formulas are held to 256 bytes of text a byte of it** (16 MiB under 64 KiB),
+  before calamine opens it: each cell naming a shared string its text twice, as calamine copies it into the cell and
+  the grid copies it again, and each cell of a shared formula the formula's bytes, which calamine 0.39 decodes for
+  each cell it covers. A 293 KB `.xls` naming one string of 8,000 characters 20,000 times opened in 159 MiB and read
+  in 321 more; it is refused before calamine opens it. The shared strings are decoded as calamine decodes them, by the
+  workbook's code page, on into their CONTINUE records. A 946 KB one of 30,000 cells sharing a formula of 7.8 KB opens
+  in 241 MiB under 0.39 (5 under 0.38), within the bound; a formula's text past its bytes (a defined name's, by a
+  five-byte token) is not counted.
 - **A workbook read sheet by sheet (`every=True`) is held to 2^23 cells in all**, its sheets' grids spanning past them
   refused (`ReadError`, naming the sheet), as an `.xls`'s sheets are as it opens. Each sheet was held to the cap
   alone: eighty sheets of two cells 2^23 rows apart took 17 s and 3.3 GB from a 25 KiB `.xlsx`.

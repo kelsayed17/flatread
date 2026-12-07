@@ -65,7 +65,7 @@ const MOMENT: u8 = 3;
 /// A workbook open in calamine; an `.xlsx` beside its zip as flatread read it, its sheets paired with their parts as
 /// calamine pairs them, and how far its parts are read, each sheet's checked before calamine reads it.
 pub enum Book {
-    Xlsx { book: Xlsx<Cursor<Arc<[u8]>>>, opened: xlsx::Opened, limits: Limits },
+    Xlsx { book: Box<Xlsx<Cursor<Arc<[u8]>>>>, opened: xlsx::Opened, limits: Limits },
     Xls(Xls<Cursor<Arc<[u8]>>>),
 }
 
@@ -86,7 +86,7 @@ impl<E: std::fmt::Display> From<E> for Failure {
 pub fn open(body: Arc<[u8]>, limits: Limits) -> Result<Book, Failure> {
     if body.starts_with(b"PK") {
         let opened = xlsx::open(&body, limits).map_err(|message| Failure::Refused(message, None))?;
-        let book = Xlsx::new(Cursor::new(body))?;
+        let book = Box::new(Xlsx::new(Cursor::new(body))?);
         Ok(Book::Xlsx { book, opened, limits })
     } else {
         Ok(Book::Xls(Xls::new(Cursor::new(body))?))

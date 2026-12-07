@@ -171,6 +171,11 @@ impl Grid<'_> {
     }
 
     /// The view of *text*.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: a call a cell, as `#[inline]` leaves it, costs a split a fifth more"
+    )]
+    #[inline(always)]
     fn view(&mut self, text: &Text<'_>) -> u128 {
         match *text {
             Text::Body(from, to) => make_view(&self.text.as_bytes()[from..to], 0, (from - self.base) as u32),
@@ -186,19 +191,14 @@ impl Grid<'_> {
 
     /// Set the current row's *at*th cell (from 0), null where empty, opening its column (null above) if it is new; the
     /// row's first line is *number*. A column the rows padded to would pass the bound is refused before it is opened.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: a call a cell, as `#[inline]` leaves it, costs a split a fifth more"
+    )]
+    #[inline(always)]
     fn cell(&mut self, at: usize, text: &Text<'_>, number: i64) -> Result<(), Refusal> {
         if at == self.columns.len() {
-            if self.past(at + 1) {
-                return Err(Refusal::Wide { row: number });
-            }
-            self.widest = number;
-            // Room for a cell a line, while the columns' room stays within the bound: a wide row's others grow.
-            let lines = self.widths.capacity();
-            let mut column = Column::new(if lines.saturating_mul(at + 1) <= self.bound { lines } else { 0 });
-            for _ in 0..self.widths.len() {
-                column.null();
-            }
-            self.columns.push(column);
+            self.open(at, number)?;
         }
         if matches!(*text, Text::Body(from, to) if from == to) || matches!(*text, Text::Own("")) {
             self.columns[at].null();
@@ -208,6 +208,24 @@ impl Grid<'_> {
             column.views.push(view);
             column.nulls.append_non_null();
         }
+        Ok(())
+    }
+
+    /// Open the column *at*, null above, or refuse it past the bound: off the hot path, as a row's cells are set.
+    #[cold]
+    #[inline(never)]
+    fn open(&mut self, at: usize, number: i64) -> Result<(), Refusal> {
+        if self.past(at + 1) {
+            return Err(Refusal::Wide { row: number });
+        }
+        self.widest = number;
+        // Room for a cell a line, while the columns' room stays within the bound: a wide row's others grow.
+        let lines = self.widths.capacity();
+        let mut column = Column::new(if lines.saturating_mul(at + 1) <= self.bound { lines } else { 0 });
+        for _ in 0..self.widths.len() {
+            column.null();
+        }
+        self.columns.push(column);
         Ok(())
     }
 

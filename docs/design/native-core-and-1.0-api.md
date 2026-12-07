@@ -51,7 +51,7 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   cell's kind and its every digit: no one fastexcel load gives both. On a 50,000-row sheet the grid took 82 ms, 151 ms
   with a date column, against 39 ms and 51 ms for one load; read in the native core through calamine's own streaming
   cell reader, each cell's kind and value at once, it took 44 ms and 56 ms on calamine 0.36.1. Step 5 moved it too.
-  calamine is now held at 0.38.0, for the reasons timed under *calamine's pin*, below.)
+  calamine is now held at 0.39.0, for the reasons timed under *calamine's pin*, below.)
 - PDF in Rust. pdfminer is the cost, and a PDF parser is its own project.
 
 ## Approaches
@@ -97,78 +97,83 @@ one. Internally, its hot paths are Rust, held cell for cell to the Python they r
   row's raw text, its cells holding a kind joined by tabs to the last. An `.xlsx`
   sheet is streamed cell by cell (`worksheet_cells_reader`), so a span it declares allocates nothing and one its cells
   make past *cells* cells or *columns* columns (Python's caps, 2^23 and 16,384) is refused as it is found; an `.xls`
-  is bounded before calamine builds it, by the records calamine reads: each sheet's cells from its BOUNDSHEET's place,
-  its DIMENSIONS, and its sheets' spans in all (`check_xls(body, cells, columns)`, `rust/xls.rs`, held to the Python
-  it ports, `tests/support/xls_bound.py`: 5 ms for a million-cell sheet, where Python's took 220, against calamine's
-  own 20 ms open and 29 ms read). A number cell's text is its shortest round-trip (ryu); a date cell's moment is
-  calamine's, its milliseconds rounded, and Excel's day 60, a date of no year from 1 to 9999 and an error cell no word
-  for none names are refused (`SheetError`), naming the cell.
+  is bounded before calamine builds it, by the records calamine reads of the stream cfb reads it: each sheet's cells
+  from its BOUNDSHEET's place, its sheets' spans in all, and the text its shared strings and shared formulas make
+  (`check_xls(body, cells, columns)`, `rust/xls.rs`, its walk held to the Python it ports,
+  `tests/support/xls_bound.py`: 6 ms for a million-cell sheet, against calamine's own 15 ms open). A number cell's
+  text is its shortest round-trip (ryu); a date cell's moment is calamine's, its milliseconds rounded, and Excel's day
+  60, a date of no year from 1 to 9999 and an error cell no word for none names are refused (`SheetError`), naming the
+  cell.
 - `Workbook(body, strings, inflated)` checks each part calamine reads of an `.xlsx`, as it opens it and as it reads a
   sheet, before calamine reads it, found as calamine finds it by calamine's own zip and XML readers (`rust/xlsx.rs`):
   the bytes its zip declares it inflates to, past *inflated* (`flatread._zip._INFLATED_MAX`, 1 GiB), to which zip 9
-  holds calamine's read of it; and the shared strings their part counts (`uniqueCount`, which calamine reserves room
-  for, unchecked) and holds, past *strings* (2^23), counted as it inflates only where its declared size could hold
-  more, at `<si/>`'s 5 bytes each.
+  holds calamine's read of it; and the shared strings their part holds, past *strings* (2^23), counted as it inflates
+  only where its declared size could hold more, at `<si/>`'s 5 bytes each.
 - A panic is caught at the boundary and raised as `ReadError`, as polars' already are.
 
 ### calamine's pin
 
-calamine is held at exactly 0.38.0 (`Cargo.toml`), on zip 9.7.3, the last zip release for Rust 1.88, and on the SDMX
-kernel's quick-xml, 0.42. The core held 0.36.1, fastexcel 0.21's, until advisories on it and on the zip it needs, 8.6:
-RustSec lists eight on zip 8.6, each fixed in zip 9.0.0 or 9.0.5, among them the five GitHub's database carries
-(GHSA-m665-v7pm-7grj, critical, and four more), and one on calamine before 0.38.0 that GitHub's does not,
-RUSTSEC-2026-0436: its compound document reader panicked on a directory entry cut short and grew a looping DIFAT without
-end, both of which `rust/xls.rs` refused. calamine's first release on zip 9 is 0.37.0, and its first past
-RUSTSEC-2026-0436 is 0.38.0. It is held exactly because `rust/xls.rs` and `rust/xlsx.rs` bound what calamine reads by
-reading it as calamine does: a release is timed, and its reading audited against each bound, before it lands.
+calamine is held at exactly 0.39.0 (`Cargo.toml`, Rust 1.89), on zip 9.9.0, quick-xml 0.42 and cfb 0.16.0, one copy of
+each. RUSTSEC-2026-0628 covers 0.38.0 and every release before it, panics and unbounded allocations of its `.xls`,
+`.xlsb` and `.ods` readers, fixed in 0.39.0; CI's `cargo audit` refuses 0.38.0 for it. 0.38.0 had been held since the
+advisories on zip 8.6 (RustSec's eight, GitHub's five among them) and on calamine's own compound document reader before
+it (RUSTSEC-2026-0436); 0.36.1, fastexcel 0.21's, before that. It is held exactly because `rust/xls.rs` and
+`rust/xlsx.rs` bound what calamine reads by reading it as calamine does: a release is timed, and its reading audited
+against each bound, before it lands. 0.40.0 is out since 2026-12-07, unaudited.
 
-Best of 7 on an M4 Max, calamine's own read alone of 50,000 rows (an `.xlsx`'s first sheet streamed by
-`worksheet_cells_reader`, as the core streams it) takes 34.0 ms on 0.36.1, 39.7 on 0.37.0, 41.2 on 0.38.0 and 40.7 on
-0.39.0; of 500,000 shared strings 280, 328, 329 and 331 ms; and of a million-cell `.xls` (`Xls::new`, which builds every
-sheet, and its first sheet's range) 21.5, 21.6 and 21.1 ms, which 0.39.0 refuses. An `.xlsx` has cost some 20% more
-since 0.37, with its zip 9 and quick-xml 0.42, and 0.39 wins none of it back. End to end, `Sheet.grid` reads the
-50,000 rows in 51.2 ms on 0.38.0 where it took 46.9 on 0.36.1, and 52.8 ms with a date column where it took 48.8; an
-`.xls` reads as fast as it did, the million cells in 64 ms.
+Best of 7 on an M4 Max, calamine's own read alone (an `.xlsx`'s first sheet streamed by `worksheet_cells_reader`, as
+the core streams it; an `.xls` opened by `Xls::new`, which builds every sheet, and its first sheet's range walked)
+takes on 0.38.0 and 0.39.0: 50,000 rows 40.9 ms and 40.4, with a date column 40.9 and 41.0, 500,000 rows of text 407
+and 409, and a million-cell `.xls` 22.1 and 17.8. End to end, `Sheet.grid` reads the 50,000 rows in 48.9 ms where it
+took 48.7, and the million-cell `.xls` in 53 ms where it took 60, its open 15 ms where it was 24; the `.xls` bound
+reads it in 5.8 ms where it took 5.6, reading the stream by cfb and its shared strings. (0.38.0 had cost an `.xlsx`
+some 20% over 0.36.1, with its zip 9 and quick-xml 0.42: 50,000 rows 41.2 ms where they took 34.0.)
 
-0.38.0 rather than 0.39.0, released 2026-11-29: 0.39 needs Rust 1.89, where the core builds on 1.88, and reads an
-`.xls`'s compound document by the cfb crate, where 0.38 reads it by its own `cfb` module, which `rust/xls.rs` mirrors,
-so moving to it is a new port of that bound, not an audit of it. The cfb crate also refuses a directory out of the
-format's name order ("Malformed directory (name ordering ...)"), as `tests/support/compound.py` writes one of two
-streams.
+What 0.39.0 reads otherwise than 0.38.0, found auditing each bound against its source, and what the bound does about
+it:
 
-What 0.38.0 reads otherwise than 0.36.1, found auditing each bound against its source, and what the bound does about it:
-
-- **An `.xlsx`'s parts** (`rust/xlsx.rs`). zip 9 fails a part's read past the size its zip declares ("File is larger
-  than its declared uncompressed size"), where zip 8.6 inflated a deflated part to its end: the bound holds a part to
-  *inflated* by that size alone, inflating none twice. calamine reads a new part as it opens a workbook,
-  `theme/theme1.xml`, before the styles, for their colors, falling back to its own where it cannot read it; and it reads
-  the workbook part and its relationships by the name `_rels/.rels` gives, where 0.36.1 read `workbook.xml` and
-  `workbook.xml.rels` whatever it gave: the bound checks the theme too, and finds both by that name. zip 9 reads each
-  name in the zip as a result, and calamine fails the open on one it cannot read, which the bound leaves calamine to
-  refuse. quick-xml 0.42 reads a part as UTF-8 text, and calamine an attribute's value with no decoder: the bound reads
-  through the same calls. As before, the shared strings part's `uniqueCount` is reserved unchecked, a sheet's
-  `dimension` reserves nothing, and the cell reader places each cell by its `r`, else past the cell before it, which
-  `rust/sheet.rs` holds to *cells* and *columns* as they stream.
-- **An `.xlsx`'s values.** A boolean cell of a value other than 0, 1, true or false (trimmed, in any case) is an error,
-  raised as `ReadError`, where any value but 0 read as true, ` 0 ` among them; a formula's string value (`t="str"`) has
-  its `_xHHHH_` escapes decoded; and a 1904 workbook keeps 1904's days where its `extLst` holds Excel 2013's
-  `x15:workbookPr`, which has no `date1904`: 0.36.1 reset the workbook to 1900's days at it, reading its dates four
-  years and a day early.
-- **An `.xls`'s compound document** (`rust/xls.rs`, `tests/support/xls_bound.py`). calamine reserves no room by the
-  header's count of FAT sectors, nor by offset 62's 32 bits, which 0.36.1 read as the DIFAT's count: the bound's checks
-  of both are gone, and a header counting past what it holds is read. A DIFAT chain longer than the document has
-  sectors is an error, where 0.36.1 followed it without end: the bound refuses a looping one first, as it did. A
-  directory's last entry cut short of 128 bytes is dropped, where 0.36.1 panicked: the bound reads whole entries alone,
-  and refuses a directory of none, in which calamine finds no root. The `Workbook` stream, else `Book`, is found in any
-  case, where 0.36.1 found those, `WORKBOOK` or `BOOK`, as written: the bound finds it so.
-- **An `.xls`'s records.** A sheet's BOF past its first opens a substream nested in it, an embedded chart's, whose
-  records calamine skips to its own EOF, reading the sheet's past it, where 0.36.1 read them as the sheet's and ended
-  the sheet at their EOF; and a DIMENSIONS record of 16 bytes, as some writers pad BIFF8's 14, is read as BIFF8's,
-  where 0.36.1 refused the sheet: the bound reads both so. The rest is read as 0.36.1 read it: the globals to their
-  EOF, each BOUNDSHEET's place, the room a DIMENSIONS reserves (its rows by its columns, a first column past ColU read
-  as 0), each cell record, a MULRK's run and a FORMULA's STRING, and the dense range each sheet is built into.
-- **An `.xls`'s values.** A BIFF5 workbook's text in a multibyte code page (Shift JIS, GBK, Big5) is decoded in it,
-  where 0.36.1 garbled it; and a formula's token cut short is an error, where 0.36.1 panicked.
+- **An `.xls`'s compound document** (`rust/xls.rs`). calamine reads it by the cfb crate, in place of its own `cfb`
+  module, which `rust/xls.rs` mirrored by hand: the bound now reads the workbook stream by the same cfb, as calamine
+  does (`CompoundFile::open`, the `Workbook` stream, else `Book`, read to its end), so the stream it walks is the one
+  calamine parses, and a document cfb refuses is calamine's to refuse. cfb refuses each loop 0.38's reader followed
+  (a directory's, a DIFAT's, a chain's, a mini FAT's), a directory out of the format's order of names, a DIFAT whose
+  FAT sectors are not the header's first, and a sector the FAT names twice; it reads a version 4 root starting no mini
+  stream, and a directory chain naming a sector past its end, which 0.38 refused. It reads a FAT sector as often as
+  the DIFAT lists it, as 0.38 did, so the bound still refuses a FAT sector listed twice before cfb reads it, reading
+  the DIFAT as cfb does, the zeros padding it past the header's ids and its count of FAT sectors dropped, as cfb
+  drops them. `tests/support/compound.py` writes its directory in the format's order (MS-CFB 2.6.4) and a DIFAT
+  sector of free ids, the FAT's sectors the header's, as cfb checks them.
+- **An `.xls`'s records.** A DIMENSIONS record has calamine reserve room for at most 8,192 cells, where 0.38 reserved
+  room for every cell it declared: the bound reads none, and a sheet declaring past the caps is read. A BOUNDSHEET
+  placing a sheet past the stream is an error, where 0.38 panicked, and a short FilePass, CodePage, DateMode or
+  ExternSheet record is one too (sites the advisory names): the bound walks on, as before. `Range::from_sparse`
+  refuses a range past 100 million cells, far past the bound's 2^23.
+- **An `.xls`'s shared formulas.** calamine 0.39 decodes a shared or array formula (`ShrFmla`, `Array`) for each
+  `FORMULA` cell whose tokens are a `PtgExp`, as it opens the workbook, its text anchored at the cell, where 0.38
+  wrote none for one: a 946 KB workbook of 30,000 cells sharing 7.8 KB of tokens opened in 241 MiB where it took 5.
+  It finds each cell's formula among the ranges 64 columns wide or more by a scan of them all. The bound counts each
+  such cell the longest shared formula's tokens in its sheet and the wide ranges, as text held to `TEXT_A_BYTE`
+  (256) bytes a byte of the body, `FEWEST_TEXT` (16 MiB) for less. A token can decode to more than its bytes, a
+  `PtgName` to a defined name of up to 255 characters and a `PtgAttrSpace` to 255 spaces, as each formula's could
+  under 0.38; that is not bounded.
+- **An `.xls`'s shared strings.** calamine copies a shared string into each `LABELSST` cell naming it as it opens the
+  workbook, as 0.38 did, and the grid copies it again as a sheet is read: a 293 KB workbook naming one of 8,000
+  characters 20,000 times opened in 159 MiB and read in 321 more. The bound now reads the SST as `parse_sst` does, on
+  into its CONTINUE records, decoding each string by the workbook's CODEPAGE as calamine's `XlsEncoding` does (a
+  compressed character under a code page not UTF-16's given a high byte of 0 and decoded with it, so 1252's `a` is
+  `a` and a NUL), and counts each cell naming one its UTF-8 bytes twice, in the same text bound; a `LABELSST` naming
+  no string places no cell, as calamine skips it. The workbook is refused before calamine opens it.
+- **An `.xlsx`'s parts** (`rust/xlsx.rs`). calamine finds a part by its zip entry's raw name, as bytes, `\` read as
+  `/` and ASCII lowercased, with no fall back to the name as written, and opens it by its place with zip's header
+  consistency check, so a zip naming an entry twice, or whose local header differs from its central one, fails each
+  part's read: the bound finds and opens each part so. A shared strings part's `uniqueCount` has calamine reserve room
+  for at most 8,192 strings: the bound's refusal of a count past 2^23 is gone, and the strings the part holds are
+  still counted as it inflates. Unchanged: the parts read as it opens a workbook, in turn, the theme among them, and
+  the cell reader's placing of each cell.
+- **An `.xlsx`'s values.** calamine refuses a cell reference past `XFD1048576` itself ("column number overflow", "row
+  number overflow"), before `rust/sheet.rs` refuses it; and reads an error cell of an error it does not name
+  (`#BLOCKED!`, `#SPILL!` and the other newer ones named) as an error of that text, where 0.38 refused the sheet: an
+  error cell is refused, naming its cell, unless a word for none names it, either way.
 
 ### Public API (1.0)
 
@@ -209,7 +214,7 @@ What 0.38.0 reads otherwise than 0.36.1, found auditing each bound against its s
    `tests/support/iterparse.py`. Best of 7 on an M4 Max, the benchmark's 1.5 MB message reads in 8.0 ms where it took
    32.5, a 65 MB message of a million observations in 285 ms where it took 1,198, and 50,000 series by series in 106 ms
    where they took 728. `Sdmx` needs no extra installed. A message declaring a DTD or an encoding other than UTF-8 is
-   refused, where lxml read it. The core links one quick-xml, 0.42, which reads UTF-8 as `str`: calamine 0.38's
+   refused, where lxml read it. The core links one quick-xml, 0.42, which reads UTF-8 as `str`: calamine 0.39's
    (*calamine's pin*, above), which `rust/xlsx.rs` reads an `.xlsx`'s parts with as calamine does, and the SDMX
    kernel's. calamine turns on its encoding feature, under which it drops a UTF-16 byte order mark as it drops UTF-8's:
    `rust/xml.rs` refuses one itself, as bytes that are not UTF-8.

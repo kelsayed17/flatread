@@ -63,7 +63,7 @@ from flatread._stages import _raw
 from flatread.errors import ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import AsWritten, Format
 from tests.support import sdmx, xls_bound
-from tests.support.compound import compound, with_word
+from tests.support.compound import compound
 from tests.support.iterparse import Iterparsed
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import workbook
@@ -1262,10 +1262,78 @@ def _biff(kind: int, data: bytes) -> bytes:
 
 #: A row or a column near the others, mostly, and anywhere, sometimes.
 _PLACES = st.one_of(*[st.integers(0, 6)] * 4, st.integers(0, 65_535))
+#: A shared string's characters: compressed bytes, and UTF-16 ones past them, none a byte order mark's first.
+_CHARACTERS = st.text(alphabet="azAZ09 \u00e9\u00ff\u03a9\u65e5", max_size=12)
+
+
+def _latin(text: str) -> bool:
+    """Return whether each of *text*'s characters is Latin-1's, a byte compressed."""
+    return all(ord(c) < 256 for c in text)
+
+
+def _rich(text: str, *, high: bool, runs: int, extra: int) -> bytes:
+    """Return an XLUnicodeRichExtendedString of *text*, its formatting *runs* and *extra* bytes after it."""
+    flags = high | (runs > 0) << 3 | (extra > 0) << 2
+    head = struct.pack("<HB", len(text), flags) + (struct.pack("<H", runs) if runs else b"")
+    head += struct.pack("<I", extra) if extra else b""
+    body = text.encode("utf-16-le") if high else text.encode("latin-1")
+    return head + body + bytes(4 * runs + extra)
+
+
+@st.composite
+def _sst(draw: st.DrawFn) -> tuple[bytes, int]:
+    """Return an SST record of shared strings, read on into CONTINUE records where it is cut, and its strings' count.
+
+    A cut inside a string's characters writes the next part's flags, as Excel does, perhaps the other width.
+    """
+    strings = draw(st.lists(st.tuples(_CHARACTERS, st.booleans(), st.integers(0, 2), st.integers(0, 6)), max_size=6))
+    parts, data = [], struct.pack("<II", len(strings), len(strings))
+    for text, high, runs, extra in strings:
+        wide = high or not _latin(text)
+        string = _rich(text, high=wide, runs=runs, extra=extra)
+        if len(text) > 1 and draw(st.integers(0, 4)) == 0:  # its characters cut in two at a character
+            head = len(string) - len(text) * (1 + wide) - 4 * runs - extra
+            first, rest = text[: len(text) // 2], text[len(text) // 2 :]
+            parts.append(data + string[: head + (1 + wide) * len(first)])
+            wide = draw(st.booleans()) or not _latin(rest)
+            data = bytes([wide]) + rest.encode("utf-16-le" if wide else "latin-1") + bytes(4 * runs + extra)
+        else:
+            data += string
+    parts.append(data)
+    record = _biff(0x00FC, parts[0]) + b"".join(_biff(0x003C, part) for part in parts[1:])
+    return record, len(strings)
+
+
+_SHARED_TOKENS = st.builds(lambda size: bytes([0x17, size, 0]) + b"a" * size, st.integers(1, 30))
 _CELLS = st.one_of(
     st.builds(lambda row, at: _biff(0x0203, struct.pack("<HHHd", row, at, 0, 1.0)), _PLACES, _PLACES),
-    st.builds(lambda row, at: _biff(0x00FD, struct.pack("<HHHI", row, at, 0, 0)), _PLACES, _PLACES),
+    st.builds(
+        lambda row, at, index: _biff(0x00FD, struct.pack("<HHHI", row, at, 0, index)),
+        _PLACES,
+        _PLACES,
+        st.integers(0, 7),
+    ),
+    st.builds(
+        lambda row, at, size: _biff(0x00FD, struct.pack("<HHH", row, at, 0) + bytes(size)),
+        _PLACES,
+        _PLACES,
+        st.integers(0, 3),
+    ),
     st.builds(lambda row, at: _biff(0x0006, struct.pack("<HHH", row, at, 0) + bytes(16)), _PLACES, _PLACES),
+    st.builds(  # a cell of a shared formula: its tokens a PtgExp
+        lambda row, at: _biff(0x0006, struct.pack("<HHH", row, at, 0) + bytes(14) + struct.pack("<HBHH", 5, 1, 0, 0)),
+        _PLACES,
+        _PLACES,
+    ),
+    st.builds(  # a ShrFmla or an Array: a range, narrow or wide, and its formula's tokens
+        lambda kind, first, last, tokens: _biff(
+            kind, struct.pack("<HHBB", 0, 9, first, last) + bytes(2 if kind == 0x04BC else 6) + tokens
+        ),
+        st.sampled_from([0x04BC, 0x0221]),
+        st.integers(0, 255),
+        st.integers(0, 255),
+        st.one_of(st.just(b""), _SHARED_TOKENS),
+    ),
     st.just(_biff(0x0207, struct.pack("<HB", 1, 0) + b"x")),
     st.builds(  # a MULRK of a run its last column states, or wraps to, or does not
         lambda row, first, stated, count: _biff(
@@ -1276,88 +1344,168 @@ _CELLS = st.one_of(
         _PLACES,
         st.integers(0, 8),
     ),
-    st.builds(  # a DIMENSIONS of BIFF8's, BIFF5's, or of no size calamine reads
-        lambda wide, first, last, low, high: _biff(
-            0x0200, struct.pack("<IIHHH" if wide else "<HHHHH", first, last, low, high, 0)
-        ),
-        st.booleans(),
-        st.integers(0, 40),
-        st.integers(0, 40),
-        st.integers(0, 300),
-        st.integers(0, 300),
-    ),
     st.builds(lambda size: _biff(0x0200, bytes(size)), st.integers(0, 16)),
     st.builds(
         lambda kind, size: _biff(kind, bytes(size)),
-        st.sampled_from([0x0203, 0x00BD, 0x0006, 0x0001]),
+        st.sampled_from([0x0203, 0x00BD, 0x0006, 0x0001, 0x003C]),
         st.integers(0, 5),
     ),
     st.just(_biff(0x0809, bytes(16))),  # a substream nested in the sheet opens, an embedded chart's
     st.just(_biff(0x000A, b"")),  # and closes, or the sheet ends
 )
-#: Words a tampered document holds: a sector near the first, each of the ids that end or mark a chain, and past them.
-_WORDS = st.one_of(st.integers(0, 12), st.sampled_from([0xFFFF_FFFE, 0xFFFF_FFFF, 0xFFFF_FFFD, 0xFFFF_FFFC, 129 << 16]))
 
 
 @st.composite
-def _xls_bodies(draw: st.DrawFn) -> bytes:
-    """Return a compound document of a generated BIFF8 workbook stream, as the builder lays it out, perhaps tampered."""
+def _xls_bodies(draw: st.DrawFn) -> tuple[bytes, bytes]:
+    """Return a compound document of a generated BIFF8 workbook stream, as the builder lays it out, and the stream.
+
+    Its globals hold its shared strings, perhaps after a CODEPAGE of UTF-16, Excel 97's; its streams are named as an
+    Excel 97 or 95 workbook's, in any case, or otherwise.
+    """
     sheets = draw(st.lists(st.lists(_CELLS, max_size=8), max_size=4))
     ends = [draw(st.integers(0, 4)) > 0 for _ in sheets]  # most sheets end with their EOF
     parts = [
         _biff(0x0809, bytes(16)) + b"".join(cells) + _biff(0x000A, b"") * end
         for cells, end in zip(sheets, ends, strict=True)
     ]
-    head = 24 + 13 * len(parts)  # a BOF, a BOUNDSHEET for each sheet, an EOF
+    sst, _ = draw(_sst())
+    globals_ = draw(st.sampled_from([b"", _biff(0x0042, struct.pack("<H", 1200))])) + sst
+    head = 24 + 13 * len(parts) + len(globals_)  # a BOF, a BOUNDSHEET for each sheet, the strings, an EOF
     places, at = [], head
     for part in parts:  # mostly where the sheet is; in the globals, inside the sheet before, past the stream, else
         places.append(draw(st.sampled_from([at] * 8 + [0, head - 1, max(head, at - 3), 1 << 31])))
         at += len(part)
     bounds = b"".join(_biff(0x0085, struct.pack("<IBBBB", place, 0, 0, 1, 0) + b"S") for place in places)
-    stream = _biff(0x0809, bytes(16)) + bounds + _biff(0x000A, b"") * (draw(st.integers(0, 4)) > 0) + b"".join(parts)
+    stream = _biff(0x0809, bytes(16)) + bounds + globals_
+    stream += _biff(0x000A, b"") * (draw(st.integers(0, 4)) > 0) + b"".join(parts)
     if draw(st.integers(0, 4)) == 0:  # cut short
         stream = stream[: draw(st.integers(0, len(stream)))]
     shift, name = draw(st.sampled_from([9, 9, 12])), draw(st.sampled_from(["Workbook", "wOrKbOoK", "BOOK", "Bookx"]))
     streams = {name: stream} if shift == 9 else {name: stream, "x": b"tiny"}
-    body = compound(streams, shift=shift, difat=draw(st.booleans()) and shift == 9)
-    size, fats = 1 << shift, struct.unpack_from("<I", body, 44)[0]
-    directory = size + size * fats  # where the builder writes the directory, past the FAT's sectors
-    offsets = [26, 44, 48, 60, 62, 64, 68, 76, 80, *range(size, size + 32, 4), directory + 116, directory + 120]
-    offsets += [directory + 128 + 116, directory + 128 + 120]
-    for _ in range(draw(st.integers(0, 2))):  # a word of the header, the FAT or the directory tampered with
-        body = with_word(body, draw(st.sampled_from(offsets)), draw(_WORDS))
-    if struct.unpack_from("<I", body, 68)[0] < 0xFFFF_FFFA and draw(
-        st.booleans()
-    ):  # a DIFAT sector, naming itself next
-        last = struct.unpack_from("<I", body, 68)[0]
-        body = with_word(body, min(size + size * last + size - 4, len(body) - 4), last)
-    if draw(st.integers(0, 9)) == 0:  # the document cut short
-        body = body[: draw(st.integers(0, len(body)))]
-    return body
+    return compound(streams, shift=shift, difat=draw(st.booleans()) and shift == 9), stream if name != "Bookx" else b""
 
 
 def _two_squares() -> bytes:
-    """Return a compound document of a workbook of two sheets, each of 2 rows by 2 columns: 8 cells in all."""
+    """Return a workbook stream of two sheets, each of 2 rows by 2 columns: 8 cells in all."""
     square = _biff(0x0809, bytes(16)) + _biff(0x0203, bytes(14)) + _biff(0x0203, struct.pack("<HHHd", 1, 1, 0, 1.0))
     square += _biff(0x000A, b"")
     places = [50, 50 + len(square)]
     bounds = b"".join(_biff(0x0085, struct.pack("<IBBBB", place, 0, 0, 1, 0) + b"S") for place in places)
-    return compound({"Workbook": _biff(0x0809, bytes(16)) + bounds + _biff(0x000A, b"") + square * 2})
+    return _biff(0x0809, bytes(16)) + bounds + _biff(0x000A, b"") + square * 2
 
 
 @settings(max_examples=2000, derandomize=True, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-@example(_two_squares(), 7, 2)  # the sheets past the cells in all
-@example(_two_squares(), 8, 2)  # at them
-@example(compound({"Workbook": bytes(5_000)}, shift=12), 8, 2)  # a version 4 document of no mini stream
-@example(with_word(_two_squares(), 80, 0), 8, 2)  # a FAT sector its DIFAT lists twice
+@example((compound({"Workbook": _two_squares()}), _two_squares()), 7, 2)  # the sheets past the cells in all
+@example((compound({"Workbook": _two_squares()}), _two_squares()), 8, 2)  # at them
+@example((compound({"Workbook": bytes(5_000)}, shift=12), bytes(5_000)), 8, 2)  # a version 4 document
 @given(_xls_bodies(), st.one_of(st.integers(1, 60), st.integers(60, 200)), st.integers(1, 32))
-def test_check_xls_refuses_as_the_python_reading_it_ports_does(body: bytes, cells: int, columns: int) -> None:
-    """The same words for each body refused, under these caps; each body passed passed alike."""
+def test_check_xls_walks_the_stream_as_the_python_reading_it_ports_does(
+    built: tuple[bytes, bytes], cells: int, columns: int
+) -> None:
+    """The same words for each workbook refused, under these caps; each passed passed alike.
+
+    The stream is read from the document by cfb, as calamine reads it: the builder's, the one it wrote.
+    """
+    body, stream = built
     with mock.patch.object(_excel, "_SPAN_MAX", cells), mock.patch.object(_excel, "_COLUMNS_MAX", columns):
         try:
-            xls_bound.check(body)
+            xls_bound.check(stream, len(body))
         except ReadError as e:
             expected = e.args[0]
         else:
             expected = None
     assert _native.check_xls(body, cells, columns) == expected
+
+
+def _naming(strings: bytes, cells: int, globals_: bytes = b"") -> tuple[bytes, bytes]:
+    """Return a workbook of the SST record *strings*, after *globals_*, and *cells* LABELSSTs naming its first."""
+    labels = b"".join(_biff(0x00FD, struct.pack("<HHHI", row, 0, 0, 0)) for row in range(cells))
+    sheet = _biff(0x0809, bytes(16)) + labels + _biff(0x000A, b"")
+    head = 24 + 13 + len(globals_) + len(strings)
+    place = _biff(0x0085, struct.pack("<IBBBB", head, 0, 0, 1, 0) + b"S")
+    stream = _biff(0x0809, bytes(16)) + place + globals_ + strings + _biff(0x000A, b"") + sheet
+    return compound({"Workbook": stream}), stream
+
+
+def _sst_of(*parts: bytes) -> bytes:
+    """Return an SST record of one string, its data *parts*: the record's, then each CONTINUE record's."""
+    return _biff(0x00FC, struct.pack("<II", 1, 1) + parts[0]) + b"".join(_biff(0x003C, part) for part in parts[1:])
+
+
+_TEXT = 1 << 24  # the bound's text, a workbook under 64 KiB's
+_ASCII = _sst_of(struct.pack("<HB", 8192, 0) + b"a" * 8192)
+_CUT = _sst_of(struct.pack("<HB", 8192, 0) + b"a" * 4096, b"\x01" + "a".encode("utf-16-le") * 4096)
+_LATIN = _sst_of(struct.pack("<HB", 4096, 0) + b"\xe9" * 4096)  # each character two bytes of UTF-8
+
+
+@pytest.mark.parametrize("strings", [_ASCII, _CUT, _LATIN], ids=["one record", "cut, then UTF-16", "Latin-1"])
+def test_check_xls_holds_a_shared_strings_text_as_the_python_reading_does(strings: bytes) -> None:
+    """8,192 bytes of UTF-8 named by 1,024 cells, counted twice, are the 16 MiB a small workbook is read to.
+
+    One more is past them, in the native core and in the Python reading alike.
+    """
+    outcomes = []
+    for cells in (1023, 1024, 1025):
+        body, stream = _naming(strings, cells)
+        try:
+            xls_bound.check(stream, len(body))
+        except ReadError as e:
+            expected = e.args[0]
+        else:
+            expected = None
+        assert _native.check_xls(body, 1 << 23, 16_384) == expected
+        outcomes.append(expected)
+    assert outcomes[:2] == [None, None]
+    assert outcomes[2] == (
+        f"the workbook's shared strings and shared formulas make past the {_TEXT} bytes of text a workbook of"
+        f" {len(_naming(strings, 1025)[0])} bytes is read to, a shared string counted twice a cell naming it"
+    )
+
+
+@pytest.mark.parametrize(
+    ("codepage", "length"),
+    [(1252, 2 * 8192), (65001, 2 * 8192), (1201, 3 * 8192)],
+    ids=["1252, each byte a character and a NUL", "UTF-8 alike", "UTF-16BE, each byte U+6100"],
+)
+def test_check_xls_decodes_a_shared_string_by_its_code_page_as_calamine_does(codepage: int, length: int) -> None:
+    """A compressed string under another code page: calamine gives each byte a high byte of 0 and decodes the pair.
+
+    The cell calamine reads holds the text the bound counts.
+    """
+    globals_ = _biff(0x0042, struct.pack("<H", codepage))
+    body, _ = _naming(_ASCII, 1, globals_)
+    (text, *_), _ = _read(body)
+    assert len(text["0"][0].encode()) == length
+    cells = _TEXT // (2 * length)
+    assert _native.check_xls(_naming(_ASCII, cells, globals_)[0], 1 << 23, 16_384) is None
+    assert _native.check_xls(_naming(_ASCII, cells + 1, globals_)[0], 1 << 23, 16_384) is not None
+
+
+def test_check_xls_counts_a_shared_formulas_bytes_for_each_cell_calamine_decodes_it_for() -> None:
+    """A shared formula, which calamine 0.39 decodes for each cell of its range as it opens the workbook: 60 KB a cell.
+
+    Each cell is counted the formula's bytes and the wide ranges calamine scans to find it, in both readings.
+    """
+    tokens = (bytes([0x17, 255, 0]) + b"a" * 255) * 233  # 233 strings of 255 characters, 60,114 bytes
+    shared = _biff(0x04BC, struct.pack("<HHBBBB", 0, 5000, 0, 0, 0, 0) + struct.pack("<H", len(tokens)) + tokens)
+    wide = _biff(0x0221, struct.pack("<HHBB", 0, 5000, 0, 200) + bytes(6) + b"\x17\x01\x00a")
+    outcomes = []
+    for cells in (100, 400):
+        formulas = b"".join(
+            _biff(0x0006, struct.pack("<HHH", row, 0, 0) + bytes(14) + struct.pack("<HBHH", 5, 1, 0, 0))
+            for row in range(cells)
+        )
+        sheet = _biff(0x0809, bytes(16)) + shared + wide + formulas + _biff(0x000A, b"")
+        place = _biff(0x0085, struct.pack("<IBBBB", 37, 0, 0, 1, 0) + b"S")
+        stream = _biff(0x0809, bytes(16)) + place + _biff(0x000A, b"") + sheet
+        body = compound({"Workbook": stream})
+        try:
+            xls_bound.check(stream, len(body))
+        except ReadError as e:
+            expected = e.args[0]
+        else:
+            expected = None
+        assert _native.check_xls(body, 1 << 23, 16_384) == expected
+        outcomes.append(expected)
+    assert outcomes[0] is None
+    assert (outcomes[1] or "").startswith("the workbook's shared strings and shared formulas make past the 19136512")

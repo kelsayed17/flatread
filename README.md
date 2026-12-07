@@ -166,7 +166,8 @@ workbook's sheets 2^23 cells in all, and a CSV is at most 4 GiB. A CSV's grid, i
 sheet's span each hold at most 4 cells a byte of the body (2^20 under 256 KiB), each column counted as what a read
 spends on it: 512 cells (8 KiB) a CSV's, 1,408 under `Cut` and 1,280 under `Noted`, and 704 a sheet's. A workbook's
 sheets hold at most 256 bytes of text a byte of it (16 MiB under 64 KiB), a shared string counted for each cell naming it
-and each cell's text twice, in its column and its row's raw text. Past a bound
+and each cell's text twice, in its column and its row's raw text; an `.xls`'s shared strings and shared formulas are
+held to it before calamine opens the workbook, as calamine copies them into each cell. Past a bound
 the read raises `ReadError`, before it holds the rest. A sheet's grid holds some 70 bytes a cell as it is read (each cell's text, kind, number and moment,
 and each row's text and number): one at the 2^23-cell bound some 550 MiB.
 
