@@ -314,7 +314,8 @@ def test_the_bound_s_figures_are_the_native_core_s() -> None:
     """
     figures = (_native.CELLS_A_BYTE, _native.FEWEST_CELLS, _native.COLUMN_CELLS)
     charges = (_native.CUT_COLUMN_CELLS, _native.NOTED_COLUMN_CELLS, _native.SHEET_COLUMN_CELLS)
-    assert (*figures, *charges) == (4, 1 << 20, 512, 1408, 1280, 704)
+    text = (_native.TEXT_A_BYTE, _native.FEWEST_TEXT)
+    assert (*figures, *charges, *text) == (4, 1 << 20, 512, 1408, 1280, 704, 256, 1 << 24)
 
 
 def _padded(rows: int, width: int) -> bytes:
@@ -805,6 +806,32 @@ def test_a_workbooks_refusals_name_the_cell_and_carry_its_row() -> None:
     with pytest.raises(_native.SheetError) as caught:
         _read(day_60)
     assert caught.value.args == ("the cell A2 is Excel's day 60, 1900-02-29, which no calendar has", 2)
+
+
+def test_a_workbooks_sheets_text_is_held_in_all_as_they_are_read() -> None:
+    """The text its sheets hold is counted across them, as the cells they span are: a sheet of half the 16 MiB a small
+    workbook's sheets hold reads twice, and a third time not.
+    """
+    rows = "".join(f'<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>' for r in range(1, 513))
+    main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    parts = {
+        "xl/worksheets/sheet1.xml": f"<worksheet {main}><sheetData>{rows}</sheetData></worksheet>",
+        "xl/sharedStrings.xml": f"<sst {main}><si><t>{'a' * 8_192}</t></si></sst>",
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(workbook({"S": [["x"]]}))) as source, zipfile.ZipFile(out, "w") as archive:
+        for name in source.namelist():
+            archive.writestr(name, parts.pop(name, None) or source.read(name))
+        for name, part in parts.items():
+            archive.writestr(name, part)
+    body = out.getvalue()
+    book = _native.Workbook(body, 1 << 23, 1 << 30)
+    for _ in range(2):
+        book.read("S", [], 1 << 23, 16_384)
+    with pytest.raises(_native.SheetError) as caught:
+        book.read("S", [], 1 << 23, 16_384)
+    message, row = caught.value.args
+    assert (message.startswith("the cell A1 holds text past the 16777216 bytes"), row) == (True, 1)
 
 
 def test_a_sheets_rows_raw_text_is_its_cells_holding_a_kind_joined_by_tabs() -> None:

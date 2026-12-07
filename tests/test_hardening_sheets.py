@@ -23,7 +23,7 @@ import pytest
 from xlrd import compdoc
 
 import flatread as fr
-from flatread import _excel
+from flatread import _excel, _native
 from flatread import extend as fx
 from flatread._model import _KIND
 from flatread.errors import RaggedRowError, ReadError, UnknownLayoutError
@@ -33,7 +33,7 @@ from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import Cell, workbook
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 
 def _raw(*rows: str) -> bytes:
@@ -833,6 +833,44 @@ def test_a_document_s_grid_is_held_to_what_a_cut_spends_on_a_column() -> None:
     ) as raised:
         fr.Cut().find(grid(744), read)
     assert raised.value.row == 2
+
+
+def _naming(strings: Sequence[str], names: Sequence[int]) -> bytes:
+    """Return a workbook whose shared strings are *strings* and whose cells ``A1``, ``A2``, ... name each of *names*."""
+    rows = "".join(f'<row r="{r}"><c r="A{r}" t="s"><v>{at}</v></c></row>' for r, at in enumerate(names, 1))
+    sis = "".join(f"<si><t>{text}</t></si>" for text in strings)
+    return _rebuilt({"xl/worksheets/sheet1.xml": _data(rows), "xl/sharedStrings.xml": f"<sst {_MAIN}>{sis}</sst>"})
+
+
+def _past_text(cell: str, body: bytes) -> str:
+    most = max(_native.FEWEST_TEXT, _native.TEXT_A_BYTE * len(body))
+    return (
+        rf"^the cell {cell} holds text past the {most} bytes the sheets of a workbook of {len(body)} bytes are read to,"
+        r" each cell's counted twice \(its row's raw text copies it\)$"
+    )
+
+
+def test_a_sheets_text_is_held_to_what_its_workbook_reads_to_as_its_cells_are_read() -> None:
+    """A shared string, held once, is the text of every cell naming it, each held twice, in its column and its row's
+    raw text: a small workbook's at most 16 MiB, so 1,024 cells naming one of 8,192 characters read, and the last
+    naming one a character longer does not, no grid of them built.
+    """
+    strings = ["a" * 8_192, "a" * 8_193]
+    assert _grid(_naming(strings, [0] * 1_024)).height == 1_024
+    body = _naming(strings, [0] * 1_023 + [1])
+    with pytest.raises(ReadError, match=_past_text("A1024", body)) as raised:
+        _grid(body)
+    assert raised.value.row == 1_024
+
+
+def test_a_small_workbook_naming_a_long_string_on_every_row_is_refused_before_it_holds_it() -> None:
+    """105 KB naming one string of 10,000 characters 20,000 times took 384 MiB: refused at the cell its text passes
+    256 bytes a byte of the workbook, its 16 MiB floor past.
+    """
+    body = _naming(["a" * 10_000], [0] * 20_000)
+    most = max(_native.FEWEST_TEXT, _native.TEXT_A_BYTE * len(body))
+    with pytest.raises(ReadError, match=_past_text(f"A{most // 20_000 + 1}", body)):
+        _grid(body)
 
 
 def test_a_sheet_writing_more_cells_than_the_cap_or_an_xls_past_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

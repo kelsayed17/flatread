@@ -48,7 +48,7 @@ create_exception!(
 /// A workbook open in calamine (`rust/sheet.rs`), read a sheet at a time: an `.xlsx`, or an `.xls` (BIFF5 or BIFF8),
 /// beside the cells the sheets read of it span.
 #[pyclass(module = "flatread._native", frozen)]
-struct Workbook(std::sync::Mutex<(sheet::Book, usize)>, usize);
+struct Workbook(std::sync::Mutex<(sheet::Book, usize, usize)>, usize);
 
 #[pymethods]
 impl Workbook {
@@ -60,7 +60,7 @@ impl Workbook {
         let body: Arc<[u8]> = Arc::from(body.as_bytes()); // the one copy of it the workbook keeps
         let bytes = body.len();
         let book = py.detach(|| sheet::open(body, xlsx::Limits { inflated, strings })).map_err(raised)?;
-        Ok(Self(std::sync::Mutex::new((book, 0)), bytes))
+        Ok(Self(std::sync::Mutex::new((book, 0, 0)), bytes))
     }
 
     /// The workbook's sheets' names, in order.
@@ -76,8 +76,9 @@ impl Workbook {
     /// (`A` is 0); and its columns. *nulls* are the reader's words for none, which an error cell may be; a sheet holds
     /// at most *cells* cells, its rows by its columns, and *columns* columns, its rows, each column counted as
     /// `SHEET_COLUMN_CELLS` more, at most 4 cells a byte of the workbook (2^20 for less: a CSV's bound, `csv::bound`),
-    /// and the sheets read of the workbook *cells* cells in all. Raises `SheetError` for a cell no reading takes or a
-    /// span past those bounds, and `ValueError`, calamine's message, for a sheet that will not load.
+    /// and the sheets read of the workbook *cells* cells in all, and their text, each cell's counted twice, at most
+    /// `TEXT_A_BYTE` bytes a byte of the workbook (`FEWEST_TEXT` for less). Raises `SheetError` for a cell no reading
+    /// takes or a span or text past those bounds, and `ValueError`, calamine's message, for a sheet that will not load.
     fn read(
         &self,
         py: Python<'_>,
@@ -89,8 +90,8 @@ impl Workbook {
         let bounds = sheet::Bounds { cells, columns, bytes: self.1 };
         let read = py
             .detach(|| {
-                let (book, spanned) = &mut *self.0.lock()?;
-                sheet::read(book, name, &nulls, bounds, spanned)
+                let (book, spanned, text) = &mut *self.0.lock()?;
+                sheet::read(book, name, &nulls, bounds, spanned, text)
             })
             .map_err(raised)?;
         let [cells, raw] = [read.cells, read.raw].map(|batch| {
@@ -462,6 +463,9 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CUT_COLUMN_CELLS", csv::CUT_COLUMN)?;
     m.add("NOTED_COLUMN_CELLS", csv::NOTED_COLUMN)?;
     m.add("SHEET_COLUMN_CELLS", csv::SHEET_COLUMN)?;
+    // The text a workbook's sheets hold (`csv::text_bound`), each cell's counted twice.
+    m.add("TEXT_A_BYTE", csv::TEXT_A_BYTE)?;
+    m.add("FEWEST_TEXT", csv::FEWEST_TEXT)?;
     sdmx::register(m)?;
     Ok(())
 }

@@ -403,6 +403,14 @@ the body. A sheet reads as it did, but for these:
   read, holding under 1 MiB. The 33 sheets of the 17 publishers' workbooks measured take at most 2.5% of the bound. A
   sheet of 2,000 numeric columns reads from 21 rows (50 rows of them, 0.9 MB, take 43% of the bound and read in 51
   MiB), and one of 16,384 columns over 100 rows (15 MB) takes 23%.
+- **A workbook's sheets hold at most 256 bytes of text a byte of it**, 16 MiB under 64 KiB, counted as each cell is
+  read and refused naming the cell that passes it, before the grid holds it: each cell's text twice (its column's and
+  its row's raw text), a number's at most. A shared string is held once and is the text of every cell naming it: a
+  105 KB workbook naming one of 10,000 characters 20,000 times took 386 MiB, and is now refused at its cell A1343,
+  holding under 1 MiB. Over 30 workbooks measured the text is at most 3.2 bytes a byte (a publisher's, counted so), and
+  a sheet repeating one note of 1,000 characters on each of 50,000 rows 118. calamine copies an `.xls`'s shared
+  strings to each cell naming them as it opens the workbook, and again as a sheet is read: its read is refused as an
+  `.xlsx`'s, after those copies (a 293 KB one's 159 MiB each).
 - **A sheet's grid costs a column what its cells hold.** The native reader built each column's text, kinds, numbers
   and moments in builders of its own, a string view builder taking a block of 16 KiB for a column's first text past
   12 bytes, and polars took in each as an Arrow column of its own: a column of text cost some 18 KB, and 33 KB with

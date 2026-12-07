@@ -60,6 +60,22 @@ pub fn bound(bytes: usize) -> usize {
     bytes.saturating_mul(CELLS_A_BYTE).max(FEWEST_CELLS)
 }
 
+/// The bytes of text a workbook's sheets hold at most for each of its bytes ([`text_bound`]): 79 times the most of 30
+/// workbooks measured, 3.2 (a publisher's; sheets of 2,000 to 16,384 numeric columns 2.0), and twice a sheet's that
+/// repeats one note of 1,000 characters on each of 50,000 rows (118).
+pub const TEXT_A_BYTE: usize = 256;
+
+/// The bytes of text a workbook's sheets hold at most however few its bytes, 16 MiB: a workbook under 64 KiB's.
+pub const FEWEST_TEXT: usize = 1 << 24;
+
+/// The most bytes of text the sheets read of a workbook of *bytes* bytes hold, each cell's counted twice (its column's
+/// and its row's raw text): [`TEXT_A_BYTE`] a byte, and [`FEWEST_TEXT`] for a smaller workbook. A shared string, held
+/// once, is the text of every cell naming it: a 105 KB workbook naming one of 10,000 characters 20,000 times took 384
+/// MiB.
+pub fn text_bound(bytes: usize) -> usize {
+    bytes.saturating_mul(TEXT_A_BYTE).max(FEWEST_TEXT)
+}
+
 /// What a read spends on a column beside its cells, in cells of 16 bytes, a view's: the splitter's builders some 500
 /// bytes, polars' frame some 2,200 more, and a header's finding and typing the rest of the 6 to 9 KB measured.
 pub const COLUMN: usize = 512;

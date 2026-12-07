@@ -113,6 +113,28 @@ enum Value<'a> {
     Blank,
 }
 
+impl Value<'_> {
+    /// The bytes of the cell's text as the grid writes it, at most: a number's whole digits and its sign (a byte more,
+    /// for `log10`'s rounding), 2 for a zero and 24 for any other (a fraction's most, plain or scientific).
+    fn text_len(&self) -> usize {
+        match self {
+            Value::Text(text) => text.len(),
+            Value::Number(number) if *number == 0.0 => 2,
+            Value::Number(number) if number.fract() == 0.0 => digits(*number) + 2,
+            Value::Number(_) => 24,
+            Value::Bool(_) => 5,
+            Value::Moment(_) => 23,
+            Value::Blank => 0,
+        }
+    }
+}
+
+/// The digits of the whole number *number*, not 0, or one fewer where `log10` rounds a power of ten's down.
+#[expect(clippy::cast_sign_loss, reason = "a whole number not 0 is 1 or more apart from 0: its log10 is 0 or more")]
+fn digits(number: f64) -> usize {
+    number.abs().log10() as usize + 1
+}
+
 /// The cells of one column of the sheet, each by its row from 0, in the order the sheet writes them.
 #[derive(Default)]
 struct Column<'a> {
@@ -122,7 +144,8 @@ struct Column<'a> {
     ordered: bool,
 }
 
-/// The cells of a sheet, column by column, as they are found, and the cells the workbook's sheets read before it span.
+/// The cells of a sheet, column by column, as they are found, and the cells the workbook's sheets read before it span
+/// and the text they hold, this sheet's cells' with them (`text`, each cell's counted twice, [`crate::csv::text_bound`]).
 struct Cells<'a> {
     columns: Vec<Column<'a>>,
     rows: usize,
@@ -133,6 +156,7 @@ struct Cells<'a> {
     is_1904: bool,
     bounds: Bounds,
     spanned: usize,
+    text: usize,
 }
 
 /// The name Excel gives the cell at *row* and column *at* (both from 0): `A1`.
@@ -148,8 +172,9 @@ fn address(row: u32, at: u32) -> String {
 }
 
 impl<'a> Cells<'a> {
-    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds, spanned: usize) -> Self {
-        Self { columns: Vec::new(), rows: 0, first: usize::MAX, last: 0, held: 0, nulls, is_1904, bounds, spanned }
+    fn new(nulls: &'a [String], is_1904: bool, bounds: Bounds, spanned: usize, text: usize) -> Self {
+        let (columns, first) = (Vec::new(), usize::MAX);
+        Self { columns, rows: 0, first, last: 0, held: 0, nulls, is_1904, bounds, spanned, text }
     }
 
     /// The cells the sheet's grid spans: its rows by its columns.
@@ -200,7 +225,19 @@ impl<'a> Cells<'a> {
             );
             return Err(Failure::Refused(message, None));
         }
-        (self.rows, self.first, self.last) = (rows, first, last);
+        // A cell's text is held twice, in its column and its row's raw text, and a shared string, held once, is the text
+        // of every cell naming it: counted before the cell is kept, so a sheet past the bound builds no grid of it.
+        let text = self.text + 2 * value.text_len();
+        let most = crate::csv::text_bound(bytes);
+        if text > most {
+            let message = format!(
+                "the cell {} holds text past the {most} bytes the sheets of a workbook of {bytes} bytes are read to, \
+                 each cell's counted twice (its row's raw text copies it)",
+                address(row, at)
+            );
+            return Err(Failure::Refused(message, Some(row + 1)));
+        }
+        (self.rows, self.first, self.last, self.text) = (rows, first, last, text);
         self.held += 1;
         if self.columns.len() <= at as usize {
             self.columns.resize_with(at as usize + 1, || Column { cells: Vec::new(), ordered: true });
@@ -391,7 +428,8 @@ pub struct Grid {
 }
 
 /// Read the sheet *name* of *book* into its grid, within *bounds*, and add the cells it spans to *spanned*, the cells
-/// its sheets read before span, which with it are held to `bounds.cells`; *nulls* are the reader's words for none,
+/// its sheets read before span, which with it are held to `bounds.cells`, and the text it holds to *text*, theirs,
+/// which with it is held to [`crate::csv::text_bound`] of `bounds.bytes`; *nulls* are the reader's words for none,
 /// which an error cell may be.
 pub fn read(
     book: &mut Book,
@@ -399,13 +437,14 @@ pub fn read(
     nulls: &[String],
     bounds: Bounds,
     spanned: &mut usize,
+    text: &mut usize,
 ) -> Result<Grid, Failure> {
     match book {
         Book::Xlsx { book, opened, limits } => {
             xlsx::sheet(opened, name, *limits).map_err(|message| Failure::Refused(message, None))?;
             let is_1904 = book.has_1904_epoch();
             let mut reader = book.worksheet_cells_reader(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned, *text);
             while let Some(cell) = reader.next_cell()? {
                 let (row, at) = cell.get_position();
                 let value = match cell.get_value() {
@@ -422,13 +461,13 @@ pub fn read(
                 };
                 cells.keep(row, at, value)?;
             }
-            *spanned += cells.span();
+            (*spanned, *text) = (*spanned + cells.span(), cells.text);
             Ok(cells.grid())
         }
         Book::Xls(book) => {
             let is_1904 = book.has_1904_epoch();
             let range = book.worksheet_range(name)?;
-            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned);
+            let mut cells = Cells::new(nulls, is_1904, bounds, *spanned, *text);
             let (top, left) = range.start().unwrap_or((0, 0));
             for (row, at, data) in range.used_cells() {
                 let (row, at) = (top + row as u32, left + at as u32);
@@ -445,7 +484,7 @@ pub fn read(
                 };
                 cells.keep(row, at, value)?;
             }
-            *spanned += cells.span();
+            (*spanned, *text) = (*spanned + cells.span(), cells.text);
             Ok(cells.grid())
         }
     }

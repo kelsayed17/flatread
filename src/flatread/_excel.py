@@ -141,9 +141,10 @@ def _sheet(
     An error cell a word of *null_values* names holds nothing; any other, a date cell on Excel's day 60 or of no date,
     a span past :data:`_SPAN_MAX` cells or :data:`_COLUMNS_MAX` columns, or whose rows, each column counted as what a
     read spends on it, pass the cells a CSV body of the workbook's bytes splits into (``_native.SHEET_COLUMN_CELLS``,
-    ``CELLS_A_BYTE``, ``FEWEST_CELLS``), a cell past Excel's last row or column (``XFD1048576``), and the sheets read
-    of *workbook* spanning past :data:`_SPAN_MAX` cells in all (a workbook read sheet by sheet) raise ReadError, as
-    does a sheet calamine will not load.
+    ``CELLS_A_BYTE``, ``FEWEST_CELLS``), a cell past Excel's last row or column (``XFD1048576``), the sheets read of
+    *workbook* spanning past :data:`_SPAN_MAX` cells in all (a workbook read sheet by sheet), and a cell whose text
+    takes theirs past ``_native.TEXT_A_BYTE`` bytes a byte of the workbook (``FEWEST_TEXT`` for less), each cell's
+    counted twice, raise ReadError, as does a sheet calamine will not load.
     """
     try:
         cells, raw, first, width = workbook.read(name, sorted(null_values), _SPAN_MAX, _COLUMNS_MAX)
