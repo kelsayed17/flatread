@@ -7,12 +7,14 @@ engine where it reads the regex alike, in Python's otherwise.
 import codecs
 import datetime as dt
 import functools
+import operator
 import re
 import types
 import typing
 from collections.abc import Collection, Mapping, Sequence
 from typing import Final, Literal
 
+import msgspec
 import polars as pl
 import polars.selectors as cs
 
@@ -40,6 +42,43 @@ _DTYPES: Final[Mapping[object, type[pl.DataType]]] = {
     float: pl.Float64,
     bool: pl.Boolean,
 }
+
+
+def _fields(row: type[msgspec.Struct]) -> list[msgspec.structs.FieldInfo]:
+    """Return *row*'s fields, ``Annotated[T, ...] | None`` read as ``Annotated[T | None, ...]``, as msgspec reads it."""
+    return [msgspec.structs.replace(field, type=_optional(field.type)) for field in msgspec.structs.fields(row)]
+
+
+def _optional(annotation: object) -> object:
+    """Return ``Annotated[T | None, *metadata]`` for ``Annotated[T, *metadata] | None``; any other annotation as is."""
+    if not (isinstance(annotation, types.UnionType) or typing.get_origin(annotation) is typing.Union):
+        return annotation
+    arms = typing.get_args(annotation)
+    annotated = [arm for arm in arms if typing.get_origin(arm) is typing.Annotated]
+    if len(arms) != 2 or types.NoneType not in arms or len(annotated) != 1:  # noqa: PLR2004 (a type and None)
+        return annotation
+    base, *metadata = typing.get_args(annotated[0])
+    return operator.getitem(typing.Annotated, (operator.or_(base, None), *metadata))  # a type known at run time alone
+
+
+def _exported(module: str, *values: type | types.FunctionType) -> None:
+    """Show each of *values* as the public *module*'s that exports it, in help(), a repr and a pickle: no private path.
+
+    A class's own functions are named its module's too, or help() notes each as "from" the module that defines it. A
+    type alias is no value of these: it keeps its own module, which Python 3.14 holds read-only, and help() shows it by
+    its name alone.
+    """
+    for value in values:
+        defined = value.__module__
+        value.__module__ = module
+        if not isinstance(value, type):
+            continue
+        if "__firstlineno__" in vars(value):  # a line of the module defining it: inspect then finds no wrong source
+            delattr(value, "__firstlineno__")
+        for member in vars(value).values():
+            function = getattr(member, "__func__", member)  # a classmethod's or a staticmethod's function
+            if isinstance(function, types.FunctionType) and function.__module__ == defined:
+                function.__module__ = module
 
 
 def _bare(annotation: object) -> object:
@@ -189,6 +228,9 @@ class Column(typing.NamedTuple):
     literal: tuple[object, ...] | None = None
     #: An :class:`~flatread.fields.Annotation` field's annotation type: a read of an SDMX series reads its text.
     annotation: str | None = None
+    #: Whether the field holds a value on every row: it admits no ``None`` and has no default (a header rule's
+    #: ``check`` reads it, as ``Headers`` refuses a header lacking one).
+    required: bool = False
 
 
 #: A directive writing a zone in the cell (``%z``, ``%:z``, ``%Z``), not a literal ``%`` before a ``z``.
@@ -250,7 +292,7 @@ def _check_written(name: str, dtype: pl.Date | pl.Datetime | pl.Time, written_as
 
 def _check_formats(name: str, scalar: object, written: Format) -> None:
     """Refuse a format of field *name*'s ``Format`` *written* that no *scalar* is written in, as ``Format`` says."""
-    for written_as in (written.strptime, *written.alternatives):
+    for written_as in (written.format, *written.alternatives):
         if scalar is dt.date and not _DAY.search(written_as):
             _period(written_as)  # refuses a directive a period is not written with
         elif written.end:
@@ -554,7 +596,7 @@ def _moment(
     them, holds none, as the engine blanks a date field's cells. The native core reads the formats it can
     (:func:`_native_moments`), polars the rest, each cell alike.
     """
-    formats = (written.strptime, *written.alternatives)
+    formats = (written.format, *written.alternatives)
     periods = [dtype == pl.Date and not _DAY.search(written_as) for written_as in formats]
     read = _native_moments(cells, dtype, written, periods, nulls)
     if read is None:
@@ -573,7 +615,7 @@ def _native_parts(written: Format, periods: Sequence[bool]) -> list[tuple[list[s
     """
     if written.time_zone is not None:
         return None
-    formats = (written.strptime, *written.alternatives)
+    formats = (written.format, *written.alternatives)
     for written_as, period in zip(formats, periods, strict=True):
         if period:
             _period(written_as)
@@ -587,7 +629,7 @@ def _moment_kind(dtype: pl.DataType) -> str:
 def _reads_natively(written: Format, dtype: pl.DataType) -> bool:
     """Whether the native core reads a column of *dtype* by *written* (``rust/moments.rs``), whatever its cells."""
     periods = [
-        dtype == pl.Date and not _DAY.search(written_as) for written_as in (written.strptime, *written.alternatives)
+        dtype == pl.Date and not _DAY.search(written_as) for written_as in (written.format, *written.alternatives)
     ]
     parts = _native_parts(written, periods)
     return parts is not None and _native.reads_moments(parts, _moment_kind(dtype))
@@ -626,7 +668,7 @@ def _polars_moments(
     cells: pl.Series, dtype: pl.Date | pl.Datetime | pl.Time, written: Format, periods: Sequence[bool]
 ) -> tuple[pl.Series, pl.Series]:
     """Return *cells* read as :func:`_moment` reads them, in polars: the values, and whether each is one none reads."""
-    formats = (written.strptime, *written.alternatives)
+    formats = (written.format, *written.alternatives)
     parsed = [
         _read_period(cells, written_as, end=written.end) if period else _strptime(cells, dtype, written_as)
         for written_as, period in zip(formats, periods, strict=True)
@@ -881,3 +923,7 @@ def _polars_member(text: str, at: int, unsafe: set[str]) -> tuple[str, int] | No
 def _code_point(char: str) -> str:
     """Return *char* written as polars' engine reads it as itself, in a class or out: its code point."""
     return f"\\x{{{ord(char):X}}}"
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread.extend", Column)

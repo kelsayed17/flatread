@@ -12,8 +12,8 @@ from collections.abc import Callable, Mapping, Sequence
 
 import polars as pl
 
-from flatread._columns import Column
-from flatread._model import Cells, ReadContext, Stream, TableFinder, _check_extra, _freeze
+from flatread._columns import Column, _exported
+from flatread._model import _NO_ITEMS, Cells, ReadContext, Stages, Stream, _check_extra, _freeze
 from flatread._stages import records_of
 from flatread.errors import LayoutError, ReadError
 
@@ -68,7 +68,7 @@ class Xml:
     decodes: typing.ClassVar[bool] = True
     root: str
     record: str
-    namespaces: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    namespaces: Mapping[str, str] = _NO_ITEMS
 
     def __post_init__(self) -> None:
         _load_lxml(self)
@@ -109,7 +109,7 @@ class XmlRecords:
     decodes: typing.ClassVar[bool] = True
     root: str
     record: str
-    namespaces: Mapping[str, str] | Callable[[Root], Mapping[str, str]] = dataclasses.field(default_factory=dict)
+    namespaces: Mapping[str, str] | Callable[[Root], Mapping[str, str]] = _NO_ITEMS
 
     def __post_init__(self) -> None:
         _load_lxml(self)
@@ -120,11 +120,11 @@ class XmlRecords:
         """Return the root's tag: its name qualified by a mapping *namespaces*, or by none for a callable."""
         return _qualified(self.root, self.namespaces if isinstance(self.namespaces, Mapping) else {})
 
-    def check(self, columns: Sequence[Column], table: TableFinder) -> None:
+    def check(self, columns: Sequence[Column], stages: Stages) -> None:
         """Raise ``LayoutError`` unless the record path and each of *columns*' labels is an XPath."""
         from flatread._xml import _paths  # noqa: PLC0415 (the xml extra)
 
-        del table
+        del stages
         _paths(self.record, [column.label for column in columns], {})  # a prefix binds as each body is read
 
     def grid(self, stream: Stream, read: ReadContext) -> Cells:
@@ -137,3 +137,7 @@ class XmlRecords:
         labels = [column.label for column in read.columns.values()]
         paths = _paths(self.record, labels, namespaces)
         return _grid(_nested_records(root, self.record, paths, labels), read, tag, self.record)
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", Xml, XmlRecords)

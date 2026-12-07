@@ -31,6 +31,7 @@ from flatread._columns import (
     _address,
     _bare,
     _check_markers,
+    _fields,
     _flagged,
     _found,
     _literal,
@@ -72,7 +73,7 @@ __all__ = ["Engine"]
 _SCALARS: typing.Final[dict[object, str]] = {str: "str", int: "int", float: "float", bool: "bool"}
 #: A bare date field's format: ISO 8601's, exactly.
 _ISO_DATE: typing.Final = Format("%Y-%m-%d")
-#: A number written as text, as a sheet of ``text_numbers`` writes one: an int's, and a float's strictly.
+#: A number written as text, as a ``NumberText`` field's sheet writes one: an int's, and a float's strictly.
 _WHOLE_TEXT: typing.Final = r"^-?[0-9]+$"
 _DECIMAL_TEXT: typing.Final = r"^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$"
 
@@ -96,13 +97,12 @@ class Engine[RowT: msgspec.Struct]:
         null_values: Collection[str] = (),
         exact: bool = False,
         moments: bool = False,
-        text_numbers: bool = False,
     ) -> None:
         if keyword := [p.name for p in inspect.signature(row).parameters.values() if p.kind is p.KEYWORD_ONLY]:
             msg = f"the fields {keyword} of {row.__name__} are keyword-only, and a reader builds its rows by position"
             raise LayoutError(msg)
         self.row = row
-        fields = msgspec.structs.fields(row)
+        fields = _fields(row)
         own = [_column(field, moments=moments) for field in fields]
         #: The fields marked ``Numbered()``, which no cell holds: each row's number, as its marker counts it.
         self.numbered: dict[str, Numbered] = {
@@ -165,17 +165,12 @@ class Engine[RowT: msgspec.Struct]:
         #: The field marked ``Spilled()``, if one is: a line wider than its header holds its surplus cells there.
         self.spilled = spilled[0] if spilled else None
         self._exact = exact
-        self._text_numbers = text_numbers
         self._defaults = {
             field.name: field.default
             for field in fields
             if field.default is not msgspec.NODEFAULT and field.default is not None
         }
-        self._required = [
-            field.name
-            for field in fields
-            if types.NoneType not in typing.get_args(_bare(field.type)) and field.name not in self._defaults
-        ]
+        self._required = [field.name for field in fields if _holds_a_value(field)]
         #: The fields that hold a value on every row: none admits ``None`` or has a default (a ``Joined`` one's two).
         seconds = {_second(column.field) for column in self._joined if column.field in self._required}
         self.required = frozenset(self._required) | seconds
@@ -424,13 +419,12 @@ class Engine[RowT: msgspec.Struct]:
         """Return a number field's values from a sheet's cells: its number cells, and its text ones if it writes them.
 
         A number cell that is one of the file's words for none (a stored NaN, written ``NaN``) holds none. Where the
-        format reads numbers written as text (``Sheet(text_numbers=True)``), or the field is marked ``NumberText()``, a
-        text cell is its text's number, strictly:
-        an int's is digits after an optional ``-``, of 64 bits, read digit for digit; a float's a decimal (``-1.03``,
-        ``.5``; no exponent, ``nan`` or ``inf``).
+        field is marked ``NumberText()``, a text cell is its text's number, strictly: an int's is digits after an
+        optional ``-``, of 64 bits, read digit for digit; a float's a decimal (``-1.03``, ``.5``; no exponent, ``nan``
+        or ``inf``).
         """
         stored = (kinds == "number").fill_null(value=False)
-        texts = self._text_numbers or column.field in self.number_text
+        texts = column.field in self.number_text
         written = text.is_not_null() & ~stored & (kinds.is_null() | (kinds == "text")) if texts else None
         other = text.is_not_null() & ~stored if written is None else text.is_not_null() & ~stored & ~written
         _refuse(other, text, column, "number cell", numbers)
@@ -606,9 +600,16 @@ def _column(field: msgspec.structs.FieldInfo, *, moments: bool = False) -> Colum
         cell=None if cell is None else _address(cell.address),
         literal=_literal(field.type),
         annotation=None if annotated is None else annotated.type,
+        required=_holds_a_value(field),
     )
     _check_markers(column)
     return column
+
+
+def _holds_a_value(field: msgspec.structs.FieldInfo) -> bool:
+    """Return whether *field* holds a value on every row: it admits no ``None``, and has no default but ``None``."""
+    defaulted = field.default is not msgspec.NODEFAULT and field.default is not None
+    return types.NoneType not in typing.get_args(_bare(field.type)) and not defaulted
 
 
 #: The markers a field's cells are read by, of which a numbered field, holding no cell, takes none.
@@ -683,7 +684,7 @@ def _check_words(fields: Sequence[msgspec.structs.FieldInfo], null_values: Colle
     nulls = set(null_values)
     for field in fields:
         metadata = _metadata(field.type)
-        words = list(_marker(metadata, Flag) or ())
+        words = [] if (flag := _marker(metadata, Flag)) is None else [flag.true, flag.false]
         if (non_finite := _marker(metadata, NonFinite)) is not None:
             words += [word for word in (non_finite.nan, non_finite.inf, non_finite.minus_inf) if word is not None]
         if clash := sorted(nulls.intersection(words)):

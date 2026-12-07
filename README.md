@@ -119,9 +119,11 @@ for no value, and `empty` says whether a table of no rows is an answer.
 | shape | `Long` (a wide table read long), `Keyed` (a report's run of values, a row per key), `Observations` (SDMX's statuses) |
 | cleaner | `Padded`, `Thousands` |
 
-Each stage's docstring says what it reads and what it refuses. A zip too large to hold is read beside the reader, as
-its download arrives: `stream_zip(chunks, member=...)` yields the member's bytes as they inflate and checks its CRC-32
-at its end, for a reader of the member or of its blocks of whole lines.
+Each stage's docstring says what it reads and what it refuses. A finder counts the file's rows as an error numbers them,
+by the line each starts on: `Header(header_row=3)` is the row an error calls row 3, a CSV row whose quoted cell runs
+over two lines counting two, and `Headerless(skip=2)` drops the rows numbered 1 and 2. A zip too large to hold is read
+beside the reader, as its download arrives: `stream_zip(chunks, member)` yields the member's bytes as they inflate and
+checks its CRC-32 at its end, for a reader of the member or of its blocks of whole lines.
 
 A format imports its parsers when it reads, so a CSV-only install needs no extra and loads no HTML, PDF, XML or workbook
 library: `Sheet` needs none for an `.xlsx` or an `.xls` and the `excel` extra for a BIFF3 or BIFF4 workbook (Excel 3 and
@@ -167,9 +169,8 @@ one at the 2^23-cell bound some 550 MiB.
 **Exact cells.** flatread's native core, in Rust, splits a CSV as Python's `csv` module reads its lines and types its
 plain columns, a thread a core. A number padded with whitespace (`" 5"`) is refused unless a `Padded` cleaner strips
 it, and a float that underflows (`1e-400`) is refused, where polars' own parser reads `5` and `0.0`. A sheet's cell is
-read by the kind its workbook stored: a number written as text (`"2"`) is no number unless the field is `NumberText()`
-or the sheet's `text_numbers`, and a number cell is no text unless the field is `AsWritten()`. An `.xlsb` or `.ods` is
-not read.
+read by the kind its workbook stored: a number written as text (`"2"`) is no number unless the field is `NumberText()`,
+and a number cell is no text unless the field is `AsWritten()`. An `.xlsb` or `.ods` is not read.
 
 Each release's changes, and how to move a reader from the one before, are in [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -181,9 +182,11 @@ a stream), `Parser` (a format: reads it into a grid of `Lines` or `Cells`), `Tab
 records out of its lines, each a `PdfLine`). Each but a cleaner is handed the read's `ReadContext`, where it notes what
 the stages after it need; a header rule, a shaper and a cleaner are handed the struct's fields as `Column` values.
 Each protocol's docstring names the members beside its methods that the reader reads off a stage of it (a finder's
-`header` rule, a format's `exact`). A stage built on another reader reads it through `frame_and_context(reader, body)`,
-the frame beside the read's context, and an `Html` subclass lays a table out by `table_header`, `table_cells` and
-`cell_text`, which load the HTML parser on their first use. A cleaner is the smallest:
+`header` rule, a format's `exact`), and every kind of stage may define `check(columns, stages)`, which the reader calls
+when it is built, handed its stages (`Stages`), to refuse a struct or stages it could never read. A stage built on
+another reader reads it through `frame_and_context(reader, body)`, the frame beside the read's context, and an `Html`
+subclass lays a table out by `table_header`, `table_cells` and `cell_text`, which load the HTML parser on their first
+use. A cleaner is the smallest:
 
 ```python
 import polars as pl

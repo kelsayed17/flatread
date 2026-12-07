@@ -9,6 +9,7 @@ import dataclasses
 import datetime as dt
 import io
 import math
+import pickle
 import re
 import struct
 import typing
@@ -111,9 +112,10 @@ _SDMX = fr.Sdmx(
     data_set="D",
     root="message:MessageGroup",
     data_set_element="x:DataSet",
+    series="k:Series",
     observation="x:Obs",
     annotations="x:Annotations",
-    namespaces={"x": "urn:x"},
+    namespaces={"x": "urn:x", "k": "urn:k"},
 )
 
 
@@ -195,13 +197,25 @@ def test_a_zip_s_member_is_read_by_its_exact_name_and_a_body_that_is_no_zip_refu
         reader.rows(b"not a zip")
 
 
+class _Kinded:
+    """A format of one's own whose cells are of kinds but stores no date: a keyed report refuses it as it reads."""
+
+    def grid(self, stream: fx.Stream, read: fx.ReadContext) -> fx.Cells:
+        del stream, read
+        text = pl.DataFrame({"0": ["name", "a"], "1": ["year", "2026"], "2": ["count", "1"]})
+        kinds = pl.DataFrame({name: ["text"] * text.height for name in text.columns})  # a kind for each cell
+        return fx.Cells(text=text, raw=pl.Series("raw", ["", ""]), numbers=pl.Series("number", [1, 2]), kinds=kinds)
+
+
 def test_a_reader_declared_wrong_raises_as_one_from_a_zip_s_member_and_its_parts() -> None:
     """A LayoutError raised reading a part passes the handlers that name a member: it is no fault of the body."""
-    body = _zip(("x.xlsx", workbook({"S": [["name", "year", "count"], ["a", "2026", 1]]})))
-    for source in (fr.Zip(re.compile(r"x\.xlsx")), fr.Zip(re.compile(r"x\.xlsx"), every=True)):
-        reader = fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key="year"), source=source)
+    body = _zip(("x.txt", b"name,year,count\na,2026,1\n"))
+    for source in (fr.Zip(re.compile(r"x\.txt")), fr.Zip(re.compile(r"x\.txt"), every=True)):
+        reader = fr.Reader(_KeyedCount, _Kinded(), shape=fr.Keyed(key="year"), source=source)
         with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
             reader.rows(body)
+    with pytest.raises(LayoutError, match=r"^a keyed report reads text lines, not a sheet's cells$"):
+        fr.Reader(_KeyedCount, fr.Sheet(), shape=fr.Keyed(key="year"))  # a sheet's, refused when it is built
 
 
 def test_a_zip64_record_is_found_among_a_headers_extra_records() -> None:
@@ -516,7 +530,7 @@ def test_a_csv_boolean_is_true_or_false_exactly(word: str) -> None:
 
 def test_a_flag_s_cell_is_one_of_its_words_and_one_among_few_distinct_cells_is_named_by_its_line() -> None:
     class Open(msgspec.Struct, frozen=True, gc=False):
-        open: Annotated[bool, Label("Open"), Flag("Y", "N")]
+        open: Annotated[bool, Label("Open"), Flag(true="Y", false="N")]
 
     reader = fr.Reader(Open, fr.Csv())
     assert reader.rows(b"Open\nY\nN\n") == [Open(open=True), Open(open=False)]
@@ -611,8 +625,11 @@ def test_a_field_no_column_reads_is_refused_when_built(annotation: object, messa
 @pytest.mark.parametrize(
     ("annotation", "message"),
     [
-        (Annotated[str, Label("x"), Flag("Y", "N")], r"^the field 'x' is no boolean, so it takes no Flag$"),
-        (Annotated[bool, Label("x"), Flag("Y", "Y")], r"^the field 'x''s Flag writes true and false both as 'Y'"),
+        (Annotated[str, Label("x"), Flag(true="Y", false="N")], r"^the field 'x' is no boolean, so it takes no Flag$"),
+        (
+            Annotated[bool, Label("x"), Flag(true="Y", false="Y")],
+            r"^the field 'x''s Flag writes true and false both as 'Y'",
+        ),
         (
             Annotated[int, Label("x"), msgspec.Meta(pattern="[0-9]+")],
             r"^the field 'x' is no text, so its Meta takes no ",
@@ -630,7 +647,7 @@ def test_a_marker_its_field_cannot_take_is_refused_when_built(annotation: object
     [
         (Annotated[str, Label("x"), Label("y")], "Label"),
         (Annotated[dt.date, Label("x"), Format("%Y-%m-%d"), Format("%m/%d/%Y")], "Format"),
-        (Annotated[bool, Label("x"), Flag("Y", "N"), Flag("T", "F")], "Flag"),
+        (Annotated[bool, Label("x"), Flag(true="Y", false="N"), Flag(true="T", false="F")], "Flag"),
         (Annotated[str, Label("x"), AsWritten(), AsWritten()], "AsWritten"),
         (Annotated[str, Label("x"), fr.Span(0, 1), fr.Span(1, 2)], "Span"),
     ],
@@ -1315,7 +1332,7 @@ class _KeyedCount(msgspec.Struct, frozen=True, gc=False):
 
 _KEYED = fr.Reader(
     _KeyedCount,
-    fr.Text(splitlines=True),
+    fr.Text(universal_newlines=True),
     table=fr.Report(line=re.compile(r"(?P<name>[a-z]+) +(?P<count>.*)"), framing=[re.compile(r"YEARS *(?P<year>.*)")]),
     shape=fr.Keyed(key="year"),
 )
@@ -1461,7 +1478,7 @@ def test_a_pattern_that_is_no_compiled_one_of_str_is_refused_when_built(
     ("annotation", "message"),
     [
         (Annotated[str, _with(Label, text=1)], "the field 'x''s Label's text is 1, not a str"),
-        (Annotated[dt.date, _with(Format, strptime=5)], "the field 'x''s Format's strptime is 5, not a str"),
+        (Annotated[dt.date, _with(Format, format=5)], "the field 'x''s Format's format is 5, not a str"),
         (Annotated[bool, _with(Flag, true=True, false=False)], "the field 'x''s Flag's true is True, not a str"),
         (Annotated[str, _with(fr.Span, start="0", end=3)], "the field 'x''s Span's start is '0', not an int"),
         (
@@ -1500,7 +1517,10 @@ class _Text(msgspec.Struct, frozen=True, gc=False):
         (_Text, fr.HtmlRecords(record="p")),
         (_Text, fr.Sheet()),
         (_Text, fr.Pdf(_NoRecords())),
-        (_Text, fr.Derived(inner=fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), shape=lambda frame, _: frame)),
+        (
+            _Text,
+            fr.Derived(inner=fr.Reader(_Text, fr.Xml(root="Root", record="Rec")), transform=lambda frame, _: frame),
+        ),
     ],
     ids=["Xml", "XmlRecords", "Sdmx", "Html", "HtmlRecords", "Sheet", "Pdf", "Derived"],
 )
@@ -1520,7 +1540,7 @@ def test_a_format_that_decodes_its_own_bytes_takes_no_transcoded_source(
 
 
 def test_a_derived_format_over_a_reader_of_text_takes_a_transcoded_source() -> None:
-    derived = fr.Derived(inner=fr.Reader(_Text, fr.Csv()), shape=lambda frame, _: frame.rename({"name": "Name"}))
+    derived = fr.Derived(inner=fr.Reader(_Text, fr.Csv()), transform=lambda frame, _: frame.rename({"name": "Name"}))
     reader = fr.Reader(_Text, derived, source=fr.Transcoded(["cp1252"]))
     assert reader.rows("Name\nCaf\u00e9\n".encode("cp1252")) == [_Text("Caf\u00e9")]
 
@@ -1715,6 +1735,13 @@ def test_as_written_keeps_a_cell_of_spaces_and_a_word_for_none_under_every_finde
     assert reader.rows(body) == [_Noted("a", "   "), _Noted("b", "NA"), _Noted("c", "x")]
 
 
+def test_a_long_shape_shows_its_default_key_text_by_name_and_equals_itself_after_pickling() -> None:
+    long = fr.Long(re.compile("Y[0-9]{2}"))
+    assert "key_text=<method 'group' of 're.Match' objects>" in repr(long)
+    assert pickle.loads(pickle.dumps(long)) == long  # noqa: S301 (a stage of its own)
+    assert long.key_text(typing.cast("re.Match[str]", re.fullmatch("Y[0-9]{2}", "Y26"))) == "Y26"
+
+
 @pytest.mark.parametrize(
     ("build", "given"),
     [
@@ -1753,7 +1780,7 @@ def test_a_set_given_for_a_collection_is_held_as_a_frozenset() -> None:
         (fr.Given, "values"),
         (lambda given: fr.Xml(root="x:r", record="e", namespaces=given), "namespaces"),
         (lambda given: fr.XmlRecords(root="x:r", record="e", namespaces=given), "namespaces"),
-        (lambda given: dataclasses.replace(_SDMX, namespaces=given), "namespaces"),
+        (lambda given: dataclasses.replace(_SDMX, series="x:Series", namespaces=given), "namespaces"),
     ],
     ids=["given values", "an xml table's namespaces", "xml records' namespaces", "an sdmx message's namespaces"],
 )

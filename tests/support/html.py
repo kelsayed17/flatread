@@ -13,7 +13,7 @@ class Holding(msgspec.Struct, frozen=True, gc=False):
     day: Annotated[dt.date, Label("Date"), Format("%m/%d/%Y")]
     name: Annotated[str, Label("Asset Name")]
     rate: Annotated[float | None, Label("Rate")]
-    held: Annotated[bool, Label("Held"), Flag("Y", "N")]
+    held: Annotated[bool, Label("Held"), Flag(true="Y", false="N")]
 
 
 HEADER = ("#", "Date", "Asset Name", "Rate", "Held")

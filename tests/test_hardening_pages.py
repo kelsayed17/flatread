@@ -424,7 +424,7 @@ class TestATypedCellIsOneTextRun:
     def test_a_date_or_a_flag_of_two_runs_raises(self) -> None:
         class Day(msgspec.Struct, frozen=True, gc=False):
             day: Annotated[dt.date, fr.Label("Day"), fr.Format("%m/%d/%Y")]
-            held: Annotated[bool, fr.Label("Held"), fr.Flag("Y", "N")]
+            held: Annotated[bool, fr.Label("Held"), fr.Flag(true="Y", false="N")]
 
         days = fr.Reader(Day, fr.Html())
         head = "<tr><th>Day</th><th>Held</th></tr>"
@@ -562,7 +562,7 @@ class _Holding(msgspec.Struct, frozen=True, gc=False):
     day: Annotated[dt.date, fr.Label("Date"), fr.Format("%m/%d/%Y")]
     name: Annotated[str, fr.Label("Asset Name")]
     rate: Annotated[float | None, fr.Label("Rate")]
-    held: Annotated[bool, fr.Label("Held"), fr.Flag("Y", "N")]
+    held: Annotated[bool, fr.Label("Held"), fr.Flag(true="Y", false="N")]
 
 
 _HOLDINGS = fr.Reader(_Holding, fr.Html())

@@ -119,9 +119,10 @@ jobs:
               body = Path("tests/fixtures", name).read_bytes()
               assert fr.Sheet(sheet=0).grid(io.BytesIO(body), fx.ReadContext(body=body)).height, name
           Obs = msgspec.defstruct("Obs", [(f, str) for f in ("series_name", "time_period", "obs_value", "obs_status")])
-          frb = {"frb": "http://www.federalreserve.gov/structure/compact/common"}
+          compact = "http://www.federalreserve.gov/structure/compact"
+          frb = {"frb": f"{compact}/common", "kf": f"{compact}/G20_TERMS"}  # kf: the TERMS data set's key family
           sdmx = fr.Sdmx(data_set="TERMS", root="message:MessageGroup", data_set_element="frb:DataSet",
-                         observation="frb:Obs", annotations="frb:Annotations", namespaces=frb)
+                         series="kf:Series", observation="frb:Obs", annotations="frb:Annotations", namespaces=frb)
           body = Path("docs/examples/sdmx_observations.txt").read_bytes().partition(b"\n")[2]
           rows = fr.Reader(Obs, sdmx).rows(body)
           assert len(rows) == 5 and rows[0] == Obs("DTCTLVENM_N.M", "2008-03-31", "62.01", "A"), rows

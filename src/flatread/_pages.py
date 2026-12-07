@@ -18,18 +18,12 @@ from collections.abc import Mapping, Sequence
 import msgspec
 import polars as pl
 
-from flatread._columns import Column
+from flatread._columns import Column, _exported, _fields
 from flatread._headers import _label
-from flatread._model import Cells, ReadContext, Stream, _check_extra, _FrozenMapping
+from flatread._model import Cells, Element, ReadContext, Stream, _check_extra, _FrozenMapping
 from flatread._stages import _check_header, _unique, records_of
 from flatread.errors import EmptyBodyError, LayoutError, ReadError, TruncatedFileError, UnknownLayoutError
 from flatread.fields import Link
-
-if typing.TYPE_CHECKING:
-    from scrapling.parser import Selector
-
-#: An element of a parsed page, scrapling's: an alias, so a signature that names one loads no HTML parser.
-type Element = Selector
 
 __all__ = ["Html", "HtmlRecords", "HtmlRows"]
 
@@ -53,7 +47,7 @@ def _links(row: type | None) -> frozenset[str]:
         return frozenset()
     return frozenset(
         field.name
-        for field in msgspec.structs.fields(row)
+        for field in _fields(row)
         if typing.get_origin(field.type) is typing.Annotated
         and any(isinstance(meta, Link) for meta in typing.get_args(field.type)[1:])
     )
@@ -333,3 +327,8 @@ class HtmlRecords:
                 heading, heads = stating[element], 0
         _check_heads(heading, heads)
         return headed
+
+
+# Each is shown, by help() and a repr, and pickled as the public module's that exports it.
+_exported("flatread", Html, HtmlRecords)
+_exported("flatread.extend", HtmlRows)
