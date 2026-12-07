@@ -1,14 +1,14 @@
 //! An `.xlsx`'s parts found and read as calamine finds and reads them, as it opens the workbook and reads a sheet
-//! (calamine 0.38.0's `Xlsx::new` and `worksheet_cells_reader`), through its own zip and XML readers at their versions:
+//! (calamine 0.39.0's `Xlsx::new` and `worksheet_cells_reader`), through its own zip and XML readers at their versions:
 //! a bound read before calamine reads a part reads what calamine reads.
 //!
 //! zip 9 holds each part calamine reads to the size its zip declares, failing a read past it, so a part is held to
 //! that size, and the shared strings part to the strings it could hold, each of which calamine builds: past what its
-//! size could hold, they are counted as it inflates. calamine also reserves room for as many shared strings as the
-//! first `sst` element of `{xl_path}sharedStrings.xml` counts (its `uniqueCount`), unchecked, before it reads one;
-//! `xl_path` is the folder of `_rels/.rels`' officeDocument, whose name is the workbook part's. Each part is found as
-//! calamine's zip path lookup finds it: its name lowercased, matched against the zip's names with `\` read as `/` and
-//! lowercased, the last of a name listed twice so; else the name itself.
+//! size could hold, they are counted as it inflates. The shared strings are those of `{xl_path}sharedStrings.xml`,
+//! `xl_path` the folder of `_rels/.rels`' officeDocument, whose name is the workbook part's (calamine 0.39 reserves
+//! room for at most 8,192 of them, whatever their part counts). Each part is found as calamine's `ZipPathCache` finds
+//! it: its path, as bytes, with `\` read as `/` and ASCII lowercased, matched against the zip's raw names read so, the
+//! last of a name listed twice; and is opened by its place, its local header checked against the central directory's.
 
 use std::collections::HashMap;
 use std::io::{BufReader, Cursor, Read};
@@ -18,14 +18,16 @@ use quick_xml::Reader;
 use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
+use zip::read::ZipReadOptions;
 
 type Zip = ZipArchive<Cursor<Arc<[u8]>>>;
 /// An attribute's value, where the element has it.
 type Value<'e> = Option<&'e str>;
 /// A workbook's relationships by id, each its target and its type, as calamine reads them.
 type Links = HashMap<String, (String, String)>;
-/// A zip's names, each by its key in calamine's lookup; and a workbook's sheets, each its name and its part.
-type Names = HashMap<String, String>;
+/// A zip's entries by their keys in calamine's lookup, each its place; and a workbook's sheets, each its name and its
+/// part.
+type Names = HashMap<Vec<u8>, usize>;
 type Sheets = Vec<(String, String)>;
 
 /// How far an `.xlsx` is read: the most bytes a part calamine reads may inflate to, and the most shared strings.
@@ -49,22 +51,12 @@ pub fn open(body: &Arc<[u8]>, limits: Limits) -> Result<Opened, String> {
     let Ok(mut zip) = ZipArchive::new(Cursor::new(Arc::clone(body))) else {
         return Ok(Opened(None));
     };
-    let Some(names) = names(&zip) else {
-        return Ok(Opened(None));
-    };
+    let names = names(&zip);
     checked(&mut zip, &names, "_rels/.rels", limits, false)?;
     let Some((folder, workbook)) = document(&mut zip, &names) else {
         return Ok(Opened(None));
     };
     let strings = format!("{folder}sharedStrings.xml");
-    if let Some(count) = unique_count(&mut zip, &names, &strings)
-        && count > limits.strings
-    {
-        let most = limits.strings;
-        return Err(format!(
-            "the workbook's shared strings part counts {count} strings, past the {most} a workbook is read to"
-        ));
-    }
     checked(&mut zip, &names, &strings, limits, true)?;
     // calamine reads the theme before the styles, for their colors, and falls back to its own where it cannot.
     checked(&mut zip, &names, &format!("{folder}theme/theme1.xml"), limits, false)?;
@@ -99,13 +91,7 @@ pub fn sheet(opened: &mut Opened, name: &str, limits: Limits) -> Result<(), Stri
 /// calamine's read of it; and, for the shared strings (*strings*), past `limits.strings` strings, counted as it
 /// inflates where its size could hold more. A part not found, or that will not inflate, is calamine's to skip or
 /// refuse, at the same byte.
-fn checked(
-    zip: &mut Zip,
-    names: &HashMap<String, String>,
-    path: &str,
-    limits: Limits,
-    strings: bool,
-) -> Result<(), String> {
+fn checked(zip: &mut Zip, names: &Names, path: &str, limits: Limits, strings: bool) -> Result<(), String> {
     let Some(mut part) = self::part(zip, names, path) else {
         return Ok(());
     };
@@ -183,26 +169,9 @@ fn is_string((last, length): ([u8; 3], usize)) -> bool {
     (length == 2 && last[1..] == *b"si") || (length > 2 && last == *b":si")
 }
 
-/// The count of shared strings calamine reserves room for in the part *path*: `None` where it reserves none (no part
-/// or no count) or fails first.
-fn unique_count(zip: &mut Zip, names: &HashMap<String, String>, path: &str) -> Option<usize> {
-    let mut xml = xml_reader(part(zip, names, path)?);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match xml.read_event_into(&mut buf).ok()? {
-            Event::Start(e) if e.local_name().as_ref() == "sst" => {
-                return atoi_simd::parse::<usize, true, false>(attribute(&e, "uniqueCount")?.as_bytes()).ok();
-            }
-            Event::Eof => return None,
-            _ => {}
-        }
-    }
-}
-
 /// The folder and the name of the workbook part `_rels/.rels`' officeDocument names, the last of them, as calamine
 /// reads it: its target to its last `/`, a leading `/` dropped, and the rest, `workbook.xml` where there is none.
-fn document(zip: &mut Zip, names: &HashMap<String, String>) -> Option<(String, String)> {
+fn document(zip: &mut Zip, names: &Names) -> Option<(String, String)> {
     let mut xml = xml_reader(part(zip, names, "_rels/.rels")?);
     let mut buf = Vec::new();
     loop {
@@ -238,7 +207,7 @@ fn document(zip: &mut Zip, names: &HashMap<String, String>) -> Option<(String, S
 
 /// The workbook's relationships in the part *path*, as calamine's `read_relationships` reads them: by id, each its
 /// target and its type, as written; `None` where calamine fails.
-fn relationships(zip: &mut Zip, names: &HashMap<String, String>, path: &str) -> Option<Links> {
+fn relationships(zip: &mut Zip, names: &Names, path: &str) -> Option<Links> {
     let mut xml = xml_reader(part(zip, names, path)?);
     let (mut buf, mut links) = (Vec::new(), HashMap::new());
     loop {
@@ -261,13 +230,7 @@ fn relationships(zip: &mut Zip, names: &HashMap<String, String>, path: &str) -> 
 /// The sheets of the workbook part *path*, as calamine's `read_workbook` pairs them, each its name and its part: the
 /// part its relationship targets, from the root where it opens with `/`, else from *folder*. `None` where calamine
 /// fails; where it reads a sheet calamine would refuse (a state or a type it lacks), it opens none either.
-fn sheets(
-    zip: &mut Zip,
-    names: &HashMap<String, String>,
-    path: &str,
-    folder: &str,
-    links: &Links,
-) -> Option<Vec<(String, String)>> {
+fn sheets(zip: &mut Zip, names: &Names, path: &str, folder: &str, links: &Links) -> Option<Vec<(String, String)>> {
     let Some(part) = part(zip, names, path) else {
         return Some(Vec::new()); // calamine reads no sheet
     };
@@ -309,22 +272,20 @@ fn sheets(
     }
 }
 
-/// The zip's names, each by its key in calamine's lookup: `\` read as `/`, lowercased, the last of a key kept; `None`
-/// for a name the zip cannot read, which calamine fails on.
-fn names(zip: &Zip) -> Option<HashMap<String, String>> {
-    zip.file_names()
-        .map(|name| name.ok().map(|name| (name.replace('\\', "/").to_ascii_lowercase(), name.into_owned())))
-        .collect()
+/// The zip's entries by their keys in calamine's lookup ([`key`]), each its place, the last of a key kept.
+fn names(zip: &Zip) -> Names {
+    zip.file_names_raw().enumerate().map(|(place, name)| (key(name), place)).collect()
 }
 
-/// The part *path* of the zip, as calamine finds it: by its lowercased name's key, else by the name itself.
-fn part<'z>(
-    zip: &'z mut Zip,
-    names: &HashMap<String, String>,
-    path: &str,
-) -> Option<zip::read::ZipFile<'z, Cursor<Arc<[u8]>>>> {
-    let name = names.get(&path.to_ascii_lowercase()).map_or(path, String::as_str);
-    zip.by_name(name).ok()
+/// A path's key in calamine's lookup: its bytes, `\` read as `/`, ASCII lowercased.
+fn key(path: &[u8]) -> Vec<u8> {
+    path.iter().map(|&byte| if byte == b'\\' { b'/' } else { byte.to_ascii_lowercase() }).collect()
+}
+
+/// The part *path* of the zip, as calamine finds it: by its key, opened by its place with its local header checked.
+fn part<'z>(zip: &'z mut Zip, names: &Names, path: &str) -> Option<zip::read::ZipFile<'z, Cursor<Arc<[u8]>>>> {
+    let place = *names.get(&key(path.as_bytes()))?;
+    zip.by_index_with_options(place, ZipReadOptions::new().enforce_header_consistency(true)).ok()
 }
 
 /// An XML reader of *part*, configured as calamine configures its own.

@@ -1,188 +1,127 @@
-"""The Python reading of an Excel 97 or 95 workbook's bound, kept as the oracle the native core's is held to.
+"""The Python reading of an Excel 97 or 95 workbook's bound, kept as the oracle the native core's walk is held to.
 
-``rust/xls.rs`` ports it, word for word: the native core refuses each body this refuses, by the same words, and
-passes the rest (``tests/test_native.py``, a hypothesis test over the compound builder's crafted files). It reads
-the caps from :mod:`flatread._excel` as it runs, as the native core is handed them, so a test's monkeypatch reaches
-both. It is the reading flatread's ``_excel`` held, but for its name: ``check(body)``.
+``rust/xls.rs`` ports its walk of the workbook stream, word for word: the native core refuses each workbook this
+refuses, by the same words, and passes the rest (``tests/test_native.py``, a hypothesis test over the compound
+builder's crafted files). It reads the caps from :mod:`flatread._excel` as it runs, as the native core is handed them,
+so a test's monkeypatch reaches both. It walks the stream it is handed: the native core reads it from its compound
+document by cfb, as calamine does, which no Python reading holds it to. Its shared strings are decoded as Python decodes
+them, which is calamine's decoding for the code page of an Excel 97 workbook, 1200, but for a string opening with a
+byte order mark or holding a lone surrogate, which the hypothesis test writes none of; another code page is the native
+core's alone to decode.
 """
 
 import itertools
-import struct
 import typing
 from typing import Final
 
 from flatread import _excel
 from flatread.errors import ReadError
 
-#: An Excel 97 or 95 workbook's opening, a compound document's. The BIFF records calamine reads as it opens one: the
-#: globals' BOUNDSHEETs, each placing a sheet in the stream, to their EOF; then each sheet from its place to its EOF,
-#: its DIMENSIONS, by which calamine reserves room for its cells, and its cells (a BLANK or MULBLANK it does not read),
-#: each record opening with its row and column, a MULRK a run of them; a STRING, a formula's text, is a cell at the
-#: place of the FORMULA before it, A1 before any. A sheet's BOF past its first opens a substream nested in it (an
-#: embedded chart's), whose records, to its own EOF, are none of the sheet's.
+#: The BIFF records calamine reads as it opens a workbook: the globals' BOUNDSHEETs, each placing a sheet in the stream,
+#: their CODEPAGE and their SST, the shared strings, read on into the CONTINUE records after it, to their EOF; then each
+#: sheet from its place to its EOF, its cells (a BLANK or MULBLANK it does not read), each record opening with its row
+#: and column, a MULRK a run of them, a LABELSST naming a shared string; a STRING, a formula's text, is a cell at the
+#: place of the FORMULA before it, A1 before any; a ShrFmla or an Array, a formula shared by a range's cells. A sheet's
+#: BOF past its first opens a substream nested in it (an embedded chart's), whose records, to its own EOF, are none of
+#: the sheet's.
 _BOF: Final = 0x0809
 _BOUNDSHEET: Final = 0x0085
+_CODEPAGE: Final = 0x0042
+_CONTINUE: Final = 0x003C
 _EOF: Final = 0x000A
-_DIMENSIONS: Final = 0x0200
 _FORMULA: Final = 0x0006
+_LABELSST: Final = 0x00FD
 _MULRK: Final = 0x00BD
+_SST: Final = 0x00FC
 _STRING: Final = 0x0207
-_BIFF_CELLS: Final = frozenset({_FORMULA, _MULRK, 0x00D6, 0x00FD, 0x0203, 0x0204, 0x0205, 0x027E})
-#: A record's kind and size, then its data's first two words: a cell's row and column, a BOUNDSHEET's place.
-_HEAD: Final = struct.Struct("<HHHH")
-#: The last first column of a DIMENSIONS record calamine keeps (MS-XLS's ColU): one past it is read as column 0.
-_COLUMN_U: Final = 0xFF
+_SHARED: Final = 0x04BC
+_ARRAY: Final = 0x0221
+_BIFF_CELLS: Final = frozenset({_FORMULA, _MULRK, 0x00D6, 0x0203, 0x0204, 0x0205, 0x027E})
+#: The columns past which calamine looks a shared formula's range up for each cell it covers by a scan of them all.
+_WIDE: Final = 64
+#: The bytes of text a workbook's sheets hold at most for each of its bytes, and however few its bytes.
+_TEXT_A_BYTE: Final = 256
+_FEWEST_TEXT: Final = 1 << 24
+#: An Excel 97 workbook's code page, UTF-16's.
+_UTF_16: Final = 1200
 
 
-def _refuse_span(rows: int, columns: int, *, spans: str = "spans") -> None:
+def _refuse_span(rows: int, columns: int) -> None:
     """Raise ReadError for a sheet of *rows* by *columns*, past the cells or the columns a sheet is read to."""
     if rows > 0 and (
         columns > _excel._COLUMNS_MAX or rows * columns > _excel._SPAN_MAX
     ):  # a sheet of no cell spans none
         msg = (
-            f"a sheet of the workbook {spans} {rows} rows by {columns} columns, past the {_excel._SPAN_MAX} cells and"
+            f"a sheet of the workbook spans {rows} rows by {columns} columns, past the {_excel._SPAN_MAX} cells and"
             f" {_excel._COLUMNS_MAX} columns a sheet is read to"
         )
         raise ReadError(msg)
 
 
-#: A compound document's header, its first 512 bytes; the sector ids that end a chain, mark a DIFAT sector, and begin
-#: those no chain passes through; a mini sector's size, and the size of a stream under which it is in the mini stream.
-_HEADER: Final = 512
-_END_OF_CHAIN: Final = 0xFFFF_FFFE
-_DIFAT_SECTOR: Final = 0xFFFF_FFFC
-_RESERVED: Final = 0xFFFF_FFFA
-_MINI_SECTOR: Final = 64
-_MINI_CUTOFF: Final = 4096
-#: The streams calamine reads a workbook from, the first the document holds, in turn, in any case: an Excel 97's, a
-#: 95's.
-_WORKBOOK_STREAMS: Final = (b"workbook", b"book")
+def _word(data: bytes, at: int, width: int = 2) -> int:
+    """Return the little-endian unsigned integer of *width* bytes at *at* of *data*, 0 past its end."""
+    return int.from_bytes(data[at : at + width], "little") if at + width <= len(data) else 0
 
 
-def _words(chunk: bytes | memoryview) -> list[int]:
-    """Return *chunk*'s whole little-endian 32-bit words, as calamine reads a sector's ids."""
-    return list(struct.unpack_from(f"<{len(chunk) // 4}I", chunk))
+def _record(stream: bytes, at: int) -> tuple[int, bytes, list[bytes], int] | None:
+    """Return the record at *at* of *stream* as calamine's ``RecordIter`` reads it, or ``None`` past it or cut short.
 
-
-class _Compound:
-    """A compound document's sectors and directory, read as calamine reads them (its ``cfb`` module).
-
-    Its sectors are of 512 or 4,096 bytes after the header, which fills the first; its FAT is the sectors its DIFAT
-    lists, the header's 109 ids and its chain of DIFAT sectors; its directory is a chain, of 128-byte entries, the
-    first the root, whose stream is the mini stream. A document calamine cannot read raises ReadError, as does a chain
-    that loops, which calamine follows without end, and a DIFAT listing a FAT sector twice, which calamine reads twice.
+    That is its kind, its data, the CONTINUE records after it, and where the next record begins.
     """
-
-    def __init__(self, body: bytes) -> None:
-        shift, mini_shift = struct.unpack_from("<HH", body, 30) if len(body) >= _HEADER else (0, 0)
-        if shift not in {9, 12} or mini_shift != 6:
-            _not_compound(f"its {len(body)} bytes are no compound document of sectors of 512 or 4,096 bytes")
-        self.size = 1 << shift
-        if len(body) < self.size:
-            _not_compound("its header is cut")
-        self.data, self.last = memoryview(body)[self.size :], len(body) // self.size
-        difat, sid, seen = _words(body[76:_HEADER]), struct.unpack_from("<I", body, 68)[0], set()
-        while sid < _RESERVED:  # each DIFAT sector's last word is the next one's
-            if sid in seen:
-                _not_compound(f"its DIFAT loops at sector {sid}")
-            seen.add(sid)
-            difat += _words(self.sector(sid))
-            sid = difat.pop()
-        self.fat, listed = [], set()
-        for sid in (sid for sid in difat if sid < _DIFAT_SECTOR):
-            # calamine reads a FAT sector each time the DIFAT lists it: one listed over and over is a FAT of many bodies
-            if sid in listed:
-                _not_compound(f"its DIFAT lists the FAT's sector {sid} twice")
-            listed.add(sid)
-            self.fat += _words(self.sector(sid))
-        # A last entry cut short calamine drops: the directory is its whole entries.
-        directory = self.chain(struct.unpack_from("<I", body, 48)[0], self.fat)
-        entries = [directory[at : at + 128] for at in range(0, len(directory) - 127, 128)]
-        self.names = [entry[:64].decode("utf-16-le", "replace").partition("\x00")[0] for entry in entries]
-        self.starts = [struct.unpack_from("<I", entry, 116)[0] for entry in entries]
-        # A stream's length: 32 bits beside sectors of 512 bytes, 64 beside sectors of 4,096.
-        wide = "<I" if self.size == _HEADER else "<Q"
-        self.lengths = [struct.unpack_from(wide, entry, 120)[0] for entry in entries]
-        if not self.starts or (struct.unpack_from("<H", body, 26)[0] != 3 and self.starts[0] == _END_OF_CHAIN):
-            _not_compound("its root directory is empty")
-        # The mini stream, the root's, and the mini FAT, which calamine reads as it opens a document listing a mini FAT.
-        first, count = struct.unpack_from("<II", body, 60)
-        self.mini = memoryview(self.chain(self.starts[0], self.fat, self.lengths[0]) if count else b"")
-        self.mini_fat = _words(self.chain(first, self.fat, count * self.size)) if count else None
-
-    def sector(self, sid: int, sectors: memoryview | None = None, bound: int = 0, width: int = 0) -> memoryview:
-        """Return the sector *sid* of *sectors* (the document's own, by default), of *width* bytes, *bound* the last."""
-        sectors, bound, width = (self.data, self.last, self.size) if sectors is None else (sectors, bound, width)
-        if sid > bound or sid * width > len(sectors):
-            _not_compound(f"its sector {sid} is past its end")
-        return sectors[sid * width : sid * width + width]
-
-    def chain(self, start: int, table: list[int], length: int | None = None, **mini: typing.Any) -> bytes:  # noqa: ANN401
-        """Return the chain of sectors from *start* through *table*, cut at *length*: the mini stream's, by *mini*."""
-        out, seen, sid = bytearray(), set(), start
-        while sid != _END_OF_CHAIN:
-            if sid in seen:
-                _not_compound(f"its chain of sectors loops at sector {sid}")
-            seen.add(sid)
-            out += self.sector(sid, **mini)
-            if length is not None and len(out) >= length:
-                break
-            if sid >= len(table):
-                _not_compound(f"its sector {sid} is past its allocation table")
-            sid = table[sid]
-        return bytes(out if length is None else out[:length])
-
-    def workbook(self) -> bytes | None:
-        """Return the workbook stream calamine reads, the first of :data:`_WORKBOOK_STREAMS` held, or ``None``."""
-        named = [name.encode().lower() for name in self.names]  # bytes.lower(): ASCII's letters alone, as calamine's
-        found = next((named.index(stream) for stream in _WORKBOOK_STREAMS if stream in named), None)
-        if found is None:
+    kind, size = _word(stream, at), _word(stream, at + 2)
+    if at + 4 + size > len(stream):
+        return None
+    data, after, continues = stream[at + 4 : at + 4 + size], at + 4 + size, list[bytes]()
+    while len(stream) > after + 4 and _word(stream, after) == _CONTINUE:
+        size = _word(stream, after + 2)
+        if after + 4 + size > len(stream):
             return None
-        if self.lengths[found] >= _MINI_CUTOFF:
-            return self.chain(self.starts[found], self.fat, self.lengths[found])
-        if self.mini_fat is None:
-            _not_compound("its workbook stream lies in a mini stream it holds none of")
-        # calamine bounds a mini sector by eight a sector, as a 512-byte sector holds.
-        within = {"sectors": self.mini, "bound": self.last * 8, "width": _MINI_SECTOR}
-        return self.chain(self.starts[found], self.mini_fat, self.lengths[found], **within)
+        continues.append(stream[after + 4 : after + 4 + size])
+        after += 4 + size
+    return kind, data, continues, after
 
 
-def _not_compound(why: str) -> typing.NoReturn:
-    msg = f"the body is not a readable Excel workbook: {why}"
-    raise ReadError(msg)
-
-
-def check(body: bytes) -> None:
-    """Refuse an Excel 97 or 95 workbook *body* whose sheets calamine would build, or reserve room for, past the caps.
+def check(stream: bytes, size: int) -> None:
+    """Refuse the workbook *stream* of a body of *size* bytes whose sheets calamine would build past the caps.
 
     calamine builds each sheet's span, from its first filled cell to its last (a BLANK cell is none), as one dense grid
-    as it opens the workbook, having reserved room for the cells its DIMENSIONS record declares: a span or a declared
-    one past the cells or the columns a sheet is read to is refused, as are sheets spanning past those cells in all. The
-    records are those calamine reads: of the workbook stream it reads (:class:`_Compound`), the globals to their EOF,
-    then each sheet from the place its BOUNDSHEET record gives to its own EOF; a record cut short ends them, as it ends
-    calamine's read with an error. Sheets whose records overlap each other's or the globals', which calamine would read
-    twice, are refused.
+    as it opens the workbook, a shared string copied into each cell naming it and a shared formula decoded for each cell
+    it covers: a span past the cells or the columns a sheet is read to is refused, as are sheets spanning past those
+    cells in all, and text past 256 bytes a byte of the body (16 MiB for less), a shared string counted twice a cell
+    naming it, a shared formula its bytes and the wide ranges calamine scans for it, a cell. The records are those
+    calamine reads: the globals to their EOF, then each sheet from the place its BOUNDSHEET record gives to its own EOF;
+    a record cut short ends them, as it ends calamine's read with an error. Sheets whose records overlap each other's or
+    the globals', which calamine would read twice, are refused.
     """
-    if (stream := _Compound(body).workbook()) is None:  # no workbook in it, which calamine refuses
-        return
-    padded, end, at, places = stream + bytes(4), len(stream), 0, []  # padded: a head read at the stream's end
-    while at + 4 <= end:
-        kind, size, low, high = _HEAD.unpack_from(padded, at)
-        if at + 4 + size > end:
-            break
-        at += 4 + size
-        if kind == _BOUNDSHEET and size >= 4:
-            places.append(low | high << 16)
+    at, places, strings = 0, [], []
+    while (read := _record(stream, at)) is not None:
+        kind, data, continues, at = read
+        if kind == _BOUNDSHEET and len(data) >= 4:
+            places.append(_word(data, 0, 4))
+        elif kind == _CODEPAGE and (len(data) < 2 or _word(data, 0) != _UTF_16):
+            return  # another code page is the native core's alone to decode
+        elif kind == _SST:
+            if (shared := _strings(data, continues)) is None:
+                return  # calamine fails on it before it builds a sheet
+            strings = shared
         elif kind == _EOF:
             break
     places.sort()
-    total = 0
-    for place, stop in itertools.pairwise([*places, end]):
+    total = text = 0
+    most = max(_FEWEST_TEXT, _TEXT_A_BYTE * size)
+    for place, stop in itertools.pairwise([*places, len(stream)]):
         if place < at:  # at: where the globals end
             _overlap()
-        rows, columns = _span(padded, end, place, stop)
+        rows, columns, held = _span(stream, place, stop, strings)
         _refuse_span(rows, columns)
         total += max(rows, 0) * max(columns, 0)
+        text += held
+        if text > most:
+            msg = (
+                f"the workbook's shared strings and shared formulas make past the {most} bytes of text a workbook of"
+                f" {size} bytes is read to, a shared string counted twice a cell naming it"
+            )
+            raise ReadError(msg)
     if total > _excel._SPAN_MAX:
         msg = (
             f"the workbook's sheets span {total} cells in all, past the {_excel._SPAN_MAX} cells its sheets are read to"
@@ -195,40 +134,46 @@ def _overlap() -> typing.NoReturn:
     raise ReadError(msg)
 
 
-def _span(stream: bytes, end: int, place: int, stop: int) -> tuple[int, int]:
-    """Return the rows and columns of the grid calamine builds of the sheet at *place* of *stream*'s first *end* bytes.
+def _span(stream: bytes, place: int, stop: int, strings: list[int]) -> tuple[int, int, int]:
+    """Return the rows, columns and text of the grid calamine builds of the sheet at *place* of *stream*.
 
-    A DIMENSIONS record declaring past the caps raises ReadError, as does a record reaching *stop*, where the next part
-    of the stream begins. A cell record too short for its row and column, which calamine refuses with its workbook,
-    places none.
+    A record reaching *stop*, where the next part of the stream begins, raises ReadError. A cell record too short for
+    its row and column, which calamine refuses with its workbook, places none, as does a LABELSST naming no string of
+    the workbook's (*strings*, their lengths), which calamine skips.
     """
-    unpack, at, formula = _HEAD.unpack_from, place, (0, 0)  # formula: a STRING's place, the FORMULA's before it
+    at, formula, text = place, (0, 0), 0  # formula: a STRING's place, the FORMULA's before it
     low_row = low_column = 1 << 32
     high_row = high_column = -1
     opened, nested = False, 0  # the sheet's own BOF read, and the substreams it is inside
-    while at + 4 <= end:
+    shared_cells = longest = wide = 0
+    while at + 4 <= len(stream):
         if at >= stop:
             _overlap()
-        kind, size, row, first = unpack(stream, at)
-        if at + 4 + size > end:
+        if (read := _record(stream, at)) is None:
             break
-        data, at = at + 4, at + 4 + size
+        kind, data, _, at = read
         if nested:
             nested += (kind == _BOF) - (kind == _EOF)
             continue
+        string = _named(data, strings) if kind == _LABELSST else None
         if kind == _BOF:
             nested, opened = nested + opened, True
             continue
-        if kind in _BIFF_CELLS and size >= 4:
-            last = first + _run(stream, data, size) - 1 if kind == _MULRK else first
+        if (kind in _BIFF_CELLS and len(data) >= 4) or string is not None:
+            row, first = _word(data, 0), _word(data, 2)
+            last = first + _run(data) - 1 if kind == _MULRK else first
             if kind == _FORMULA:
                 formula = (row, first)
+                shared_cells += _is_shared(data)
+            text += 2 * (string or 0)
         elif kind == _STRING:
             row, first = formula
             last = first
-        elif kind == _DIMENSIONS:
-            if (declared := _declared(stream[data:at])) is not None:
-                _refuse_span(*declared, spans="declares, in its DIMENSIONS record,")
+        elif kind in {_SHARED, _ARRAY}:
+            tokens = len(data) - (8 if kind == _SHARED else 12)
+            if len(data) >= 6 and tokens > 0:
+                longest = max(longest, tokens)
+                wide += data[5] - data[4] >= _WIDE
             continue
         elif kind == _EOF:
             break
@@ -236,43 +181,100 @@ def _span(stream: bytes, end: int, place: int, stop: int) -> tuple[int, int]:
             continue
         low_row, high_row = min(low_row, row), max(high_row, row)
         low_column, high_column = min(low_column, first), max(high_column, last)
-    return int(high_row - low_row + 1), int(high_column - low_column + 1)
+    text += shared_cells * (longest + wide)
+    return int(high_row - low_row + 1), int(high_column - low_column + 1), text
 
 
-def _word(data: bytes, at: int, width: int = 2) -> int:
-    """Return the little-endian unsigned integer of *width* bytes at *at* of *data*."""
-    return int.from_bytes(data[at : at + width], "little")
+def _named(data: bytes, strings: list[int]) -> int | None:
+    """Return the length of the shared string a LABELSST's *data* names, or ``None``: too short, or naming none."""
+    if len(data) < 10:
+        return None
+    index = _word(data, 6, 4)
+    return strings[index] if index < len(strings) else None
 
 
-def _run(stream: bytes, at: int, size: int) -> int:
-    """Return how many cells calamine reads of the MULRK record of *size* bytes at *at*: none of one it refuses.
+def _is_shared(data: bytes) -> bool:
+    """Return whether a FORMULA's *data* is a shared formula's cell: tokens past 0, all in it, the first a PtgExp."""
+    tokens = data[20:]
+    count = _word(tokens, 0)
+    return len(tokens) >= 3 and count > 0 and len(tokens) >= 2 + count and tokens[2] == 0x01
+
+
+def _run(data: bytes) -> int:
+    """Return how many cells calamine reads of the MULRK record *data*: none of one it refuses.
 
     Its cells are the 6-byte runs between its first column and its last, which calamine checks against the record's
     size in 16-bit arithmetic, so a last column before the first wraps.
     """
+    size = len(data)
     if size < 6:
         return 0
-    first, stated = _word(stream, at + 2), _word(stream, at + size - 2)
+    first, stated = _word(data, 2), _word(data, size - 2)
     return (size - 6) // 6 if size == 6 + 6 * ((stated - first + 1) & 0xFFFF) else 0
 
 
-def _declared(data: bytes) -> tuple[int, int] | None:
-    """Return the rows and columns a DIMENSIONS record's *data* has calamine reserve room for, as it reads them.
+class _Reader:
+    """A record's data read on into its CONTINUE records, as calamine's ``Record`` reads it."""
 
-    A BIFF8 record's rows are 32 bits, a BIFF5 one's 16 (one of 16 bytes is a BIFF8 one, its last two ignored); its last
-    row and column are one past the sheet's, and a first column past :data:`_COLUMN_U`, or past the last, is read as 0.
-    A last row before the first wraps the rows at 2^32, as calamine's subtraction does. ``None`` for a record of another
-    size, which calamine refuses with its workbook.
-    """
-    match len(data):
-        case 10:
-            first, last, low, high = _word(data, 0), _word(data, 2), _word(data, 4), _word(data, 6)
-        case 14 | 16:
-            first, last, low, high = _word(data, 0, 4), _word(data, 4, 4), _word(data, 8), _word(data, 10)
-        case _:
+    def __init__(self, data: bytes, continues: list[bytes]) -> None:
+        self.data, self.continues = data, list(continues)
+
+    def next(self) -> bool:
+        """Move to the next CONTINUE record, if any."""
+        if not self.continues:
+            return False
+        self.data = self.continues.pop(0)
+        return True
+
+    def number(self, width: int) -> int | None:
+        """Return the next *width* bytes' little-endian number: ``None`` where fewer are left, where calamine panics."""
+        if len(self.data) < width:
             return None
-    if low > _COLUMN_U or high < low:
-        low = 0
-    if not last or not high:  # no span declared: calamine reserves one cell
-        return 1, 1
-    return (last - first) % (1 << 32), high - low
+        number, self.data = _word(self.data, 0, width), self.data[width:]
+        return number
+
+    def skip(self, count: int) -> bool:
+        """Skip *count* bytes, on into the CONTINUE records: false past them all."""
+        while count > 0:
+            if not self.data and not self.next():
+                return False
+            step = min(count, len(self.data))
+            self.data, count = self.data[step:], count - step
+        return True
+
+    def characters(self, count: int, *, high: bool) -> int | None:
+        """Return the UTF-8 length of *count* characters, each run to a CONTINUE record decoded alone, as calamine."""
+        length = 0
+        while count > 0:
+            read = min(count, len(self.data) // 2 if high else len(self.data))
+            used = 2 * read if high else read
+            chunk, self.data = self.data[:used], self.data[used:]
+            text = chunk.decode("utf-16-le", "replace") if high else chunk.decode("latin-1")
+            length, count = length + len(text.encode()), count - read
+            if count > 0:
+                if not self.next() or not self.data:
+                    return None
+                high, self.data = bool(self.data[0] & 0x1), self.data[1:]
+        return length
+
+
+def _strings(data: bytes, continues: list[bytes]) -> list[int] | None:
+    """Return the UTF-8 lengths of an SST's shared strings, as ``parse_sst`` reads them; ``None`` where it fails."""
+    if len(data) < 8:
+        return None
+    reader, lengths = _Reader(data[8:], continues), list[int]()
+    while reader.data or reader.next():
+        if not reader.data:
+            lengths.append(0)  # calamine reads an empty CONTINUE record as an empty string
+            continue
+        if len(reader.data) < 3:
+            return None
+        count, flags, reader.data = _word(reader.data, 0), reader.data[2], reader.data[3:]
+        runs = reader.number(2) if flags & 0x8 else 0
+        extra = reader.number(4) if flags & 0x4 else 0
+        if runs is None or extra is None or (length := reader.characters(count, high=bool(flags & 0x1))) is None:
+            return None
+        lengths.append(length)
+        if not reader.skip(runs * 4) or not reader.skip(extra):
+            return None
+    return lengths

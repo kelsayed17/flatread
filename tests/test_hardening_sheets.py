@@ -26,7 +26,6 @@ from flatread import _excel
 from flatread import extend as fx
 from flatread._model import _KIND
 from flatread.errors import ReadError, UnknownLayoutError
-from tests.support import xls_bound
 from tests.support.compound import FREE, compound, with_word
 from tests.support.workbooks import FIRST_SHEET, swapped
 from tests.support.xlsx import Cell, workbook
@@ -551,9 +550,15 @@ def _erred(error: str) -> bytes:
     return swapped(body, FIRST_SHEET, b'<c r="B3"><v>2.5</v></c>', f'<c r="B3" t="e"><v>{error}</v></c>'.encode())
 
 
-@pytest.mark.parametrize("error", ["#DIV/0!", "#N/A", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!"])
+@pytest.mark.parametrize(
+    "error", ["#DIV/0!", "#N/A", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", "#SPILL!", "#CALC!", "#WHAT?"]
+)
 def test_an_error_cell_is_refused_naming_its_cell_and_its_error(error: str) -> None:
-    """The old reader, on fastexcel, read an error cell as an empty one: a ``float | None`` field's ``None``, unsaid."""
+    """The old reader, on fastexcel, read an error cell as an empty one: a ``float | None`` field's ``None``, unsaid.
+
+    calamine 0.39 reads a newer error (``#SPILL!``), and one of a text it does not name, as an error cell of that text,
+    where 0.38 refused the sheet as one it would not load.
+    """
     with pytest.raises(
         ReadError, match=rf"^the cell B3 holds the error {re.escape(error)}, which is no value"
     ) as caught:
@@ -561,7 +566,7 @@ def test_an_error_cell_is_refused_naming_its_cell_and_its_error(error: str) -> N
     assert caught.value.row == 3
 
 
-@pytest.mark.parametrize("error", ["#DIV/0!", "#N/A"])
+@pytest.mark.parametrize("error", ["#DIV/0!", "#N/A", "#SPILL!", "#WHAT?"])
 def test_an_error_cell_a_word_for_none_names_holds_none(error: str) -> None:
     for null_values in ([error], [error, "."]):
         reader = fr.Reader(_Share, fr.Sheet(sheet="S"), null_values=null_values)
@@ -622,7 +627,7 @@ def test_a_moment_cell_no_one_moment_in_its_fields_zone_is_refused() -> None:
 #:     book.save("booleans_and_errors.xls")
 _XLWT = (Path(__file__).parent / "support" / "booleans_and_errors.xls").read_bytes()
 #: Its workbook stream, 4,096 bytes of BIFF8 records and padding; and the records alone, under the mini cutoff.
-_STREAM = xls_bound._Compound(_XLWT).workbook() or b""
+_STREAM = compdoc.CompDoc(_XLWT, logfile=io.StringIO()).get_named_stream("Workbook")
 _RECORDS = _STREAM[: _STREAM.rfind(b"\x0a\x00\x00\x00") + 4]
 #: Documents of it laid out as :func:`tests.support.compound.compound` lays them out: the FAT sector 0, the directory
 #: sector 1 (at offset 1,024, each entry 128 bytes); with a stream ``x`` of 4 bytes, the mini FAT sector 2.
@@ -670,13 +675,12 @@ def test_a_sheets_kinds_are_a_byte_a_cell_compared_as_their_text(body: bytes) ->
         pytest.param(compound({"Workbook": _STREAM}), id="in sectors of its own"),
         pytest.param(compound({"Workbook": _RECORDS}), id="in the mini stream"),
         pytest.param(compound({"Workbook": _STREAM, "x": b"tiny"}, shift=12), id="in sectors of 4,096 bytes"),
-        pytest.param(compound({"Workbook": _STREAM}, difat=True), id="its FAT listed in a DIFAT sector"),
+        pytest.param(compound({"Workbook": _STREAM}, difat=True), id="its DIFAT chained to a DIFAT sector"),
         pytest.param(compound({"Book": b"Excel 95's", "Workbook": _STREAM}), id="a Book listed before it"),
     ],
 )
 def test_an_xls_workbook_stream_bounded_is_the_one_calamine_reads(body: bytes) -> None:
-    """Found as calamine finds it, the first of Workbook, Book, WORKBOOK and BOOK held: the stream bounded is read."""
-    assert xls_bound._Compound(body).workbook() in {_STREAM, _RECORDS}
+    """Read by cfb as calamine 0.39 reads it, the Workbook stream, else the Book stream: the stream bounded is read."""
     assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).rows() == [
         ("Name", "Held", "Share"),
         ("a", "true", "1.5"),
@@ -691,53 +695,79 @@ def _big() -> bytes:
     return with_word(body, 76 + 4, FREE)
 
 
+def _looping_difat() -> bytes:
+    """Return a document whose DIFAT sector names itself the next."""
+    difat = compound({"Workbook": _STREAM}, difat=True)
+    last = len(difat) // 512 - 2  # the DIFAT sector, the last; its last word names the next
+    return with_word(difat, 512 + 512 * last + 508, last)
+
+
+_FINAL = len(_OWN) // 512 - 2  # the last sector of _OWN, the workbook stream's
+
+
 @pytest.mark.parametrize(
     ("body", "why"),
     [
+        pytest.param(_XLWT[:300], r"Invalid CFB file \(300 bytes is too small\)", id="short"),
         pytest.param(
-            _XLWT[:300], "its 300 bytes are no compound document of sectors of 512 or 4,096 bytes", id="short"
+            compound({"Workbook": _STREAM, "x": b"tiny"}, shift=12)[:2048],
+            r"Invalid CFB file \(length of 2048 < sector length of 4096\)",
+            id="cut",
         ),
-        pytest.param(compound({"Workbook": _STREAM, "x": b"tiny"}, shift=12)[:2048], "its header is cut", id="cut"),
-        pytest.param(compound({"Workbook": _STREAM}, shift=12), "its root directory is empty", id="no root"),
-        pytest.param(with_word(_OWN, 512 + 4 * 1, 10_000), "its sector 10000 is past its end", id="past its end"),
-        pytest.param(with_word(_OWN, 512 + 4 * 1, 1), "its chain of sectors loops at sector 1", id="a loop"),
-        pytest.param(_big(), r"its sector \d+ is past its allocation table", id="past the FAT"),
+        pytest.param(with_word(_OWN, 512 + 4 * 1, 1), "Directory chain includes duplicate sector index 1", id="a loop"),
+        pytest.param(_big(), r"next_id \(4294967295\) is invalid", id="past the FAT"),
         pytest.param(
             with_word(_OWN, 1024 + 128 + 120, 100),
-            "its workbook stream lies in a mini stream it holds none of",
+            "Found reference to mini sector 2, but MiniFAT has only 0 entries",
             id="no mini stream",
         ),
         pytest.param(
             with_word(with_word(_TINY, 64, 2), 512 + 4 * 2, 2),
-            "its chain of sectors loops at sector 2",
+            "Chain contained duplicate sector id 2",
             id="a looping mini FAT, read as the document opens",
         ),
-        pytest.param(with_word(_OWN, 76 + 4, 0), "its DIFAT lists the FAT's sector 0 twice$", id="a FAT sector twice"),
+        pytest.param(_looping_difat(), r"DIFAT chain includes duplicate sector index \d+", id="a looping DIFAT"),
+        pytest.param(
+            with_word(_OWN, 512 + 4 * 1, _FINAL)[:-10], rf"Malformed FAT \(sector {_FINAL} pointed to twice\)", id="cut"
+        ),
+        pytest.param(with_word(_OWN, 48, _FINAL)[: -(512 - 100)], "failed to fill whole buffer", id="no whole entry"),
     ],
 )
-def test_a_compound_document_calamine_cannot_read_or_would_loop_in_is_refused(body: bytes, why: str) -> None:
-    """Refused before calamine opens it: one calamine refuses or panics on, and a chain that loops.
+def test_a_compound_document_cfb_cannot_read_is_calamines_to_refuse(body: bytes, why: str) -> None:
+    """cfb, which calamine 0.39 reads a compound document by, refuses each, the bound reading it by cfb as well.
 
-    calamine may follow a loop without end: a directory's, a DIFAT's, or one over a sector it reads as empty. It reads
-    a FAT sector as often as the DIFAT lists it: a 264 KiB body listing one 65,581 times built a FAT of 269 MB.
+    calamine 0.38's own reader followed a looping chain without end, so the bound refused each loop itself.
     """
-    with pytest.raises(ReadError, match=f"^the body is not a readable Excel workbook: {why}"):
+    assert _excel._native.check_xls(body, _excel._SPAN_MAX, _excel._COLUMNS_MAX) is None
+    with pytest.raises(ReadError, match=f"^the body is not a workbook: Cfb error: {why}$"):
         _grid(body)
 
 
-def test_a_compound_documents_looping_difat_or_cut_directory_is_read_as_calamine_reads_it() -> None:
-    """A DIFAT sector naming itself the next, refused; a directory's last entry cut short, which calamine drops, read.
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(compound({"Workbook": _STREAM}, shift=12), id="a version 4 root starting no mini stream"),
+        pytest.param(with_word(_OWN, 512 + 4 * 1, 10_000), id="a directory chain to a sector past its end"),
+    ],
+)
+def test_a_compound_document_cfb_reads_is_read(body: bytes) -> None:
+    """Two documents calamine 0.38 refused, which cfb reads as calamine 0.39 does."""
+    assert _grid(body, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
 
-    A directory of no whole entry is refused, as calamine finds no root in it.
+
+def test_a_difat_listing_a_fat_sector_twice_is_refused_before_cfb_reads_it() -> None:
+    """Cfb reads a FAT sector as often as the DIFAT lists it: a 264 KiB body listing one 65,581 times built 269 MB.
+
+    The zeros padding a DIFAT past the header's 109 ids and its count of FAT sectors cfb drops, as some writers pad it.
     """
-    difat = compound({"Workbook": _STREAM}, difat=True)
-    last = len(difat) // 512 - 2  # the DIFAT sector, the last; its last word names the next
-    with pytest.raises(ReadError, match=rf"its DIFAT loops at sector {last}$"):
-        _grid(with_word(difat, 512 + 512 * last + 508, last))
-    final = len(_OWN) // 512 - 2  # the last sector, the workbook stream's
-    assert _grid(with_word(_OWN, 512 + 4 * 1, final)[:-10], "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
-    with pytest.raises(ReadError, match=r"its root directory is empty$"):
-        _grid(with_word(_OWN, 48, final)[: -(512 - 100)])
+    with pytest.raises(
+        ReadError, match=r"^the body is not a readable Excel workbook: its DIFAT lists the FAT's sector 0 twice$"
+    ):
+        _grid(with_word(_OWN, 76 + 4, 0))
+    padded = compound({"Workbook": _STREAM}, difat=True)
+    last = len(padded) // 512 - 2  # the DIFAT sector, its ids free: written as zeros
+    padded = padded[: 512 + 512 * last] + bytes(508) + padded[512 + 512 * last + 508 :]
+    assert _grid(padded, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
 
 
 # --- A BIFF3 or BIFF4 error cell, refused as an .xlsx one is ---
@@ -796,8 +826,8 @@ def test_a_sheet_writing_more_cells_than_the_cap_or_an_xls_past_it_is_refused(mo
         _grid(_parts(_data(*[written] * 7)))
     monkeypatch.setattr(_excel, "_SPAN_MAX", 12)  # the xlwt sheet's 4 rows by 3 columns
     assert _grid(_XLWT, "S", nulls=frozenset({"#DIV/0!", "#N/A"})).shape == (4, 3)
-    monkeypatch.setattr(_excel, "_SPAN_MAX", 11)  # its DIMENSIONS record declares them, before any cell
-    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 4 rows by 3"):
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 11)
+    with pytest.raises(ReadError, match=r"^a sheet of the workbook spans 4 rows by 3 columns, past the 11 cells"):
         _grid(_XLWT, "S")
 
 
@@ -883,36 +913,25 @@ def _dimensions(first: int, last: int, low: int, high: int, *, wide: bool = True
 
 
 @pytest.mark.parametrize(
-    ("dimensions", "refused"),
+    "dimensions",
     [
-        pytest.param(_dimensions(0, 2, 0, 3), None, id="at the caps"),
-        pytest.param(_dimensions(0, 7, 0, 1), "7 rows by 1 columns, past the 6 cells", id="a cell past"),
-        pytest.param(_dimensions(0, 1, 0, 4), "1 rows by 4 columns", id="a column past"),
-        pytest.param(_dimensions(0, 7, 0, 1, wide=False), "7 rows by 1 columns", id="BIFF5's 16-bit rows"),
-        pytest.param(_dimensions(5, 1, 0, 1), "4294967292 rows by 1 columns", id="its last row before its first"),
-        pytest.param(_dimensions(0, 1, 256, 260), "1 rows by 260 columns", id="a first column past 255"),
-        pytest.param(_dimensions(0, 3, 9, 3), "3 rows by 3 columns", id="a first column past the last"),
-        pytest.param(_dimensions(9, 0, 0, 9), None, id="no last row: one cell"),
+        pytest.param(_dimensions(0, 2**23 + 1, 0, 1), id="a cell past the cap"),
+        pytest.param(_dimensions(0, 1, 0, 4_000), id="a column past the cap"),
+        pytest.param(_dimensions(0, 65_000, 0, 1, wide=False), id="BIFF5's 16-bit rows"),
+        pytest.param(_dimensions(5, 1, 0, 1), id="its last row before its first"),
+        pytest.param(_record(0x0200, struct.pack("<IIHHHH", 0, 2**23 + 1, 0, 1, 0, 0)), id="16 bytes, BIFF8's"),
     ],
 )
-def test_a_dimensions_record_is_held_to_the_caps_as_calamine_reads_it(
-    dimensions: bytes, refused: str | None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Room calamine reserves for the cells a sheet's DIMENSIONS declares, before it reads one: here caps of 6 and 3."""
-    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
-    monkeypatch.setattr(_excel, "_COLUMNS_MAX", 3)
-    body = _book(dimensions + _number(0, 0))
-    if refused is None:
-        assert _grid(body, "S").rows() == [("1",)]
-        return
-    with pytest.raises(ReadError, match=f"^a sheet of the workbook declares, in its DIMENSIONS record, {refused}"):
-        _grid(body, "S")
+def test_a_dimensions_record_declaring_past_the_caps_is_read(dimensions: bytes) -> None:
+    """Calamine 0.39 reserves room for at most 8,192 cells by a DIMENSIONS record, so one past the caps is read.
+
+    calamine 0.38 reserved room for every cell one declared, unchecked, so the bound refused one past the caps.
+    """
+    assert _grid(_book(dimensions + _number(0, 0)), "S").rows() == [("1",)]
 
 
-def test_a_dimensions_record_past_the_cap_or_of_no_size_calamine_reads_is_refused() -> None:
-    """One a cell past 2^23 is refused before calamine reserves room for them; one of 12 bytes calamine refuses."""
-    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 8388609 rows"):
-        _grid(_book(_dimensions(0, 2**23 + 1, 0, 1) + _number(0, 0)), "S")
+def test_a_dimensions_record_of_no_size_calamine_reads_is_refused() -> None:
+    """One of 12 bytes, neither BIFF5's 10 nor BIFF8's 14 or 16, calamine refuses with its workbook."""
     with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
         _grid(_book(_record(0x0200, bytes(12)) + _number(0, 0)), "S")
 
@@ -1026,13 +1045,6 @@ def test_a_sheets_nested_substream_is_none_of_its_cells_and_its_cells_past_it_ar
     assert (_bound(past) or "").startswith("a sheet of the workbook spans 65536 rows by 256 columns")
 
 
-def test_a_dimensions_record_of_16_bytes_is_read_as_biff8s() -> None:
-    """Read as BIFF8's 14 bytes, its last two ignored, as calamine 0.38 reads it, where 0.36.1 refused it."""
-    sixteen = _record(0x0200, struct.pack("<IIHHHH", 0, 2**23 + 1, 0, 1, 0, 0))
-    with pytest.raises(ReadError, match=r"^a sheet of the workbook declares, in its DIMENSIONS record, 8388609 rows"):
-        _grid(_book(sixteen + _number(0, 0)), "S")
-
-
 # --- A text cell written as a number, and a word for none the strict load reads as none ---
 
 
@@ -1141,63 +1153,61 @@ def _added(parts: dict[str, str], *, folder: str | None = None) -> bytes:
     return out.getvalue()
 
 
-_PAST = r"^the workbook's shared strings part counts 7 strings, past the 6 a workbook is read to$"
+@pytest.mark.parametrize(
+    "count",
+    [pytest.param("7", id="one past"), pytest.param(str(2**23 + 1), id="2^23 past"), pytest.param("+7", id="signed")],
+)
+def test_an_xlsx_counting_past_the_cap_is_read(count: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Calamine 0.39 reserves room for at most 8,192 of the strings a part counts, so a count past the cap is read.
+
+    calamine 0.38 reserved room for every string counted, unchecked, so the bound refused a count past the cap.
+    """
+    monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
+    assert _grid(_added({"xl/sharedStrings.xml": _strings(count)})).rows() == [("x",)]
+
+
+def test_an_xlsx_count_calamine_fails_on_is_its_to_refuse() -> None:
+    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
+        _grid(_added({"xl/sharedStrings.xml": f"<sst {_MAIN} uniqueCount=7></sst>"}))
+
+
+def _held(count: int) -> str:
+    """Return a shared strings part holding *count* empty strings."""
+    return f'<?xml version="1.0"?><sst {_MAIN}>{"<si/>" * count}</sst>'
 
 
 @pytest.mark.parametrize(
     ("parts", "refused"),
     [
-        pytest.param({"xl/sharedStrings.xml": _strings("6")}, None, id="at the cap"),
-        pytest.param({"xl/sharedStrings.xml": _strings("7")}, _PAST, id="one past"),
-        pytest.param({"XL\\SHAREDSTRINGS.XML": _strings("7")}, _PAST, id="named in any case, its / a \\"),
+        pytest.param({"xl/sharedStrings.xml": _held(6)}, False, id="at the cap"),
+        pytest.param({"XL\\SHAREDSTRINGS.XML": _held(7)}, True, id="named in any case, its / a \\"),
         pytest.param(
-            {"xl/sharedStrings.xml": _strings("1"), "XL/sharedstrings.xml": _strings("7")},
-            _PAST,
-            id="the last so named",
+            {"xl/sharedStrings.xml": _held(1), "XL/sharedstrings.xml": _held(7)}, True, id="the last so named"
         ),
-        pytest.param(
-            {"XL/sharedstrings.xml": _strings("7"), "xl/sharedStrings.xml": _strings("1")}, None, id="not the first"
-        ),
-        pytest.param({"xl/sharedStrings.xml": _strings("7", prefix="x:")}, _PAST, id="its local name"),
-        pytest.param({"xl/sharedStrings.xml": _strings("0007")}, _PAST, id="its count's leading zeros"),
-        pytest.param(
-            {"xl/sharedStrings.xml": _strings("1", before='<!-- <sst uniqueCount="7"> -->')}, None, id="a comment"
-        ),
-        pytest.param({"xl/sharedStrings.xml": _strings("+7")}, None, id="a count calamine does not read"),
-        pytest.param({"xl/sharedStrings.xml": f"<sst {_MAIN}></sst>"}, None, id="no count"),
+        pytest.param({"XL/sharedstrings.xml": _held(7), "xl/sharedStrings.xml": _held(1)}, False, id="not the first"),
     ],
 )
-def test_an_xlsx_s_shared_strings_count_is_held_to_the_cap_as_calamine_finds_it(
-    parts: dict[str, str], refused: str | None, monkeypatch: pytest.MonkeyPatch
+def test_an_xlsx_s_shared_strings_part_is_found_as_calamine_finds_it(
+    parts: dict[str, str], *, refused: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Room calamine reserves for the strings the part counts, as it opens the workbook: here held to a cap of 6."""
+    """By its path's bytes, a backslash read as ``/`` and ASCII lowercased, the last of a path named twice: cap 6."""
     monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
     body = _added(parts)
-    if refused is None:
+    if not refused:
         assert _grid(body).rows() == [("x",)]
         return
-    with pytest.raises(ReadError, match=refused):
+    with pytest.raises(ReadError, match=r"^the workbook's shared strings part holds more than the 6 strings"):
         _grid(body)
 
 
 def test_an_xlsx_s_shared_strings_are_those_of_the_folder_its_package_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """The part calamine reads is ``{folder}sharedStrings.xml``: the folder of ``_rels/.rels``' officeDocument."""
     monkeypatch.setattr(_excel, "_SPAN_MAX", 6)
-    named = {"xl/sharedStrings.xml": _strings("7"), "book/sharedStrings.xml": _strings("1")}
+    named = {"xl/sharedStrings.xml": _held(7), "book/sharedStrings.xml": _held(1)}
     assert _grid(_added(named, folder="book/")).rows() == [("x",)]
-    named = {"xl/sharedStrings.xml": _strings("1"), "book/sharedStrings.xml": _strings("7")}
-    with pytest.raises(ReadError, match=r"^the workbook's shared strings part counts 7 strings"):
+    named = {"xl/sharedStrings.xml": _held(1), "book/sharedStrings.xml": _held(7)}
+    with pytest.raises(ReadError, match=r"^the workbook's shared strings part holds more than the 6 strings"):
         _grid(_added(named, folder="book/"))
-
-
-def test_an_xlsx_counting_past_the_cap_is_refused_and_a_count_calamine_fails_on_is_its_to_refuse() -> None:
-    """A count a string past 2^23 is refused before calamine reserves room for them; one unquoted calamine refuses."""
-    with pytest.raises(
-        ReadError, match=r"^the workbook's shared strings part counts 8388609 strings, past the 8388608"
-    ):
-        _grid(_added({"xl/sharedStrings.xml": _strings(str(2**23 + 1))}))
-    with pytest.raises(ReadError, match=r"^the body is not a workbook: "):
-        _grid(_added({"xl/sharedStrings.xml": f"<sst {_MAIN} uniqueCount=7></sst>"}))
 
 
 # --- An .xlsx's parts held to the bytes they inflate to, and its shared strings to the strings they hold ---
@@ -1335,7 +1345,6 @@ _TEN = "".join('<c t="n"><v>1</v></c>' for _ in range(10))
     ("sheet", "span"),
     [
         pytest.param(_data(_A1, '<row r="2"><c r="J1000000"><v>1</v></c></row>'), "1000000 rows by 10", id="far"),
-        pytest.param(_data(_A1, '<row r="2"><c r="ZZZZ1"><v>1</v></c></row>'), "1 rows by 475254", id="wide"),
         pytest.param(_data('<row r="2"><c r="J1000000"><v>1</v></c></row>', _A1), "1000000 rows by 10", id="unsorted"),
         pytest.param(_data(_A1, '<row r="2"><c t="n" r="J1000000"><v>1</v></c></row>'), "1000000", id="r after t"),
         pytest.param(_data(_A1, "<row r='2'><c r='J1000000'><v>1</v></c></row>"), "1000000", id="single quotes"),
@@ -1378,15 +1387,17 @@ def test_a_sheet_spanning_past_the_cap_is_refused_before_a_load(sheet: str, span
     ],
 )
 def test_a_cell_past_excels_last_row_or_column_is_refused(cell: str, row: int, *, past: bool) -> None:
-    """No workbook holds a cell past ``XFD1048576``, the last of Excel's 1,048,576 rows by 16,384 columns."""
+    """No workbook holds a cell past ``XFD1048576``, the last of Excel's 1,048,576 rows by 16,384 columns.
+
+    calamine 0.39 refuses one as it reads its reference, before the grid could size its columns by it.
+    """
     body = _parts(_data(f'<row r="{row}"><c r="{cell}"><v>1</v></c></row>'))
     if not past:
         assert _grid(body).shape == (row, 1)
         return
-    message = f"^the cell {cell} lies past Excel's sheet of 1048576 rows by 16384 columns, where no workbook holds one$"
-    with pytest.raises(ReadError, match=message) as raised:
+    past_what = "row" if cell.startswith("A") else "column"
+    with pytest.raises(ReadError, match=f"^the workbook's 'S' sheet will not load: {past_what} number overflow$"):
         _grid(body)
-    assert raised.value.row == row
 
 
 @pytest.mark.parametrize(
@@ -1559,7 +1570,9 @@ def test_an_error_no_workbooks_failure_passes_through(monkeypatch: pytest.Monkey
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        pytest.param(_XLS[:8] + b"\x00" * 600, "not a readable Excel workbook", id="corrupt compound document"),
+        pytest.param(
+            _XLS[:8] + b"\x00" * 600, "^the body is not a workbook: Cfb error", id="corrupt compound document"
+        ),
         pytest.param(
             _XLS.replace("Workbook".encode("utf-16-le"), "Xorkbook".encode("utf-16-le")),
             "not a workbook",
